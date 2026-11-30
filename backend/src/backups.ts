@@ -10,6 +10,7 @@ import { ZipFile as ZipWriter } from "yazl";
 import { open as openZip, type Entry, type ZipFile } from "yauzl";
 import type { AppConfig } from "./config.js";
 import { readSettings, validateSettings } from "./settings.js";
+import type { OrganizationOperationKind, OrganizationOperations } from "./organization-operations.js";
 
 const archivePattern = /^mapper-(backup|safety)-\d{8}T\d{9}Z-[a-f0-9-]{36}\.zip$/;
 const maxExtractedBytes = 4 * 1024 * 1024 * 1024;
@@ -198,7 +199,7 @@ export class BackupManager {
   private configFile: string;
   private backupPassphrase: string;
 
-  constructor(private database: DatabaseSync, config: AppConfig) {
+  constructor(private database: DatabaseSync, config: AppConfig, private operations: OrganizationOperations) {
     this.dataDir = resolve(config.dataDir);
     this.backupDir = resolve(config.backupDir ?? join(this.dataDir, "backups"));
     this.configFile = resolve(config.configFile ?? join(this.dataDir, "config.json"));
@@ -219,8 +220,14 @@ export class BackupManager {
 
   status() { return { ...this.state(), operation: this.operation, directory: this.backupDir }; }
   isRestoring() { return this.operation === "restore"; }
+  reserveOrganization(kind: OrganizationOperationKind, initiatorId: string) {
+    if (this.operation || this.activeWrites) failure("Andere Schreibvorgänge laufen; bitte erneut versuchen", 409);
+    if (this.operations.unresolved()) failure("Ein Organisationsvorgang ist noch ungelöst", 409);
+    return this.operations.reserve(kind, initiatorId);
+  }
   beginWrite() {
     if (this.operation) failure("Sicherung oder Wiederherstellung läuft; bitte erneut versuchen", 503);
+    if (this.operations.unresolved()) failure("Mapper-Schreibvorgang gesperrt: Ein Organisationsvorgang ist noch ungelöst", 503);
     this.activeWrites++;
   }
   endWrite(changed: boolean) {
@@ -315,6 +322,7 @@ export class BackupManager {
 
   async create() {
     if (this.operation || this.activeWrites) failure("Andere Schreibvorgänge laufen; bitte erneut versuchen", 409);
+    if (this.operations.unresolved()) failure("Mapper-Sicherung gesperrt: Ein Organisationsvorgang ist noch ungelöst", 409);
     this.operation = "backup";
     try { return await this.makeArchive("backup", true); }
     catch (error) { this.setState({ ...this.state(), lastError: error instanceof Error ? error.message : "Sicherung fehlgeschlagen" }); throw error; }
@@ -323,6 +331,7 @@ export class BackupManager {
 
   async restore(archive: string, passphrase: string) {
     if (this.operation || this.activeWrites) failure("Andere Schreibvorgänge laufen; bitte erneut versuchen", 409);
+    const releaseOrganizationLock = this.operations.lockMapperRestore();
     this.operation = "restore";
     let work = "";
     let source: DatabaseSync | undefined;
@@ -406,10 +415,14 @@ export class BackupManager {
       await rm(journalPath, { force: true });
       throw error;
     } finally {
-      source?.close();
-      if (attached) this.database.exec("DETACH DATABASE restored");
-      if (work) await rm(work, { recursive: true, force: true }).catch(() => undefined);
-      this.operation = null;
+      try {
+        source?.close();
+        if (attached) this.database.exec("DETACH DATABASE restored");
+        if (work) await rm(work, { recursive: true, force: true }).catch(() => undefined);
+      } finally {
+        this.operation = null;
+        releaseOrganizationLock();
+      }
     }
   }
 }

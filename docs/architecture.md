@@ -518,7 +518,10 @@ Zugriff auf den Docker-Socket ist nicht vorgesehen.
 ### Oberfläche und Berechtigungen
 
 Die Funktionen werden als klar abgegrenzter Bereich „Alben organisieren“ in
-die bestehende Oberfläche eingebettet. Darin führen getrennte Ansichten durch
+die bestehende Oberfläche eingebettet. Der Einstieg für Administratoren liegt
+im geöffneten Album neben Reisebericht und Touren. Der Verbindungsstatus ist
+instanzweit und nicht auf das geöffnete Album beschränkt. Darin führen
+getrennte Ansichten durch
 „Alben verschieben“, „Ordner zu Alben“ und „Backups und Wiederherstellung“.
 Vorhandene Navigation, Formulare, Statusmeldungen und Bestätigungsdialoge
 werden weiterverwendet; ein neues Login oder ein zweites Rollenmodell wird
@@ -594,6 +597,13 @@ Immich-Schreibvorgängen. Die UI weist darauf hin, dass ein vollständiger
 Immich-DB-Restore auch Änderungen außerhalb dieses Tools zurücksetzen kann.
 Journal und Sicherung werden nicht gelöscht, bevor DB- und Dateizustand
 erfolgreich geprüft wurden.
+
+Der Betreiber hat entschieden, Immich-Backup und den ausdrücklich bestätigten
+Restore in den Mapper zu integrieren. Backup- und Restore-Identitäten bleiben
+getrennt von der Mover-Identität; die Ausführung benötigt keinen Docker-Socket.
+Eine reine Anzeige lokaler `pg_dump`-/`pg_restore`-Versionen ist keine Prüfung
+der Serverkompatibilität, Datenbankrechte oder Wiederherstellbarkeit und gibt
+keinen Live-Lauf frei.
 
 ### Folder Album Creator und Dry-Run
 

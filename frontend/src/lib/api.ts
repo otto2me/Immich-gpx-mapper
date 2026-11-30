@@ -108,6 +108,55 @@ export type AppSettings = {
   backupKeep: number;
 };
 export type BackupInfo = { name: string; size: number; createdAt: string; kind: "backup" | "safety" };
+export type AlbumOrganizationStatus = {
+  immichApiKeyConfigured: boolean;
+  immichVersion: string | null;
+  keyVerification: "unconfigured" | "verified" | "unsupported";
+  missingReadPermissions: string[];
+};
+export type PostgresToolStatus = { available: boolean; version: string | null };
+export function parsePostgresTools(value: unknown): { dump: PostgresToolStatus; restore: PostgresToolStatus } {
+  function parseTool(tool: unknown): PostgresToolStatus {
+    if (!tool || typeof tool !== "object" || !("available" in tool) || !("version" in tool) ||
+        !(tool.available === false && tool.version === null ||
+          tool.available === true && typeof tool.version === "string" && /^\d+(?:\.\d+){0,2}$/.test(tool.version))) {
+      throw new Error("Ungültige Antwort zur PostgreSQL-Werkzeugprüfung");
+    }
+    return { available: tool.available, version: tool.version };
+  }
+  if (!value || typeof value !== "object" || !("dump" in value) || !("restore" in value)) {
+    throw new Error("Ungültige Antwort zur PostgreSQL-Werkzeugprüfung");
+  }
+  return { dump: parseTool(value.dump), restore: parseTool(value.restore) };
+}
+export type UnresolvedOrganizationOperation = {
+  id: string;
+  kind: "move" | "creator";
+  initiatorId: string;
+  state: "running" | "recovery_required";
+  createdAt: string;
+  updatedAt: string;
+};
+export function parseOrganizationOperationResponse(value: unknown): { operation: UnresolvedOrganizationOperation | null } {
+  if (!value || typeof value !== "object" || !("operation" in value)) {
+    throw new Error("Ungültige Antwort des Operationsregisters");
+  }
+  const operation = value.operation;
+  if (operation === null) return { operation: null };
+  if (!operation || typeof operation !== "object" ||
+      !("id" in operation) || typeof operation.id !== "string" || !operation.id ||
+      !("kind" in operation) || (operation.kind !== "move" && operation.kind !== "creator") ||
+      !("initiatorId" in operation) || typeof operation.initiatorId !== "string" || !operation.initiatorId ||
+      !("state" in operation) || (operation.state !== "running" && operation.state !== "recovery_required") ||
+      !("createdAt" in operation) || typeof operation.createdAt !== "string" || !operation.createdAt ||
+      !("updatedAt" in operation) || typeof operation.updatedAt !== "string" || !operation.updatedAt) {
+    throw new Error("Ungültige Antwort des Operationsregisters");
+  }
+  return { operation: {
+    id: operation.id, kind: operation.kind, initiatorId: operation.initiatorId,
+    state: operation.state, createdAt: operation.createdAt, updatedAt: operation.updatedAt
+  } };
+}
 export type BackupStatus = { directory: string; operation: "backup" | "restore" | null; dirty: boolean; lastBackupAt: string | null; lastBackupName: string | null; lastError: string | null };
 export type RestoreResult = { restored: boolean; safetyBackup: string; restartRequired: boolean; warning?: string };
 
@@ -175,6 +224,9 @@ export function tourResource(albumId: string, suffix = "", tourId?: string | nul
 
 export const api = {
   publicConfig: () => request<{ immichWebUrl: string | null; sharingEnabled: boolean; komootDefault: "embed" | "local" }>("/api/config"),
+  albumOrganizationStatus: () => request<AlbumOrganizationStatus>("/api/admin/album-organization/status"),
+  postgresTools: async () => parsePostgresTools(await request<unknown>("/api/admin/album-organization/postgres-tools")),
+  albumOrganizationOperation: async () => parseOrganizationOperationResponse(await request<unknown>("/api/admin/album-organization/operation")),
   settings: () => request<{ settings: AppSettings; backup: BackupStatus }>("/api/settings"),
   saveSettings: (settings: AppSettings) => request<{ settings: AppSettings; backup: BackupStatus }>("/api/settings", { method: "PUT", body: JSON.stringify(settings) }),
   backups: () => request<{ items: BackupInfo[]; status: BackupStatus }>("/api/backups"),
@@ -285,6 +337,14 @@ export const api = {
 export function initialAlbumTour(tours: Tour[], requestedId: string | null, overview: boolean): Tour | null {
   if (tours.length === 1) return tours[0];
   return overview ? null : tours.find((tour) => tour.id === requestedId) ?? null;
+}
+
+export type AlbumView = "tours" | "report" | "organization";
+
+export function initialAlbumView(params: URLSearchParams, isAdmin: boolean): AlbumView {
+  const view = params.get("view");
+  if (view === "organization") return isAdmin ? "organization" : "report";
+  return params.has("tour") || view === "overview" || view === "tours" ? "tours" : "report";
 }
 
 export function emptyTour(): Tour {

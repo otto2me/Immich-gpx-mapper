@@ -8,14 +8,17 @@
   import SettingsPage from "../lib/SettingsPage.svelte";
   import AccountSettings from "../lib/AccountSettings.svelte";
   import AlbumAccess from "../lib/AlbumAccess.svelte";
+  import AlbumOrganization from "../lib/AlbumOrganization.svelte";
   import { Settings, Trash2 } from "@lucide/svelte";
   import {
     api,
     emptyTour,
+    initialAlbumView,
     initialAlbumTour,
     komootEmbedUrl,
     tourResource,
     type Album,
+    type AlbumView,
     type Asset,
     type AuthUser,
     type Comment,
@@ -37,7 +40,7 @@
   let settingsBusy = $state(false);
   let sharingEnabled = $state(true);
   let defaultKomootMode = $state<"embed" | "local">("embed");
-  let albumView = $state<"tours" | "report">("report");
+  let albumView = $state<AlbumView>("report");
   let reportDirty = $state(false);
   let reportSaving = $state(false);
   let tours = $state<Tour[]>([]);
@@ -150,7 +153,7 @@
       tours = savedTours;
       addingTour = false;
       const params = new URLSearchParams(location.search);
-      albumView = params.has("tour") || ["overview", "tours"].includes(params.get("view") ?? "") ? "tours" : "report";
+      albumView = initialAlbumView(params, Boolean(authenticated && user?.role === "admin"));
       const requestedTour = params.get("tour");
       const initialTour = initialAlbumTour(savedTours, requestedTour, params.get("view") === "overview");
       await selectTour(initialTour?.id ?? null, false);
@@ -395,6 +398,7 @@
       await api.logout();
       authenticated = false;
       user = null;
+      if (albumView === "organization") albumView = "report";
       reportDirty = false;
       notice = "Du wurdest abgemeldet.";
     } catch (reason) {
@@ -524,14 +528,16 @@
     return asset.originalFileName ?? "Immich-Foto";
   }
 
-  function switchAlbumView(view: "tours" | "report") {
+  function switchAlbumView(view: AlbumView) {
     if (reportSaving) return;
+    if (view === "organization" && (!authenticated || user?.role !== "admin")) return;
     if (view === albumView) return;
     if (reportDirty && !confirm("Ungespeicherte Änderungen am Reisebericht verwerfen?")) return;
     reportDirty = false;
     albumView = view;
     const params = new URLSearchParams({ album: selectedAlbum!.id });
     if (view === "report") params.set("view", "report");
+    else if (view === "organization") params.set("view", "organization");
     else if (selectedTourId) params.set("tour", selectedTourId);
     else params.set("view", "overview");
     pushState(`/?${params}`, {});
@@ -650,7 +656,9 @@
   {:else if settingsView}
     {#if authenticated && user}
       <AccountSettings user={user} onImmichKeySaved={() => { void loadAlbums(); }} />
-      {#if user.role === "admin"}<SettingsPage onSaved={settingsSaved} onRestored={backupRestored} bind:busy={settingsBusy} />{/if}
+      {#if user.role === "admin"}
+        <SettingsPage onSaved={settingsSaved} onRestored={backupRestored} bind:busy={settingsBusy} />
+      {/if}
     {:else}<h1>Einstellungen</h1><p>Bitte zuerst anmelden.</p>{/if}
   {:else if selectedAlbum}
     <section class="album-heading">
@@ -680,10 +688,15 @@
     <div class="komoot-view-toggle album-view-toggle" role="group" aria-label="Albumansicht">
       <button type="button" aria-pressed={albumView === "report"} class:active={albumView === "report"} disabled={busy || reportSaving} onclick={() => switchAlbumView("report")}>Reisebericht</button>
       <button type="button" aria-pressed={albumView === "tours"} class:active={albumView === "tours"} disabled={busy || reportSaving} onclick={() => switchAlbumView("tours")}>Touren</button>
+      {#if authenticated && user?.role === "admin"}
+        <button type="button" aria-pressed={albumView === "organization"} class:active={albumView === "organization"} disabled={busy || reportSaving} onclick={() => switchAlbumView("organization")}>Ordnerorganisation</button>
+      {/if}
     </div>
 
     {#if albumView === "report"}
       {#key `${selectedAlbum.id}:${canEditAlbum}:${albumDataVersion}`}<ReportEditor album={selectedAlbum} {tours} canEdit={canEditAlbum} {sharingEnabled} onOpenTour={openReportTour} bind:dirty={reportDirty} bind:saving={reportSaving} />{/key}
+    {:else if albumView === "organization" && authenticated && user?.role === "admin"}
+      <AlbumOrganization />
     {:else}
     <nav class="tour-navigation" aria-label="Touren im Album">
       <div class="tour-tabs" role="tablist" tabindex="-1" aria-label="Tagesauswahl" onkeydown={onTourTabKeydown}>
@@ -1252,7 +1265,7 @@
   .delete-album-data:focus-visible { outline: 2px solid #962e2e; outline-offset: 3px; }
   .delete-album-data:disabled { opacity: .5; cursor: default; }
   .settings-button { display: inline-grid; place-items: center; flex: 0 0 38px; width: 38px; height: 38px; padding: 8px; }
-  .album-view-toggle { margin: 24px 0 12px; }
+  .album-view-toggle { margin: 24px 0 12px; max-width: 100%; flex-wrap: wrap; }
   .tour-navigation { display: flex; align-items: center; gap: 12px; min-width: 0; margin: 20px 0; }
   .tour-tabs { display: flex; gap: 4px; overflow-x: auto; min-width: 0; flex: 1; border-bottom: 1px solid #d5ddd7; }
   .tour-tabs button { flex: 0 0 auto; min-height: 44px; padding: 8px 14px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; color: inherit; white-space: nowrap; }

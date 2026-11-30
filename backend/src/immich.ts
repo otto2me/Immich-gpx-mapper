@@ -22,35 +22,38 @@ export type ImmichAsset = {
   fileCreatedAt?: string;
 };
 
+export async function immichFetch(config: AppConfig, path: string, apiKey: string, init: RequestInit = {}) {
+  if (!apiKey) {
+    const error = new Error("Immich API ist nicht konfiguriert");
+    Object.assign(error, { statusCode: 503 });
+    throw error;
+  }
+
+  const headers = new Headers(init.headers);
+  headers.set("x-api-key", apiKey);
+  const response = await fetch(
+    `${config.immichApiUrl.replace(/\/+$/, "")}/api/${path}`,
+    { ...init, headers }
+  );
+  if (!response.ok) {
+    const error = new Error(`Immich API antwortet mit HTTP ${response.status}`);
+    Object.assign(error, { statusCode: 502 });
+    throw error;
+  }
+  return response;
+}
+
 export async function registerImmichRoutes(
   app: FastifyInstance,
   config: AppConfig,
   database: DatabaseSync,
   encryptionKey: Buffer
 ) {
-  async function immichFetch(path: string, apiKey: string, init: RequestInit = {}) {
-    if (!apiKey) {
-      const error = new Error("Immich API ist nicht konfiguriert");
-      Object.assign(error, { statusCode: 503 });
-      throw error;
-    }
-
-    const headers = new Headers(init.headers);
-    headers.set("x-api-key", apiKey);
-    const response = await fetch(
-      `${config.immichApiUrl.replace(/\/+$/, "")}/api/${path}`,
-      { ...init, headers }
-    );
-    if (!response.ok) {
-      const error = new Error(`Immich API antwortet mit HTTP ${response.status}`);
-      Object.assign(error, { statusCode: 502 });
-      throw error;
-    }
-    return response;
-  }
+  const fetchImmich = (path: string, apiKey: string, init: RequestInit = {}) =>
+    immichFetch(config, path, apiKey, init);
 
   async function searchAssets(albumId: string, apiKey: string, page: number, size: number) {
-    const response = await immichFetch("search/metadata", apiKey, {
+    const response = await fetchImmich("search/metadata", apiKey, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ albumIds: [albumId], page, size })
@@ -100,7 +103,7 @@ export async function registerImmichRoutes(
 
   async function registerAlbumForUser(albumId: string, userId: string) {
     const apiKey = getImmichApiKey(database, userId, encryptionKey);
-    const response = await immichFetch(`albums/${encodeURIComponent(albumId)}`, apiKey);
+    const response = await fetchImmich(`albums/${encodeURIComponent(albumId)}`, apiKey);
     const metadata = await response.json() as ImmichAlbum;
     if (metadata.id !== albumId) {
       throw Object.assign(new Error("Album nicht gefunden"), { statusCode: 404 });
@@ -143,7 +146,7 @@ export async function registerImmichRoutes(
     if (user) {
       const key = getImmichApiKey(database, user.id, encryptionKey);
       if (key) {
-        const response = await immichFetch("albums", key);
+        const response = await fetchImmich("albums", key);
         const ownAlbums = await response.json() as ImmichAlbum[];
         for (const album of ownAlbums) {
           ensureAlbum(database, album.id, user.id, {
@@ -176,7 +179,7 @@ export async function registerImmichRoutes(
         await registerAlbumForUser(request.params.albumId, user.id);
       }
       const { album: readableAlbum } = requireAlbumRead(database, request, request.params.albumId);
-      const response = await immichFetch(
+      const response = await fetchImmich(
         `albums/${encodeURIComponent(request.params.albumId)}`,
         getImmichApiKey(database, readableAlbum.owner_id, encryptionKey)
       );
@@ -196,7 +199,7 @@ export async function registerImmichRoutes(
       const { album } = requireAlbumRead(database, request, request.params.albumId);
       const apiKey = getImmichApiKey(database, album.owner_id, encryptionKey);
       const tour = request.query.tourId === undefined ? undefined : selectTour(database, request.params.albumId, request.query);
-      const response = await immichFetch(
+      const response = await fetchImmich(
         `albums/${encodeURIComponent(request.params.albumId)}/map-markers`, apiKey
       );
       const markers = await response.json() as Array<{ id: string }>;
@@ -260,7 +263,7 @@ export async function registerImmichRoutes(
       }
       const size = request.query.size ?? "thumbnail";
       if (size !== "thumbnail" && size !== "preview") return reply.code(400).send({ message: "Ungültige Bildgröße" });
-      const response = await immichFetch(
+      const response = await fetchImmich(
         `assets/${encodeURIComponent(request.params.assetId)}/thumbnail?size=${size}`, apiKey
       );
       const contentType = response.headers.get("content-type");
@@ -280,7 +283,7 @@ export async function registerImmichRoutes(
       if (size !== "thumbnail" && size !== "preview") return reply.code(400).send({ message: "Ungültige Bildgröße" });
       reply.header("cache-control", "no-store");
       const apiKey = ownerApiKey(share.albumId);
-      const response = await immichFetch(
+      const response = await fetchImmich(
         `assets/${encodeURIComponent(request.params.assetId)}/thumbnail?size=${size}`, apiKey
       );
       const contentType = response.headers.get("content-type");

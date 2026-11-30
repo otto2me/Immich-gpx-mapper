@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { Save, Download, Archive, Upload, RefreshCw } from "@lucide/svelte";
-  import { api, type AppSettings, type BackupInfo, type BackupStatus, type RestoreResult } from "./api.js";
+  import { api, type AppSettings, type BackupInfo, type BackupStatus, type RestoreResult, type UnresolvedOrganizationOperation } from "./api.js";
 
   let { onSaved, onRestored, busy = $bindable(false) }: {
     onSaved: (settings: AppSettings) => void; onRestored: (result: RestoreResult) => void; busy?: boolean
@@ -17,6 +17,10 @@
   let restoreFile = $state<File | null>(null);
   let restoreConfirmation = $state("");
   let restorePassphrase = $state("");
+  let restoreError = $state("");
+  let operationCheck = $state<"loading" | "ready" | "error">("loading");
+  let operationCheckError = $state("");
+  let unresolvedOperation = $state<UnresolvedOrganizationOperation | null>(null);
 
   function message(reason: unknown) { return reason instanceof Error ? reason.message : "Einstellungen konnten nicht geladen werden"; }
   function date(value: string) { return new Date(value).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }); }
@@ -40,8 +44,25 @@
     finally { loading = false; }
   }
 
+  async function checkOrganizationOperation() {
+    operationCheck = "loading";
+    operationCheckError = "";
+    try {
+      const result = await api.albumOrganizationOperation();
+      unresolvedOperation = result.operation;
+      operationCheck = "ready";
+      return result.operation === null;
+    } catch (reason) {
+      unresolvedOperation = null;
+      operationCheck = "error";
+      operationCheckError = message(reason);
+      return false;
+    }
+  }
+
   onMount(() => {
     void load();
+    void checkOrganizationOperation();
     const timer = setInterval(() => { if (!busy) void refreshBackups(); }, 15000);
     return () => clearInterval(timer);
   });
@@ -66,11 +87,15 @@
   }
 
   async function restore() {
-    if (!restoreFile || restoreConfirmation !== "WIEDERHERSTELLEN") return;
+    if (!restoreFile || restoreConfirmation !== "WIEDERHERSTELLEN" || operationCheck !== "ready" || unresolvedOperation) return;
     if (!confirm("Alle Mapper-Daten durch diese Sicherung ersetzen? Der aktuelle Stand wird vorher zusätzlich gesichert.")) return;
-    busy = true; backupError = ""; notice = "";
-    try { const result = await api.restoreBackup(restoreFile, restorePassphrase); onRestored(result); }
-    catch (reason) { backupError = message(reason); }
+    busy = true; restoreError = ""; notice = "";
+    try {
+      if (!await checkOrganizationOperation()) return;
+      const result = await api.restoreBackup(restoreFile, restorePassphrase);
+      onRestored(result);
+    }
+    catch (reason) { restoreError = message(reason); }
     finally { busy = false; }
   }
 </script>
@@ -102,7 +127,14 @@
     </form>
 
     <section class="backup-section" aria-label="Datensicherungen">
-      <header><h2>Datensicherungen</h2><div class="actions"><button class="icon-button" type="button" title="Sicherungen aktualisieren" aria-label="Sicherungen aktualisieren" disabled={busy} onclick={refreshBackups}><RefreshCw size={18} /></button><button type="button" disabled={busy || !!status?.operation} onclick={createBackup}><Archive size={17} />{busy ? "Bitte warten ..." : "Jetzt sichern"}</button></div></header>
+      <header><h2>Datensicherungen</h2><div class="actions"><button class="icon-button" type="button" title="Sicherungen aktualisieren" aria-label="Sicherungen aktualisieren" disabled={busy} onclick={refreshBackups}><RefreshCw size={18} /></button><button type="button" disabled={busy || !!status?.operation || operationCheck !== "ready" || !!unresolvedOperation} onclick={createBackup}><Archive size={17} />{busy ? "Bitte warten ..." : "Jetzt sichern"}</button></div></header>
+      {#if operationCheck === "loading"}
+        <p role="status">Operationsregister wird geprüft ...</p>
+      {:else if operationCheck === "error"}
+        <p class="error" role="alert">Operationsregister konnte nicht geprüft werden: {operationCheckError}. Neue Mapper-Sicherungen sind gesperrt.</p>
+      {:else if unresolvedOperation}
+        <p class="error" role="alert">Neue Mapper-Sicherungen sind gesperrt: Organisationsvorgang {unresolvedOperation.id} ist ungelöst. Details stehen bei „Sicherung importieren“.</p>
+      {/if}
       {#if status}
         <dl><dt>Sicherungsordner im Container</dt><dd>{status.directory}</dd><dt>Letzte Sicherung</dt><dd>{status.lastBackupAt ? date(status.lastBackupAt) : "Noch keine Sicherung"}</dd><dt>Status</dt><dd>{status.operation === "restore" ? "Wiederherstellung läuft" : status.operation === "backup" ? "Sicherung läuft" : status.dirty ? "Änderungen seit letzter Sicherung" : "Aktuell"}</dd></dl>
         {#if status.lastError}<p class="error" role="alert">Letzter Sicherungsfehler: {status.lastError}</p>{/if}
@@ -116,11 +148,23 @@
 
     <section class="restore-section" aria-label="Sicherung importieren">
       <h2>Sicherung importieren</h2>
+      <p>Solange ein Organisationsvorgang ungelöst ist, werden neue Mapper-Sicherungen, der Import und weitere Mapper-Schreibvorgänge serverseitig gesperrt.</p>
+      {#if operationCheck === "loading"}
+        <p role="status">Operationsregister wird geprüft ...</p>
+      {:else if operationCheck === "error"}
+        <p class="error" role="alert">Operationsregister konnte nicht geprüft werden: {operationCheckError}. Der Import ist gesperrt.</p>
+      {:else if unresolvedOperation}
+        <p class="error" role="alert">Import gesperrt: Organisationsvorgang {unresolvedOperation.id} ist ungelöst. Den Eintrag und zugehörige Daten nicht manuell löschen.</p>
+      {:else}
+        <p role="status">Kein ungelöster Organisationsvorgang eingetragen. Der Server prüft den Status beim Import erneut.</p>
+      {/if}
+      <button type="button" disabled={busy || operationCheck === "loading"} onclick={checkOrganizationOperation}>Operationsstatus erneut prüfen</button>
       <p>Der Import ersetzt alle Mapper-Daten einschließlich Einstellungen, Uploads und Datenschlüssel. Vorher wird der aktuelle Stand zusätzlich gesichert. Alle Sitzungen werden danach abgemeldet. Die ZIP-Datei darf höchstens 1 GiB groß sein; entpackt sind bis zu 4 GiB zulässig.</p>
+      {#if restoreError}<p class="error" role="alert">{restoreError}</p>{/if}
       <label>Mapper-ZIP auswählen<input type="file" accept=".zip,application/zip" disabled={busy || !!status?.operation} onchange={(event) => { restoreFile = event.currentTarget.files?.[0] ?? null; restoreConfirmation = ""; }} /></label>
       <label>Backup-Passphrase<input type="password" autocomplete="current-password" bind:value={restorePassphrase} disabled={busy || !!status?.operation} /></label>
       <label>Zur Bestätigung WIEDERHERSTELLEN eingeben<input autocomplete="off" bind:value={restoreConfirmation} disabled={busy || !!status?.operation} /></label>
-      <button class="restore-button" type="button" disabled={busy || !!status?.operation || !restoreFile || restoreFile.size > 1024 * 1024 * 1024 || restoreConfirmation !== "WIEDERHERSTELLEN" || !restorePassphrase} onclick={restore}><Upload size={17} />Sicherung wiederherstellen</button>
+      <button class="restore-button" type="button" disabled={busy || !!status?.operation || operationCheck !== "ready" || !!unresolvedOperation || !restoreFile || restoreFile.size > 1024 * 1024 * 1024 || restoreConfirmation !== "WIEDERHERSTELLEN" || !restorePassphrase} onclick={restore}><Upload size={17} />Sicherung wiederherstellen</button>
     </section>
   {/if}
 </section>

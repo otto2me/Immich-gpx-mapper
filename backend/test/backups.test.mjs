@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { ZipFile } from "yazl";
 import { openDatabase } from "../dist/database.js";
 import { BackupManager, recoverInterruptedRestore } from "../dist/backups.js";
+import { OrganizationOperations } from "../dist/organization-operations.js";
 import { defaultSettings, readSettings, writeSettings } from "../dist/settings.js";
 import { loadEncryptionKey } from "../dist/crypto.js";
 import { testConfig } from "./support.mjs";
@@ -19,9 +20,10 @@ async function fixture(run) {
   const config = testConfig(dataDir, { backupDir, configFile: join(dataDir, "config.json") });
   const database = await openDatabase(config);
   await loadEncryptionKey(dataDir);
-  const manager = new BackupManager(database, config);
-  try { await run({ root, dataDir, backupDir, config, database, manager }); }
-  finally { manager.stop(); database.close(); await rm(root, { recursive: true, force: true }); }
+  const operations = await OrganizationOperations.open(dataDir);
+  const manager = new BackupManager(database, config, operations);
+  try { await run({ root, dataDir, backupDir, config, database, manager, operations }); }
+  finally { manager.stop(); operations.close(); database.close(); await rm(root, { recursive: true, force: true }); }
 }
 
 test("ZIP snapshot restores tours, reports, settings, uploads and config and creates a safety copy", async () => {
@@ -68,12 +70,83 @@ test("retention deletes only named mapper archives and write locks block competi
   });
 });
 
+test("organization reservation coordinates with Mapper writes and backups within one server", async () => {
+  await fixture(async ({ manager, operations }) => {
+    manager.beginWrite();
+    assert.throws(() => manager.reserveOrganization("move", "admin-1"), { statusCode: 409 });
+    manager.endWrite(false);
+    const backup = manager.create();
+    assert.throws(() => manager.reserveOrganization("move", "admin-1"), { statusCode: 409 });
+    await backup;
+    const reserved = manager.reserveOrganization("move", "admin-1");
+    assert.equal(reserved.state, "running");
+    assert.throws(() => manager.beginWrite(), { statusCode: 503 });
+    assert.throws(() => manager.reserveOrganization("creator", "admin-2"), { statusCode: 409 });
+    await assert.rejects(manager.create(), { statusCode: 409 });
+    operations.finish(reserved.id, "rolled_back");
+    manager.beginWrite();
+    manager.endWrite(false);
+  });
+});
+
+test("unresolved organization operations block restore until resolved without changing mapper data", async () => {
+  await fixture(async ({ config, database, manager, operations }) => {
+    const saved = await manager.create();
+    database.prepare("INSERT INTO reports(id, immich_album_id, title, updated_at) VALUES('report', 'album', 'Current', 'now')").run();
+    const active = operations.reserve("move", "admin-1");
+    const archive = await manager.archivePath(saved.name);
+    await assert.rejects(manager.restore(archive, config.backupPassphrase), { statusCode: 409, message: /Organisationsvorgang/ });
+    assert.equal(database.prepare("SELECT title FROM reports").get().title, "Current");
+    assert.equal(manager.status().operation, null);
+    assert.equal((await manager.list()).length, 1);
+    assert.deepEqual(operations.unresolved(), active);
+    operations.requireRecovery(active.id);
+    await assert.rejects(manager.restore(archive, config.backupPassphrase), { statusCode: 409 });
+    operations.finish(active.id, "rolled_back");
+    const restored = await manager.restore(archive, config.backupPassphrase);
+    assert.equal(restored.restored, true);
+    assert.equal(database.prepare("SELECT count(*) AS count FROM reports").get().count, 0);
+    assert.equal(operations.get(active.id).state, "rolled_back");
+  });
+});
+
+test("restore excludes organization reservations on both current and other connections", async () => {
+  await fixture(async ({ dataDir, config, manager, operations }) => {
+    const second = await OrganizationOperations.open(dataDir);
+    try {
+      const saved = await manager.create();
+      const archive = await manager.archivePath(saved.name);
+      const restoring = manager.restore(archive, config.backupPassphrase);
+      assert.equal(manager.status().operation, "restore");
+      assert.throws(() => operations.reserve("move", "admin-1"), { statusCode: 409 });
+      assert.throws(() => second.reserve("creator", "admin-2"), /locked|busy/i);
+      await restoring;
+      const next = second.reserve("creator", "admin-2");
+      assert.equal(operations.unresolved().id, next.id);
+    } finally { second.close(); }
+  });
+});
+
+test("an unreadable operation register fails restore closed and releases its transaction", async () => {
+  await fixture(async ({ root, manager, operations }) => {
+    const original = operations.unresolved;
+    operations.unresolved = () => { throw new Error("Register unavailable"); };
+    try {
+      await assert.rejects(manager.restore(join(root, "unused.zip"), "TestBackupPassphrase-2026"), /Register unavailable/);
+      assert.equal(manager.status().operation, null);
+    } finally { operations.unresolved = original; }
+    assert.equal(operations.reserve("move", "admin-1").state, "running");
+  });
+});
+
 test("invalid and tampered archives leave live data untouched", async () => {
-  await fixture(async ({ root, database, manager }) => {
+  await fixture(async ({ root, database, manager, operations }) => {
     const invalid = join(root, "invalid.zip");
     await writeFile(invalid, "not a zip");
     await assert.rejects(manager.restore(invalid, "TestBackupPassphrase-2026"));
     assert.equal(manager.status().operation, null);
+    const reservation = operations.reserve("move", "admin-1");
+    operations.finish(reservation.id, "rolled_back");
     const zip = new ZipFile();
     const bad = join(root, "tampered.zip");
     const written = pipeline(zip.outputStream, createWriteStream(bad));

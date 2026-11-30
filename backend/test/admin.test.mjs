@@ -7,6 +7,7 @@ import Fastify from "fastify";
 import multipart from "@fastify/multipart";
 import { openDatabase } from "../dist/database.js";
 import { registerAdminRoutes } from "../dist/admin.js";
+import { OrganizationOperations } from "../dist/organization-operations.js";
 import { registerReportRoutes } from "../dist/reports.js";
 import { defaultSettings } from "../dist/settings.js";
 import { addOwnedAlbum, login, registerTestAuth, testConfig } from "./support.mjs";
@@ -15,13 +16,14 @@ test("admin routes protect backup data, disable shares server-side and restore t
   const root = await mkdtemp(join(tmpdir(), "mapper-admin-"));
   const config = testConfig(join(root, "data"), { backupDir: join(root, "backups"), configFile: join(root, "data", "config.json") });
   const database = await openDatabase(config);
+  const operations = await OrganizationOperations.open(config.dataDir);
   const app = Fastify();
   try {
     const { admin } = await registerTestAuth(app, database, config);
     addOwnedAlbum(database, admin.id, "album");
     await app.register(multipart);
     await registerReportRoutes(app, database, async () => true);
-    await registerAdminRoutes(app, database, config);
+    await registerAdminRoutes(app, database, config, operations);
     for (const url of ["/api/settings", "/api/backups", "/api/backups/any.zip"]) assert.equal((await app.inject({ url })).statusCode, 401);
     assert.equal((await app.inject({ method: "POST", url: "/api/backups/restore" })).statusCode, 401);
     const headers = await login(app);
@@ -51,11 +53,20 @@ test("admin routes protect backup data, disable shares server-side and restore t
       download.rawPayload,
       Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="passphrase"\r\n\r\n${config.backupPassphrase}\r\n--${boundary}--\r\n`)
     ]);
+    const active = operations.reserve("move", admin.id);
+    const earlyBlocked = await app.inject({ method: "POST", url: "/api/backups/restore", headers });
+    assert.equal(earlyBlocked.statusCode, 409);
+    assert.match(earlyBlocked.json().message, /Organisationsvorgang/);
+    const blocked = await app.inject({ method: "POST", url: "/api/backups/restore", headers: { ...headers, "content-type": `multipart/form-data; boundary=${boundary}` }, payload });
+    assert.equal(blocked.statusCode, 409);
+    assert.match(blocked.json().message, /Organisationsvorgang/);
+    assert.equal((await app.inject({ url: base, headers })).json().title, "Changed");
+    operations.finish(active.id, "rolled_back");
     const restored = await app.inject({ method: "POST", url: "/api/backups/restore", headers: { ...headers, "content-type": `multipart/form-data; boundary=${boundary}` }, payload });
     assert.equal(restored.statusCode, 200, restored.body);
     assert.equal(restored.json().restored, true);
     const restoredHeaders = await login(app);
     assert.equal((await app.inject({ url: base, headers: restoredHeaders })).json().title, "Saved");
     assert.equal((await app.inject({ url: "/api/settings", headers })).statusCode, 401);
-  } finally { await app.close(); database.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { await app.close(); operations.close(); database.close(); await rm(root, { recursive: true, force: true }); }
 });

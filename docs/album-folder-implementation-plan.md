@@ -139,9 +139,9 @@ Kombination. Damit ist Creator 2.0.3 mit `immichpy==9.2.4` ein passender
 Integrationskandidat für die gemeldete Version, aber noch keine Freigabe für
 die konkrete Installation oder für andere Immich-Versionen.
 
-**Validierung:** In der aktuellen Arbeitssitzung waren `node` und `npm` nicht
-im PATH verfügbar; daher wurden keine Builds oder Tests ausgeführt. Die
-genannten Testmuster wurden nur im Quellcode eingesehen.
+**Ursprüngliche Validierung:** `node` und `npm` waren nicht im PATH verfügbar;
+die Testmuster wurden zunächst nur im Quellcode eingesehen. Die später
+ausgeführte Build- und Testbaseline ist unten dokumentiert.
 
 ### Ergänzender Schema- und Laufzeit-Preflight
 
@@ -204,9 +204,27 @@ SSH ein lesender Live-Preflight durchgeführt:
   abgefragt oder ausgegeben. Ein erster Diagnoseversuch mit festem
   PostgreSQL-Benutzernamen und eine Metadatenabfrage mit einem SQL-Typfehler
   schlugen fehl; die korrigierte Abschlussprüfung war erfolgreich.
+- Die Namen aller **101** Einträge in `kysely_migrations` wurden in einer
+  lesenden Sitzung mit den 101 Migrationsdateien im offiziellen
+  [Immich-Tag v3.3.5](https://github.com/immich-app/immich/tree/v3.3.5/server/src/schema/migrations)
+  verglichen: keine fehlenden oder zusätzlichen Namen. Der Vergleich prüft
+  weder Dateiinhalt noch erfolgreiche Ausführung jedes einzelnen Schritts
+  oder die tatsächliche Identität des vollständigen Schemas.
+- Der PostgreSQL-Container enthält `pg_dump` und `pg_restore`, jeweils
+  Version **16.10**. Eine Sicherung oder Wiederherstellung wurde nicht
+  ausgeführt; Verfügbarkeit und gleiche Hauptversion allein belegen weder
+  Backup-Vollständigkeit noch Wiederherstellbarkeit.
 
-**Weiter offen:** vollständiger Migrations-/Schema-Fingerprint, Rechte der
-vorgesehenen neuen Rollen, Backup-/Restore-Probe, Scan-/Wartungsablauf,
+**Lokale Testbaseline:** Node.js **26.13.1** wurde vorübergehend im
+Sitzungsspeicher bereitgestellt und anhand der vom Anbieter veröffentlichten
+SHA-256-Prüfsumme geprüft. `npm run build` für Frontend und Backend sowie
+`node --test backend/test/admin.test.mjs backend/test/backups.test.mjs`
+waren erfolgreich: **7 Tests bestanden**. Die Backup-Tests betreffen den
+bestehenden Mapper-ZIP-Mechanismus, nicht Immich-PostgreSQL oder NAS-Dateien.
+Keine Abhängigkeiten wurden installiert oder Manifeste geändert.
+
+**Weiter offen:** vollständiger Schema-Fingerprint und Prüfung der
+Migrationsinhalte, Rechte der vorgesehenen neuen Rollen, Backup-/Restore-Probe, Scan-/Wartungsablauf,
 konkrete External-Library-Zuordnung und isolierte Creator-Tests. Der
 Live-Preflight ist keine Freigabe für Änderungen an Immich-Datenbank oder
 Dateien.
@@ -216,7 +234,8 @@ Dateien.
 **Ziel:** Einen sicheren, sichtbar integrierten Funktionsbereich bereitstellen,
 noch ohne Datei- oder Immich-Schreiboperationen.
 
-1. In der vorhandenen App einen Bereich „Alben organisieren“ vorsehen mit
+1. Im geöffneten Album neben Reisebericht und Touren einen Admin-Bereich
+   „Ordnerorganisation“ als Einstieg für „Alben organisieren“ vorsehen mit
    den Ansichten „Alben verschieben“, „Ordner zu Alben“ und „Backups und
    Wiederherstellung“. Navigation und responsive Layout folgen den bestehenden
    Svelte-Komponenten.
@@ -236,10 +255,183 @@ noch ohne Datei- oder Immich-Schreiboperationen.
 gleichzeitige Jobs und Neustart während aktivem Job zeigen einen eindeutigen,
 nicht erfolgreichen Status. Noch keine produktive Mutation.
 
+**Teilstand:** Die Admin-Ansicht im geöffneten Album zeigt die
+lesend über den persönlichen Immich-Key abgefragte Serverversion und markiert
+alle organisatorischen Aktionen als noch nicht verfügbar. Die neue Status-API
+prüft die aktuelle Administratorrolle serverseitig und verhindert Caching.
+Für Immich 3.3.5 wird zusätzlich `api-keys/me` mit dem persönlichen Key
+aufgerufen und das Vorhandensein der grundlegenden Rechte `album.read`,
+`asset.read` und `library.read` geprüft. Der allgemeine Versionsendpunkt ist
+öffentlich und wäre allein kein gültiger Schlüsseltest. Bei anderen
+Immich-Versionen wird der Key nicht als geprüft ausgegeben. Diese Leserechte
+belegen keine ausreichenden Rechte für spätere Live-Aktionen.
+API-Tests decken unangemeldete und normale Benutzer, Admin-Zugriff, fehlenden
+Key, fehlende Rechte, ungültige Antworten und Upstream-Fehler ab. Der
+gemeinsame Immich-Client bleibt auch für die bisherigen Albumrouten in
+Verwendung. Die Admin-UI wurde mit künstlichen Daten bei 390 Pixeln geprüft.
+Das Operationsregister speichert ID, Art, Initiator, Status und Zeitpunkte in einer separaten SQLite-
+Datei unter `DATA_DIR`. Ein eindeutiger Datenbankindex verhindert mehrere
+gleichzeitig ungelöste Einträge, auch über getrennte Datenbankverbindungen.
+Ein ungelöster Eintrag bleibt nach Prozessende bestehen; er wird beim Öffnen
+nicht automatisch als abgebrochen oder abgeschlossen interpretiert.
+Ein Mapper-ZIP-Restore ersetzt dieses separate Register nicht und kann es
+daher auch nicht auf den Sicherungsstand zurücksetzen.
+
+Beim Serverstart wird das Register geöffnet. Eine geschützte Admin-API zeigt
+den ungelösten Eintrag unabhängig von der Erreichbarkeit von Immich; die
+Albumansicht warnt auch nach Neustart davor. Der Status `running` beweist
+nicht, dass ein Prozess noch läuft, und wird nicht automatisch umgedeutet.
+
+Ein ungelöster Eintrag blockiert einen Mapper-ZIP-Restore serverseitig.
+Während eines Imports verhindert eine SQLite-Schreibtransaktion im Register
+neue Operationsreservierungen, auch über eine zweite Verbindung. Fehler beim
+Lesen des Registers blockieren den Import ebenfalls. Diese Sperre wird nach
+Import oder Fehler freigegeben; nach Prozessende gibt SQLite sie frei und der
+bestehende Mapper-Restore-Wiederanlauf erfolgt vor dem Öffnen des Registers.
+Der Import ersetzt das Register nicht. Die Mapper-ZIP-Sicherung enthält das
+Register weiterhin nicht.
+
+Die Importoberfläche zeigt den Status und deaktiviert den Import bei offenem
+Vorgang oder fehlgeschlagener Statusprüfung. Vor dem Hochladen wird der
+Status erneut abgefragt; der Server weist bereits bekannte Konflikte vor dem
+Einlesen des Uploads zurück. Die erneute Prüfung mit Sperre beim eigentlichen
+Restore bleibt erforderlich, weil sich der Status während des Uploads ändern
+kann.
+
+Bei ungelöstem Eintrag blockiert die API reguläre Mapper-Schreibanfragen,
+neue Mapper-Sicherungen und Album- sowie Thumbnail-GET-/HEAD-Routen, die
+intern Albummetadaten schreiben können. Anmeldung, Status und vorhandene
+Sicherungen bleiben erreichbar. Diese Albumrouten zählen während ihrer
+Bearbeitung außerdem als aktive Schreibvorgänge für den Backup-Lock.
+Die Einstellungen zeigen den offenen Vorgang auch dann, wenn die Albumansicht
+wegen dieser Sperre nicht geöffnet werden kann.
+
+Für einen späteren Jobstart gibt es eine interne Reservierung über den
+Backup-Manager: Sie lehnt laufende Mapper-Schreibanfragen und Sicherungen ab
+und trägt den Vorgang synchron ein, bevor neue Anfragen zugelassen werden.
+Diese Koordination gilt nur innerhalb eines Serverprozesses und ist noch mit
+keinem Jobstart verbunden; ein direkter Aufruf des Registers umgeht sie.
+Vor produktiver Nutzung müssen alle Startpfade zwingend darüber laufen,
+Abbruchfälle und der Mehrprozessbetrieb geklärt werden.
+
+Das Register ist **noch kein Move-Journal und keine umfassende
+Wartungssperre**: Es enthält keine Asset- oder Dateischritte. Externe
+Immich-Prozesse werden nicht angehalten.
+Die Zustandswechsel sind interne
+Bausteine und weder als Benutzeraktion noch für produktive Jobs freigegeben.
+Vor deren Nutzung müssen unter anderem Wiederanlauf, belegbare Abschluss- und
+Rücksetzkriterien, koordinierte Schreibsperren, Immich-Wartung und die
+Sicherung und Verlust des separaten Registers gelöst werden. Ein leeres oder
+neu angelegtes Register belegt nicht, dass die Umgebung sicher ist. Ein Zugriff mehrerer
+Prozesse setzt ein Dateisystem mit funktionierenden SQLite-Sperren voraus;
+dies wurde für den NAS-Betrieb noch nicht nachgewiesen. Paralleler Betrieb
+mehrerer Mapper-Server und deren Neustartkoordination sind nicht freigegeben.
+DB-Preflight und
+vollständige operationsabhängige Berechtigungsprüfung fehlen ebenfalls.
+Phase 1 ist daher nicht abgeschlossen.
+
 ## Phase 2 – Journal, Wartung und Wiederherstellungsgrundlage
 
 **Ziel:** Fehlerzustände und Rollback-Verhalten vor der Move-Engine implementieren
 und testen.
+
+**Isolierte Vorprobe:** In einem kurzlebigen PostgreSQL-16.10-Container mit
+synthetischen Tabellen, ohne Netzwerk und ohne produktive Mounts, wurde ein
+Custom-Dump erstellt und in eine zweite temporäre Datenbank zurückgespielt.
+Geprüft wurden künstliche Asset- und Sidecar-Pfade vor und nach Restore. Das
+belegt weder die Wiederherstellung eines echten Immich-Dumps noch die
+Wiederherstellung von Dateien oder Berechtigungen.
+
+**Erweiterte isolierte Probe:** Mit den lokal vorhandenen Images von
+Immich 3.3.5, PostgreSQL 16 und Redis wurde auf dem NAS ein eigenes internes
+Docker-Netz mit kurzlebigen Testcontainern und ausschließlich künstlichen
+Daten gestartet. Nach 101 automatisch ausgeführten Immich-Migrationen wurde
+der Testserver angehalten, die Testdatenbank als Custom-Dump gesichert und
+in eine zweite Testdatenbank zurückgespielt. `pg_restore --exit-on-error`,
+die Anzahl der Migrationen und zwei künstliche Pfadwerte wurden geprüft.
+Container und Netzwerk wurden anschließend entfernt; es gab keine produktiven
+Mounts, veröffentlichten Ports oder Zugriffe auf die produktive Datenbank.
+
+Ein zusätzlicher byteweiser Vergleich der Schema-Dumps **schlug fehl**: Zwei
+Triggerbedingungen hatten nach Restore eine andere Klammerung von OR-Ausdrücken.
+Ein solcher Textvergleich ist daher kein geeigneter Schema-Fingerprint; eine
+semantische Prüfung und ein Vergleich mit dem unterstützten Referenzschema
+stehen weiterhin aus. Die Probe belegt weder einen Restore produktiver Daten
+noch Dateiwiederherstellung, vollständige Datenintegrität, minimale Rechte
+oder den koordinierten Backup-/Restore-Ablauf.
+
+**Rollen- und Datenprobe:** Eine weitere isolierte Ausführung legte im
+migrierten Testschema künstliche Benutzer-, Asset- und Sidecar-Zeilen an.
+Eine separat angemeldete Testrolle mit spaltenbegrenzten Rechten änderte die
+Asset- und Sidecar-Pfade sowie die Library-ID in einer Transaktion. Eine
+Fremdschlüsselverletzung und eine Checksum-Kollision beim Library-Wechsel
+setzten jeweils eine vorherige Sidecar-Änderung derselben Transaktion zurück. INSERT,
+DELETE, DDL, Rollenerstellung, unzulässige Spaltenzugriffe und der Wechsel zur
+privilegierten Testrolle wurden verweigert. Ein vor dem Verschieben
+erstellter Dump wurde anschließend in eine zweite Datenbank zurückgespielt;
+geprüft wurden die künstlichen Asset- und Sidecar-Pfadwerte und die Library-ID.
+Zwei künstliche Dateien auf einem eigenen tmpfs wurden vor den Datenbank-Updates
+verschoben und später manuell zurückbewegt; ihre Inhalte stimmten wieder mit
+den zuvor erstellten Kopien überein und passten zu den zurückgespielten Pfaden.
+Dies ist eine vereinfachte Simulation ohne Move-Engine, dauerhaftes Journal,
+automatischen Wiederanlauf oder volumenübergreifenden Move und kein Nachweis
+des produktiven gemeinsamen Wiederherstellungsverfahrens.
+Das zeigt nur die getesteten Einzeloperationen; benötigte Vorprüfungen,
+weitere Library- und Triggerfälle und Backup-/Restore-Rechte sind nicht
+vollständig geprüft. Der Dump verwendet `--no-owner --no-acl` und testet
+deshalb insbesondere keine Wiederherstellung von Besitzern oder Rechten.
+
+Die reproduzierbare Probe liegt unter
+[`backend/test/isolated-immich-postgres.sh`](../backend/test/isolated-immich-postgres.sh).
+Sie wird auf einem Linux-Docker-Host mit `sh backend/test/isolated-immich-postgres.sh`
+gestartet und benötigt die drei im Skript festgelegten lokalen Image-IDs,
+Docker sowie ausreichend RAM für die begrenzten Testcontainer. Sie lädt keine
+Images und bindet keine Hostdaten ein. Normales Ende und ein künstlicher
+Fehler nach dem Start der Container und nach dem künstlichen Dateimove wurden
+auf Bereinigung geprüft. Letzterer testet nur die Entsorgung der Testumgebung,
+nicht die Wiederaufnahme des Moves. Bei
+gewaltsamem Abbruch oder Ausfall des Docker-Daemons kann die Bereinigung
+ausbleiben; die ausgegebene Testkennung identifiziert dann ausschließlich
+die zu überprüfenden Testressourcen.
+
+**Rechtekonzept zur Prüfung, noch nicht eingerichtet:**
+
+- Die Mover-Laufzeitrolle erhält keine Superuser-, Eigentümer-, DDL-, DELETE-
+  oder Rollenerstellungsrechte und kann keine privilegierte Rolle übernehmen.
+  Sie bekommt nur das benötigte `CONNECT`/Schema-`USAGE`, Lesezugriffe auf die
+  für Vorprüfung und Move tatsächlich benötigten Daten und spaltenbegrenzte
+  Updates auf `asset.originalPath`, `asset.libraryId` und `asset_file.path`.
+  Abfragen zu Kollisionen, Eigentümern, Status, Live-Photos, Sidecars und
+  Libraries bestimmen die genauen Lesespalten; Trigger- und Constraint-Verhalten
+  muss mit dieser Rolle im isolierten Immich-Schema getestet werden.
+- Eine separate Backup-Identität benötigt die für einen vollständigen Dump
+  tatsächlich erforderlichen Leserechte über das gesamte Immich-Schema,
+  nicht nur die drei Mover-Tabellen. Restore benötigt gesonderte Rechte auf
+  dem Wiederherstellungsziel. Diese Rechte dürfen nicht automatisch der
+  Mover-Rolle übertragen werden; ein Restore erfolgt als gesonderter,
+  bestätigter Wartungsvorgang.
+- Secrets werden über das bestehende serverseitige Deployment-Secret-Muster
+  bereitgestellt; ein persönlicher Immich-API-Key ersetzt keine PostgreSQL-
+  Authentifizierung. Der Betreiber hat integriertes Backup und einen
+  ausdrücklich bestätigten Restore im Mapper gewählt. Die getrennten
+  Identitäten und der gemeinsame Wiederherstellungsablauf für Datenbank und
+  Dateien bleiben Pflicht und müssen im isolierten Testbetrieb nachgewiesen
+  werden. Der Mapper erhält dadurch keinen Docker-Socket und verwendet keine
+  produktive Superuser-Rolle.
+- Vor Freigabe müssen Positivtests für alle benötigten Lese-/Update-Schritte
+  sowie Negativtests für INSERT, DELETE, DDL, unzulässige Spalten und
+  Rollenwechsel bestehen. Die Rechte müssen auch nach einem Immich-Upgrade
+  anhand des versionierten Schemas neu geprüft werden.
+
+**Werkzeugprüfung:** Die Admin-Ansicht kann die Versionen von `pg_dump` und
+`pg_restore` im Mapper-Prozess abfragen. Die Prüfung verwendet nur
+`--version`, keine Shell und keine Datenbankverbindung; fehlende Programme
+werden angezeigt und andere Ausführungs- oder Formatfehler als Fehler
+behandelt. Das bestehende Runtime-Image installiert diese Programme noch
+nicht. Versionskompatibilität mit der Ziel-Datenbank, Zugang, Rechte, Backup,
+Restore und Dateiwiederherstellung sind nicht geprüft und bleiben gesperrt.
+Die Auswahl und Bereitstellung passender Client-Werkzeuge muss vor einer
+Live-Implementierung mit dem unterstützten PostgreSQL-Server getestet werden.
 
 1. Ein persistentes Journal mit Operations- und Asset-Einträgen definieren:
    Asset-ID, Album-IDs, Quelle/Ziel, Sidecars, Library-IDs, Prüfsummen,
@@ -277,20 +469,66 @@ ohne etwas zu verändern.
 2. Dateisystemzugriff auf explizit freigegebene Basisverzeichnisse begrenzen.
    Pfadnormalisierung, Symlinks, nicht erreichbare Ordner, Rechte, freie
    Kapazität und Library-Zuordnung serverseitig prüfen.
-3. Ziele pro Album vorschlagen und Overrides erlauben. Vorschläge stabil
-   berechnen und vor Ausführung unveränderlich an die bestätigte Planung
-   binden.
-4. Doppelte Asset-Zuordnungen deduplizieren. Gleiche Ziele ergeben einen
+3. Im geöffneten Album einen Ordnerbrowser zur Auswahl des Zielverzeichnisses
+   anbieten. Er zeigt ausschließlich serverseitig freigegebene
+   Basisverzeichnisse und deren zulässige Unterordner; Auswahl und Navigation
+   erfolgen über die geschützte Admin-API. Nicht erreichbare oder nicht
+   lesbare Ordner und fehlende Freigaben werden verständlich angezeigt. Ein
+   eingegebener oder veralteter Pfad darf die Beschränkung nicht umgehen:
+   Auswahl und tatsächlicher Zielpfad werden serverseitig erneut validiert,
+   einschließlich Symlinks, Mounts und Library-Zuordnung. Die Bedienung muss
+   auch per Tastatur und auf schmalen Bildschirmen möglich sein.
+4. Ziele pro Album vorschlagen und eine ausdrückliche Auswahl oder Bestätigung
+   im Ordnerbrowser verlangen. Manuelle Änderungen bleiben innerhalb der
+   freigegebenen Bereiche. Vorschläge stabil berechnen und das bestätigte Ziel
+   unveränderlich an die Planung binden.
+5. Die rein lesende Vorschau prüft die verfügbaren Informationen zu Rechten,
+   Erreichbarkeit und freier Kapazität unter der Identität des späteren
+   Schreibprozesses. Sie weist darauf hin, dass dies tatsächliches Schreiben
+   nicht garantiert. Falls Zielunterordner noch nicht existieren, sind deren
+   Erstellung und die Rechte am vorhandenen Elternverzeichnis zu prüfen und
+   in der Vorschau auszuweisen.
+6. Vor dem Live-Lauf nach ausdrücklicher Bestätigung einen tatsächlichen
+   Schreibtest im jeweiligen Zielverzeichnis beziehungsweise im vorhandenen
+   Elternverzeichnis durchführen: eine eindeutig benannte temporäre Datei
+   exklusiv anlegen, schreiben und wieder entfernen, ohne vorhandene Dateien
+   zu verändern. Auch diesen Test klar als Schreibzugriff kennzeichnen; die
+   Vorschau selbst führt ihn nicht aus. Fehlgeschlagener Test oder fehlende
+   Bereinigung blockiert den Move und meldet den Zustand. Ein Abbruch während
+   des Tests muss die sichere Identifikation und Bereinigung der Testdatei
+   ermöglichen. Unmittelbar vor Ausführung Ziele, Berechtigungen und
+   Kapazität erneut prüfen; spätere Änderungen oder Schreibfehler trotzdem
+   als Fehler behandeln und gemäß Journal wiederherstellen.
+7. Doppelte Asset-Zuordnungen deduplizieren. Gleiche Ziele ergeben einen
    Move. Unterschiedliche Ziele blockieren die Planung bis zur expliziten
    Auswahl eines Ziels oder zum Überspringen je Konflikt.
-5. Namenskollisionen, externe/interne Assets, Sidecars, Ziel-Library und
+8. Namenskollisionen, externe/interne Assets, Sidecars, Ziel-Library und
    sämtliche erwarteten DB-Pfadänderungen in der Vorschau ausweisen.
-6. Plan und bestätigte Entscheidungen serverseitig versionieren, damit die
+9. Plan und bestätigte Entscheidungen serverseitig versionieren, damit die
    Ausführung nicht mit nachträglich veränderten UI-Daten arbeitet.
 
 **Abnahme:** Dry-Run verändert weder Dateien noch Datenbank; Konflikte,
 Kollisionen und nicht unterstützte Pfade verhindern einen Live-Start.
 Wiederholte Vorschau mit unverändertem Zustand ergibt dieselbe Planung.
+Ordnerbrowser und API verweigern Pfade außerhalb freigegebener Wurzeln und
+Symlink-Ausbrüche; fehlende oder unlesbare Verzeichnisse werden angezeigt.
+Tests decken Schreibtest und Bereinigung, fehlende Rechte und Kapazität,
+nicht existierende Zielunterordner, Abbruch während des Schreibtests sowie
+geänderte Rechte oder Pfade zwischen Vorschau und Ausführung ab. Ein
+fehlgeschlagener Test oder eine nicht bereinigte Testdatei verhindert den
+Move. Die Auswahl ist per Tastatur und mobil bedienbar.
+
+**Teilstand:** Ein isolierter Berechnungsbaustein gruppiert Asset-Zuordnungen
+deterministisch, dedupliziert identische Zuordnungen und meldet verschiedene
+Ziele desselben Assets als Konflikt. Entscheidungen können nur ein beim
+betreffenden Konflikt angebotenes Ziel wählen oder das Asset überspringen;
+veraltete, doppelte und unpassende Entscheidungen werden abgelehnt. Alle
+betroffenen Album-IDs bleiben bei der Zielauswahl erhalten. Es gibt noch
+keine API oder UI für diese Berechnung, keine Persistierung und keine
+Live-Aktion. Der spätere Aufrufer muss zuvor alle Albumzugehörigkeiten und
+Ziele serverseitig verifizieren und gleichwertige Ziele kanonisch abbilden;
+die Berechnung selbst validiert weder Pfade noch Library-Zuordnung,
+Dateikollisionen oder Berechtigungen und stellt keine Freigabe dar.
 
 ## Phase 4 – Mover-Ausführung und Recovery
 
@@ -365,8 +603,9 @@ Recovery-Zustand; unterstützte Versionen explizit festgehalten.
 Als nächstes Phase 0.2 und 0.4 ausschließlich lesend bzw. als
 Konfigurationsentscheidung erledigen:
 
-1. Die bereits bestätigten Versionen und Schema-Stichprobe um einen
-   vollständigen Vergleich von Migrationen, Constraints, Indizes und
+1. Die bereits bestätigten Versionen, übereinstimmenden Migrationsnamen und
+   Schema-Stichprobe um einen vollständigen Vergleich von Migrationsinhalten,
+   Constraints, Indizes und
    Triggern sowie um eine Prüfung benötigter API-Key-Berechtigungen ergänzen.
    Keine Fotos, Pfade oder DB-Zugangsdaten exportieren.
 2. Mit dem Betreiber klären, wie PostgreSQL-Backup und ein möglicher Restore
@@ -377,9 +616,9 @@ Konfigurationsentscheidung erledigen:
 4. Creator 2.0.3 samt `immichpy==9.2.4` gegen die gemeldete Zielversion 3.3.5
    in einem isolierten Test-Immich validieren; Requirements vollständig
    sperren und den CREATE-Vorschauplan unabhängig vom Live-Skript testen.
-5. Bei fehlendem `node`/`npm` die projektübliche Node-26-Umgebung aktivieren
-   oder bereitstellen und danach mindestens Build sowie Admin-/Backup-Tests
-   als Baseline ausführen.
+5. Die erfolgreiche lokale Build-/Admin-/Backup-Testbaseline bei Änderungen
+   erneut ausführen. Die temporär bereitgestellte Node-26-Laufzeit liegt im
+   Sitzungsspeicher und ist keine dauerhafte Systeminstallation.
 6. Anschließend Phase 1 als separaten, kleinen Implementierungsschritt
    abgrenzen. Bis dahin keine Datei-Moves, PostgreSQL-Schreibzugriffe,
    produktiven Credentials oder destruktiven Creator-Läufe implementieren.

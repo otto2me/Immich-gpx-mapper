@@ -131,6 +131,26 @@ curl http://127.0.0.1:3000/api/health
 Nach der Anmeldung öffnet das Zahnrad oben die **Einstellungen**. Ohne
 Anmeldung sind Seite und Verwaltungs-API gesperrt.
 
+Administratoren finden im geöffneten Album neben Reisebericht und Touren die
+vorbereitete Ansicht **Ordnerorganisation**. Der Verbindungsstatus gilt
+instanzweit, nicht nur für das geöffnete Album. Für Immich 3.3.5 prüft der
+Mapper den persönlichen API-Key
+und zeigt fehlende grundlegende Leserechte (`album.read`, `asset.read`,
+`library.read`) an. Andere Versionen werden nicht als geprüft ausgewiesen.
+Die Prüfung bestätigt weder alle später benötigten Berechtigungen noch das
+Datenbankschema. Zusätzlich zeigt die Ansicht, ob `pg_dump` und `pg_restore`
+im Mapper verfügbar sind; eine vorhandene Programmversion belegt weder
+Datenbankzugang noch Backup- oder Restore-Fähigkeit. Ein ungelöster Eintrag im separaten Operationsregister wird
+dort unabhängig vom Immich-Verbindungsstatus angezeigt. Solange ein Vorgang
+ungelöst ist, werden Mapper-Schreibzugriffe, neue Sicherungen und der
+Mapper-ZIP-Import gesperrt; einige Albumansichten sind dann nicht erreichbar.
+Die Einstellungen bleiben zur Statusanzeige zugänglich. Der Importbereich zeigt den
+Status an und erlaubt bei einem Fehler der Statusprüfung keinen Import; der
+Server prüft unabhängig davon erneut. Das ist keine vollständige
+Wartungssperre oder Freigabe. Album-Moves, die Erstellung von Alben aus Ordnern und
+Immich-Backups sind noch nicht verfügbar. Die bestehende Mapper-ZIP-Sicherung
+enthält weder die Immich-Datenbank noch Immich-Originalfotos.
+
 - **Teilen verfügbar:** blendet die Linkverwaltung ein/aus. Ausgeschaltet
    funktionieren auch vorhandene Freigabelinks nicht; nach erneutem Aktivieren
    funktionieren weiterhin gültige, nicht widerrufene Links wieder. Der normale

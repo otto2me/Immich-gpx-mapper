@@ -13,6 +13,8 @@ import { registerAdminRoutes } from "./admin.js";
 import { readSettings } from "./settings.js";
 import { recoverInterruptedRestore } from "./backups.js";
 import { registerAccessRoutes } from "./access.js";
+import { registerAlbumOrganizationRoutes } from "./album-organization.js";
+import { OrganizationOperations } from "./organization-operations.js";
 
 const config = loadConfig();
 const database = await openDatabase(config);
@@ -25,11 +27,14 @@ const app = Fastify({
 
 const { encryptionKey } = await registerAuth(app, config, database);
 registerAccessRoutes(app, database, encryptionKey);
+const organizationOperations = await OrganizationOperations.open(config.dataDir);
+app.addHook("onClose", async () => organizationOperations.close());
+registerAlbumOrganizationRoutes(app, config, database, encryptionKey, organizationOperations);
 const immich = await registerImmichRoutes(app, config, database, encryptionKey);
 await registerTourRoutes(app, database, config);
 await registerKomootRoutes(app);
 await registerReportRoutes(app, database, immich.albumContainsAssets);
-await registerAdminRoutes(app, database, config);
+await registerAdminRoutes(app, database, config, organizationOperations);
 
 app.get("/api/config", async () => ({
   immichWebUrl: config.immichWebUrl,

@@ -51,7 +51,8 @@ Architektur- und Abnahmeanforderungen stehen in
 [Architektur: Alben und Ordner verwalten](architecture.md#erweiterung-alben-und-ordner-verwalten).
 Der phasenweise Umsetzungsplan und der Einstieg für die nächste Arbeitssitzung
 stehen in [Umsetzungsplan: Alben und Ordner verwalten](album-folder-implementation-plan.md).
-Die Erweiterung ist noch nicht implementiert.
+Die Funktionen zum Verschieben, Erstellen und Wiederherstellen von Immich-
+Alben sind noch nicht implementiert.
 
 Die erste Repository-/Upstream-Bestandsaufnahme vom 30.11.2026 ist im
 Umsetzungsplan festgehalten. Wiederverwendbar sind bestehende Admin-
@@ -61,8 +62,8 @@ mit `immichpy==9.2.4` passt zur veröffentlichten
 Kompatibilitätsmatrix für diese Version, bleibt aber bis zu Integrationstests
 ein Kandidat. Der dokumentierte
 `DELETE_CONFIRM`-Dry-Run gilt nicht für CREATE. Der CREATE-Vorschauplan muss
-unabhängig berechnet werden. Es wurden noch keine Implementierungs- oder
-Produktivänderungen vorgenommen.
+unabhängig berechnet werden. Es wurden keine Änderungen an der produktiven
+Immich-Installation vorgenommen.
 
 Ein ergänzender Quellabgleich mit Immich 3.3.5 zeigt eine wichtige Abweichung
 von der Word-Spezifikation: `sidecarPath` ist kein Feld der `asset`-Tabelle;
@@ -72,9 +73,115 @@ Immich-/Mapper-Ports waren nicht erreichbar. Ein anschließend freigegebener
 lesender SSH-Preflight bestätigte Immich 3.3.5, PostgreSQL 16.10 und die
 wesentlichen Schema-Spalten einschließlich `asset_file`. Die für die Diagnose
 genutzte DB-Rolle ist Superuser und darf nicht als Mapper-Laufzeitrolle
-übernommen werden. Vollständiger Schema-/Migrationsvergleich, minimale
-DB-Rechte, PostgreSQL-Backup/Restore und NAS-Wartungsablauf bleiben offen;
-Schreibvorgänge sind nicht freigegeben.
+übernommen werden. Die 101 Namen der laufenden Immich-Migrationen stimmen
+mit dem offiziellen Tag 3.3.5 überein; ein vollständiger Schema- und
+Migrationsinhaltsvergleich steht noch aus. `pg_dump` und `pg_restore` 16.10
+sind auf dem NAS vorhanden, aber ein produktives Backup/Restore wurde nicht
+ausgeführt.
+Minimale DB-Rechte und NAS-Wartungsablauf bleiben offen; Schreibvorgänge sind
+nicht freigegeben.
+
+Lokale Baseline mit Node.js 26.13.1: Projekt-Build erfolgreich, alle sieben
+Admin-/Mapper-Backup-Tests bestanden. Diese Tests bestätigen nicht die
+Wiederherstellbarkeit der Immich-PostgreSQL-Datenbank oder der NAS-Fotos.
+
+Erster Implementierungsschritt: Administratoren sehen im geöffneten Album
+neben Reisebericht und Touren die Ansicht „Ordnerorganisation“ mit einer
+serverseitig geschützten Abfrage der
+Immich-Version über ihren persönlichen Key. Die Oberfläche kennzeichnet
+Verschieben, Creator sowie Immich-Backup/Restore ausdrücklich als noch nicht
+verfügbar; die vorhandene Mapper-Sicherung bleibt davon getrennt. Build und
+neun gezielte Tests für den neuen Status, Albumrechte sowie bestehende Admin-
+und Backup-Funktionen bestanden.
+
+Der Status prüft für Immich 3.3.5 zusätzlich den hinterlegten persönlichen
+Key über `api-keys/me` und meldet fehlende grundlegende Leserechte. Die
+öffentliche Versions-API allein bestätigt keinen gültigen Key. Andere
+Versionen erhalten keinen als erfolgreich dargestellten Key-Check. Im
+isolierten Browser-Fixture wurde die Admin-Ansicht mit fehlendem Leserecht
+geprüft; bei 390 Pixeln gab es keinen horizontalen Überlauf. Keine produktive
+Immich-Instanz wurde für diese Browserprüfung verwendet.
+
+Der Einstieg wurde aus den Einstellungen in das geöffnete Album verlegt.
+Mit künstlichen Daten wurden Albumansicht, Direktlink, Browser-Zurück,
+Abmeldung und Nicht-Admin-Ansicht sowie das Layout bei 390 Pixeln geprüft.
+
+Ein isolierter Baustein für ein dauerhaftes Operationsregister verwendet eine
+separate SQLite-Datei in `DATA_DIR` und lässt höchstens einen ungelösten Move-
+oder Creator-Eintrag zu. Tests prüfen getrennte Verbindungen, abruptes
+Prozessende und dass ein Mapper-ZIP-Restore das Register nicht zurücksetzt.
+Der Server öffnet das Register; eine separate Admin-API und die Albumansicht
+zeigen ungelöste Einträge auch bei nicht erreichbarem Immich. Ein als laufend
+registrierter Vorgang wird nicht automatisch als aktiv oder abgebrochen
+interpretiert. Die Warnung und die gleichzeitige Immich-Fehlermeldung wurden
+mit künstlichen Daten bei 390 Pixeln im Browser geprüft. Der Baustein enthält
+kein Asset-Journal. Ein ungelöster Eintrag blockiert reguläre Mapper-
+Schreibanfragen, neue Mapper-Sicherungen sowie Album- und Thumbnail-GET-/HEAD-
+Anfragen mit internen Metadatenänderungen; die Einstellungen bleiben für die
+Statusanzeige erreichbar. Laufende Album-Metadatenabfragen verhindern
+währenddessen eine Mapper-Sicherung. Die Sicherungssperre und ihre Aufhebung
+nach einer erneuten Statusprüfung wurden mit künstlichen Daten bei 390 Pixeln
+im Browser geprüft.
+Ein Mapper-ZIP-Restore wird bei ungelöstem Vorgang serverseitig abgelehnt;
+während des Imports sind neue Operationsreservierungen gesperrt. Getestet
+wurden beide Richtungen, Registerfehler und die Freigabe nach Prozessende.
+Der Importbereich zeigt den Operationsstatus, sperrt den Import bei offenem
+Vorgang oder fehlgeschlagener Statusprüfung und prüft vor dem Absenden erneut.
+Die API lehnt bekannte Konflikte bereits vor dem Einlesen des Uploads ab;
+die maßgebliche Prüfung unter Sperre bleibt beim Restore bestehen. Im
+isolierten Browser-Fixture wurden freie, gesperrte, fehlerhafte und ungültige
+Statusantworten sowie eine Änderung unmittelbar vor dem Absenden überprüft.
+Ein interner Startbaustein koordiniert eine Reservierung mit laufenden Mapper-
+Anfragen und Sicherungen innerhalb eines Serverprozesses; es gibt noch keinen
+angeschlossenen Jobstart und direkte Registeraufrufe umgehen diese Prüfung.
+Dies ist noch keine vollständige Wartungssperre: Mehrprozessbetrieb und
+Immich-Schreibprozesse sind nicht koordiniert. Datenbank- und Datei-
+Wiederherstellung, Wartung und Sicherung des Registers bleiben offen; es gibt
+weiterhin keine freigegebenen Immich-Schreibaktionen.
+
+Für die spätere Vorschau existiert ein isolierter, deterministischer
+Berechnungsbaustein für Asset-Zielkonflikte mit expliziter Ziel- oder
+Überspringen-Entscheidung. Er ist noch nicht mit Immich, Pfadvalidierung,
+API oder UI verbunden und gibt keine Ausführung frei.
+
+Der Betreiber hat entschieden, Immich-Backup und ausdrücklich bestätigten
+Restore in den Mapper zu integrieren. Die Admin-Ansicht prüft ausschließlich
+die lokalen PostgreSQL-Clientversionen; das bestehende Container-Image
+installiert die Programme noch nicht. Datenbankzugang, minimale Rollen,
+vollständige Backup-/Restore-Tests und die Dateiwiederherstellung bleiben
+offen. Die Werkzeuganzeige wurde mit künstlichen Daten bei 390 Pixeln im
+Browser geprüft. Kein produktives Immich-Backup oder Restore wurde ausgeführt.
+
+Eine synthetische PostgreSQL-16.10-Dump-/Restore-Probe wurde in einem
+kurzlebigen, netzwerkisolierten Container ohne produktive Volumes bestanden.
+Sie prüfte zwei künstliche Tabellen und ihre Daten, nicht die produktive
+Immich-Datenbank, zugehörige Dateien oder den vollständigen Restore-Ablauf.
+Eine weitere NAS-Probe nutzte ein eigenes internes Docker-Netz und kurzlebige
+Immich-3.3.5-, PostgreSQL-16- und Redis-Testcontainer ohne produktive Mounts
+oder veröffentlichte Ports. Nach 101 Migrationen wurde ein Dump der
+Testdatenbank in eine zweite Testdatenbank zurückgespielt; Migrationen und
+zwei künstliche Pfadwerte wurden geprüft. Die Testressourcen wurden entfernt.
+Ein byteweiser Schema-Dump-Vergleich schlug wegen abweichender Klammerung
+zweier Triggerbedingungen fehl; ein semantischer Schema- und Referenzvergleich
+bleibt erforderlich. Produktive Daten, Dateiwiederherstellung, vollständige
+Datenintegrität und minimale Rechte wurden damit nicht geprüft.
+Eine anschließende Probe mit künstlichen Zeilen in den echten Testtabellen
+`asset` und `asset_file` bestand eingeschränkte Pfad-Updates und einen
+Library-Wechsel, mehrere Rechte-Negativtests, den transaktionalen Rollback
+bei Fremdschlüssel- und Checksum-Konflikten sowie die Wiederherstellung
+eines vor dem Move erstellten Dumps mit Pfadwerten und Library-ID. Zwei
+künstliche Dateien wurden in einem tmpfs bewegt, manuell zurückbewegt und
+mit ihren Kopien verglichen. Dies ist keine Prüfung einer Move-Engine,
+eines Journals, automatischer Wiederaufnahme oder des vollständigen
+gemeinsamen DB-/Datei-Restore-Verfahrens. Die Probe prüft weder alle
+benötigten Rechte noch alle Library-Fälle;
+Besitzer und Rechte werden mit dem verwendeten Dump nicht wiederhergestellt.
+Das wiederholbare Testskript
+[`backend/test/isolated-immich-postgres.sh`](../backend/test/isolated-immich-postgres.sh)
+verwendet feste lokale Image-IDs und bereinigt seine eigens gekennzeichneten
+Testressourcen. Auch kontrollierte Fehler nach Containerstart und nach dem
+künstlichen Dateimove wurden auf Bereinigung geprüft; bei gewaltsamem
+Abbruch kann eine Kontrolle nötig sein.
 
 - Die UI nutzt die bestehende SvelteKit-Oberfläche, Fastify-API, lokale
   Anmeldung, Administratorrolle und persönliche Immich-Keys. Mover,
