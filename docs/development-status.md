@@ -53,6 +53,29 @@ Der phasenweise Umsetzungsplan und der Einstieg für die nächste Arbeitssitzung
 stehen in [Umsetzungsplan: Alben und Ordner verwalten](album-folder-implementation-plan.md).
 Die Erweiterung ist noch nicht implementiert.
 
+Die erste Repository-/Upstream-Bestandsaufnahme vom 30.11.2026 ist im
+Umsetzungsplan festgehalten. Wiederverwendbar sind bestehende Admin-
+Berechtigungsprüfungen, persönliche Immich-Keys und Fastify-Testmuster.
+Die Zielversion Immich 3.3.5 wurde inzwischen live bestätigt. Creator 2.0.3
+mit `immichpy==9.2.4` passt zur veröffentlichten
+Kompatibilitätsmatrix für diese Version, bleibt aber bis zu Integrationstests
+ein Kandidat. Der dokumentierte
+`DELETE_CONFIRM`-Dry-Run gilt nicht für CREATE. Der CREATE-Vorschauplan muss
+unabhängig berechnet werden. Es wurden noch keine Implementierungs- oder
+Produktivänderungen vorgenommen.
+
+Ein ergänzender Quellabgleich mit Immich 3.3.5 zeigt eine wichtige Abweichung
+von der Word-Spezifikation: `sidecarPath` ist kein Feld der `asset`-Tabelle;
+Sidecar-Pfade werden in `asset_file` referenziert. Die Details und Quellen
+stehen im Umsetzungsplan. Der lokale Docker-Dienst und die üblichen lokalen
+Immich-/Mapper-Ports waren nicht erreichbar. Ein anschließend freigegebener
+lesender SSH-Preflight bestätigte Immich 3.3.5, PostgreSQL 16.10 und die
+wesentlichen Schema-Spalten einschließlich `asset_file`. Die für die Diagnose
+genutzte DB-Rolle ist Superuser und darf nicht als Mapper-Laufzeitrolle
+übernommen werden. Vollständiger Schema-/Migrationsvergleich, minimale
+DB-Rechte, PostgreSQL-Backup/Restore und NAS-Wartungsablauf bleiben offen;
+Schreibvorgänge sind nicht freigegeben.
+
 - Die UI nutzt die bestehende SvelteKit-Oberfläche, Fastify-API, lokale
   Anmeldung, Administratorrolle und persönliche Immich-Keys. Mover,
   Folder Album Creator und Sicherungsverwaltung erhalten einen gemeinsamen,

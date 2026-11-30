@@ -634,13 +634,22 @@ eine aktualisierte, getestete Mapper-Version.
 
 Die Datenbankverbindung ist serverseitig konfiguriert und nicht aus dem
 Browser erreichbar. Laufzeit-Zugriff wird auf die erforderlichen Lesezugriffe
-auf `asset` und `library` sowie Updates der für den Move notwendigen
-Asset-Pfad- und Library-Felder begrenzt; Creator-Läufe, die ausschließlich
+auf `asset`, `asset_file` und `library` sowie Updates der für den Move
+notwendigen Asset-/Sidecar-Pfad- und Library-Felder begrenzt; Creator-Läufe, die ausschließlich
 die Immich-API verwenden, erhalten dadurch keine DB-Schreibrechte. Backup-
 und Restore-Rechte werden getrennt von den Move-Laufzeitrechten behandelt.
 Es gibt keine Schemaänderungen an Immich. Die exakten PostgreSQL-
 Berechtigungen und unterstützten Immich-Versionen müssen in der
 Kompatibilitätsmatrix vor Freigabe mit Integrationstests bestätigt werden.
+
+Für Immich 3.3.5 zeigt das offizielle Quellschema kein `asset.sidecarPath`.
+Sidecar-Dateien werden stattdessen in `asset_file` über `assetId`, `type`
+und `path` referenziert. Diese Feststellung korrigiert die entsprechende
+Annahme der ursprünglichen Word-Spezifikation; ein Live-Schema und das
+vollständige Verhalten sind damit noch nicht validiert. Beim Entwurf und
+Preflight müssen neben vorhandenen DB-Referenzen auch die von Immich
+unterstützten Dateinamensvarianten sowie mögliche Konflikte zwischen ihnen
+berücksichtigt werden. Unklare Sidecar-Zuordnungen blockieren den Move.
 
 ### Abnahmekriterien
 
