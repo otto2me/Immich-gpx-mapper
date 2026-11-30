@@ -43,6 +43,37 @@ die Entscheidungen dokumentiert.
   Freigabe und Entzug, öffentliche Alben, private Blogs, begrenzte Links,
   Migration und Sicherungs-Wiederherstellung.
 
+## Geplante Erweiterung: Alben und Ordner verwalten
+
+Die Spezifikation „immich album to folder spec“ wird als Erweiterung des
+bestehenden Mappers umgesetzt, nicht als neues Produkt. Die verbindlichen
+Architektur- und Abnahmeanforderungen stehen in
+[Architektur: Alben und Ordner verwalten](architecture.md#erweiterung-alben-und-ordner-verwalten).
+Der phasenweise Umsetzungsplan und der Einstieg für die nächste Arbeitssitzung
+stehen in [Umsetzungsplan: Alben und Ordner verwalten](album-folder-implementation-plan.md).
+Die Erweiterung ist noch nicht implementiert.
+
+- Die UI nutzt die bestehende SvelteKit-Oberfläche, Fastify-API, lokale
+  Anmeldung, Administratorrolle und persönliche Immich-Keys. Mover,
+  Folder Album Creator und Sicherungsverwaltung erhalten einen gemeinsamen,
+  verständlichen Ablauf mit Vorprüfung, Vorschau, Konfliktauflösung,
+  Bestätigung, Fortschritt und Wiederanlauf.
+- Mehrfach ausgewählte Alben mit demselben Asset und unterschiedlichen
+  Zielen müssen vor dem Lauf ausdrücklich aufgelöst oder übersprungen werden.
+- Der Mover benötigt ein persistentes, idempotentes Journal und abgestimmte
+  Wiederherstellung von PostgreSQL und verschobenen Dateien/Sidecars.
+  Immich-Schreibvorgänge und externe Scans/Synchronisierungen sind während
+  der Wartungsphase anzuhalten.
+- Der Creator benötigt eine gepinnte Upstream-Version und einen verifizierten
+  echten Dry-Run. Fehlt dieser, muss der Mapper eine separate, nicht
+  schreibende Vorschau berechnen, ohne das Skript auszuführen.
+- Immich-Versionen und DB-Schemata werden nur unterstützt, wenn sie in einer
+  getesteten Kompatibilitätsmatrix stehen. Unbekannte Abweichungen blockieren
+  Schreib- und Restore-Läufe.
+- Vor Freigabe sind Fehler-Injektion an jedem Datei-/DB-/Journal-Schritt,
+  Wiederaufnahme, gemeinsamer Asset-Besitz, Backup/Restore von DB und Dateien,
+  Dry-Run ohne Seiteneffekte sowie Rollen- und Parallelzugriffstests nötig.
+
 ## Bisheriger Implementierungsstand
 
 Die folgenden Abschnitte beschreiben die bereits umgesetzte Version und

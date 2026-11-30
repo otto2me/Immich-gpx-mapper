@@ -505,3 +505,158 @@ Ein einzelner Service wird zur vorhandenen Immich-Compose-Datei hinzugefügt.
 Er nutzt das Immich-Docker-Netzwerk für den Zugriff auf die Immich-API und
 ein Host-Verzeichnis für persistente Daten. Siehe `docker-compose.example.yml`
 und `README.md`.
+
+## Erweiterung: Alben und Ordner verwalten
+
+Der Album Mover und die Folder Album Creator UI sind eine Erweiterung dieses
+Mappers, kein separates Produkt und kein zusätzlicher Webdienst. Sie verwenden
+die vorhandene Fastify-API, SvelteKit-Oberfläche, lokale Anmeldung, Rollen,
+persönlichen Immich-API-Keys und den bestehenden Docker-Service. Bestehende
+Touren, Berichte, Freigaben und Albumrechte bleiben davon unberührt. Ein
+Zugriff auf den Docker-Socket ist nicht vorgesehen.
+
+### Oberfläche und Berechtigungen
+
+Die Funktionen werden als klar abgegrenzter Bereich „Alben organisieren“ in
+die bestehende Oberfläche eingebettet. Darin führen getrennte Ansichten durch
+„Alben verschieben“, „Ordner zu Alben“ und „Backups und Wiederherstellung“.
+Vorhandene Navigation, Formulare, Statusmeldungen und Bestätigungsdialoge
+werden weiterverwendet; ein neues Login oder ein zweites Rollenmodell wird
+nicht eingeführt.
+
+Nur angemeldete Mapper-Administratoren dürfen diese instanzweit wirksamen
+Funktionen ausführen. Die Berechtigung wird für jede API-Anfrage erneut
+serverseitig geprüft. Immich-API-Aufrufe verwenden den persönlichen Key des
+angemeldeten Administrators; erforderliche Immich-Berechtigungen werden vor
+dem Lauf geprüft. Immich-Keys werden weder an den Browser ausgegeben noch in
+Protokollen oder Profilen gespeichert. Zugangsdaten für PostgreSQL und
+Backup-Prozesse bleiben serverseitige Secrets und sind von UI-Profilen
+getrennt. Normale Mapper-Benutzer sehen den Administrationsbereich nicht und
+können dessen API-Routen auch nicht direkt aufrufen.
+
+Jeder Lauf folgt derselben UI-Abfolge: Eingaben, Vorprüfung, Vorschau,
+Konfliktauflösung, ausdrückliche Bestätigung, Fortschritt und Ergebnis. Die
+Vorprüfung zeigt verständlich erkannte Immich-Version, Datenbankschema,
+fehlende Berechtigungen, nicht erreichbare Pfade und Backup-Status. Live-Logs
+und Ergebnisse werden pro Album beziehungsweise Asset angezeigt; Secrets
+werden redigiert. Bei Fehlern zeigt die Oberfläche den Journalstatus und die
+verfügbare Wiederaufnahme- oder Rücksetzungsaktion statt einen Erfolg
+vorzutäuschen.
+
+### Album Mover: Planung, Konflikte und Wiederanlauf
+
+Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares
+Operationsjournal angelegt. Es enthält mindestens eine Operations-ID,
+Initiator, Zeit, Ziel und pro Asset dessen ID, alten und neuen Pfad, alte und
+neue Library-ID, Sidecar-Pfade, Prüfsummen sowie den letzten bestätigten
+Schritt. Zustände und zulässige Übergänge werden explizit gespeichert, damit
+ein Neustart einen unvollständigen Lauf erkennt und nicht blind erneut
+verschiebt.
+
+Jedes Asset wird einzeln und idempotent verarbeitet: Journalabsicht
+persistieren, Quelldatei und Sidecars kollisionsfrei verschieben, Immich-
+Metadaten in einer PostgreSQL-Transaktion aktualisieren und den bestätigten
+Schritt im Journal festhalten. Kopieren und Löschen über Dateisystemgrenzen
+hinweg muss gegen Teilabbrüche abgesichert sein. Ein DB-Fehler löst einen
+kompensierenden Dateirücklauf aus; ein Prozessabbruch zwischen Dateisystem-
+und Datenbankoperation wird anhand des Journals und des tatsächlichen
+Datei-/DB-Zustands erkannt. Automatisches Wiederaufnehmen oder Zurücksetzen
+ist nur zulässig, wenn dieser Zustand eindeutig ist. Bei Abweichungen,
+fehlenden oder veränderten Dateien wird angehalten und eine manuelle,
+assetbezogene Auflösung verlangt. Das Journal bleibt bis zum bestätigten
+Abschluss und Ablauf der festgelegten Aufbewahrung erhalten.
+
+Die Vorprüfung erkennt Assets, die in mehreren ausgewählten Alben vorkommen.
+Mehrfachzuordnungen mit demselben Ziel ergeben genau einen Move. Weisen
+ausgewählte Alben demselben Asset unterschiedliche Ziele zu, wird der Lauf
+blockiert, bis der Administrator pro Konflikt ein Ziel auswählt oder das
+Asset ausdrücklich überspringt. Es gibt keine implizite „erstes Album
+gewinnt“-Regel. Die Vorschau zeigt Album, Asset, vorgeschlagenes Ziel,
+Konfliktgrund und gewählte Auflösung; der Live-Lauf verwendet ausschließlich
+diese bestätigte Planung.
+
+Während eines Vorgangs verhindert ein serverseitiges Wartungsschloss
+konkurrierende Mapper-Schreibvorgänge sowie einen zweiten Mover-/Creator-Lauf.
+Vor dem Start muss die UI außerdem die erforderliche Wartungsphase für
+Immich-Schreibzugriffe und External-Library-Scans beziehungsweise
+Synchronisationen anzeigen und bestätigen lassen. Das Schloss kann externe
+Immich-Prozesse nicht kontrollieren; solange diese nicht angehalten sind,
+darf der Lauf nicht gestartet werden. Ein Abbruch stoppt an einer sicheren
+Asset-Grenze und lässt Journal und Wiederanlaufstatus bestehen.
+
+Vor dem Lauf entstehen ein PostgreSQL-Pre-Flight-Backup und ein
+Integritätsnachweis für das Move-Journal. Eine Datenbankwiederherstellung
+allein stellt verschobene Dateien nicht wieder her: Wiederherstellung muss
+die passende DB-Sicherung und die idempotente Rückbewegung der im Journal
+aufgeführten Dateien/Sidecars gemeinsam berücksichtigen. Restore ist eine
+separate, ausdrücklich bestätigte Administratoraktion mit angehaltenen
+Immich-Schreibvorgängen. Die UI weist darauf hin, dass ein vollständiger
+Immich-DB-Restore auch Änderungen außerhalb dieses Tools zurücksetzen kann.
+Journal und Sicherung werden nicht gelöscht, bevor DB- und Dateizustand
+erfolgreich geprüft wurden.
+
+### Folder Album Creator und Dry-Run
+
+Die Creator-Integration verwendet eine konkret festgelegte und gepinnte
+Version beziehungsweise einen Commit des Upstream-Projekts
+`immich-folder-album-creator` sowie festgeschriebene Abhängigkeiten. Die
+unterstützte Version wird zusammen mit der Immich-Kompatibilität dokumentiert;
+ein ungeprüftes „latest“ ist nicht zulässig. CLI-Argumente werden strukturiert
+gebildet, nicht über eine Shell zusammengesetzt.
+
+Vor der Implementierung ist für genau diese Upstream-Version zu verifizieren,
+ob ein echter, nicht schreibender Vorschau-/Dry-Run-Modus existiert und welche
+Seiteneffekte er ausschließt. Nur dieser verifizierte Modus darf als
+Dry-Run angeboten werden. Gibt es keinen verlässlichen Modus, berechnet der
+Mapper die Vorschau separat anhand der gewählten Ordner, Filter und
+Albumparameter; dabei wird das Upstream-Skript nicht ausgeführt. Die UI
+bezeichnet Vorschau und Live-Lauf eindeutig. `--unattended` oder ein
+fehlender Bestätigungsdialog gelten nicht als Dry-Run.
+
+Destruktive Creator-Modi benötigen dieselbe Vorprüfung und ein erfolgreiches
+Pre-Flight-Backup. Die UI zeigt betroffene Alben und Assets, verlangt eine
+gesonderte Bestätigung und sperrt den Live-Button bis dahin. Profile enthalten
+ausschließlich validierte Parameter, niemals API-Keys, Datenbankpasswörter
+oder ausführbare, ungeprüfte Befehlszeilen.
+
+### Immich-Kompatibilität und Datenbankzugriff
+
+Jede freigegebene Mapper-Version veröffentlicht eine Kompatibilitätsmatrix
+mit den tatsächlich getesteten Immich-Versionen, Upstream-Creator-Versionen
+und dem erwarteten PostgreSQL-Schema. Eine Versionsnummer oder ein Schema
+gilt nicht allein aufgrund ähnlicher Feldnamen als unterstützt. Vor jeder
+Änderung prüft ein Read-only-Preflight Serverversion sowie erforderliche
+Tabellen, Spalten und Datentypen gegen diese Matrix. Bei unbekannter
+Server-/Schema-Version oder Abweichung werden Schreib- und Restore-Läufe
+fail-closed blockiert; es gibt keinen automatischen Fallback auf vermutete
+Spalten oder DB-Verhalten. Die UI nennt die erkannte Abweichung und verlangt
+eine aktualisierte, getestete Mapper-Version.
+
+Die Datenbankverbindung ist serverseitig konfiguriert und nicht aus dem
+Browser erreichbar. Laufzeit-Zugriff wird auf die erforderlichen Lesezugriffe
+auf `asset` und `library` sowie Updates der für den Move notwendigen
+Asset-Pfad- und Library-Felder begrenzt; Creator-Läufe, die ausschließlich
+die Immich-API verwenden, erhalten dadurch keine DB-Schreibrechte. Backup-
+und Restore-Rechte werden getrennt von den Move-Laufzeitrechten behandelt.
+Es gibt keine Schemaänderungen an Immich. Die exakten PostgreSQL-
+Berechtigungen und unterstützten Immich-Versionen müssen in der
+Kompatibilitätsmatrix vor Freigabe mit Integrationstests bestätigt werden.
+
+### Abnahmekriterien
+
+Automatisierte Integrationstests injizieren Fehler vor und nach jedem
+Journal-, Datei-, Sidecar-, DB- und Commit-Schritt sowie während
+Kopieren/Löschen über Dateisystemgrenzen. Für jeden Abbruchpunkt müssen
+Neustart, Wiederaufnahme und Rücksetzung wiederholbar sein; Dateien dürfen
+nicht überschrieben oder doppelt verschoben werden. Tests decken ebenso
+gemeinsam genutzte Assets, unterschiedliche Zielordner, Überspringen,
+Namenskollisionen, externe Library-Wechsel und interne Assets ab.
+
+Restore-Tests stellen sowohl eine PostgreSQL-Sicherung als auch die
+zugehörigen Original-Dateipfade aus dem Journal wieder her und prüfen
+anschließend DB-Pfade, Library-IDs, Sidecars und Prüfsummen. Weitere Tests
+weisen nach, dass inkompatible und unbekannte Schemata fail-closed abgewiesen
+werden, fehlende Immich-Berechtigungen verständlich gemeldet werden,
+Dry-Run keine Schreibzugriffe ausführt, Wartungsschlösser parallelisierte
+Mapper-Schreibvorgänge verhindern und Benutzerrollen sowie direkte API-
+Aufrufe die Administratorgrenze nicht umgehen.
