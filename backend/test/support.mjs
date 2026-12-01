@@ -12,6 +12,8 @@ export function testConfig(dataDir, values = {}) {
     immichApiUrl: values.immichApiUrl ?? "http://immich.test",
     immichWebUrl: null,
     organizationRoots: values.organizationRoots ?? [],
+    organizationSourceMappings: values.organizationSourceMappings ?? [],
+    organizationPostgres: values.organizationPostgres ?? null,
     port: 3000
   };
 }

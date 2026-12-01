@@ -1,26 +1,8 @@
-import { execFile } from "node:child_process";
-import { organizationPostgresEnvironment, type OrganizationPostgresConfig } from "./organization-postgres-connection.js";
+import type { OrganizationPostgresConfig } from "./organization-postgres-connection.js";
+import { readOrganizationPostgres, type OrganizationPostgresRunner } from "./organization-postgres-query.js";
 import {
   groupOrganizationSidecarReferences, type OrganizationSidecarReferences, type OrganizationSidecarRow
 } from "./organization-sidecar-references.js";
-
-type SidecarRunner = (args: string[], sql: string, env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<string>;
-
-const runPsql: SidecarRunner = (args, sql, env, signal) => new Promise((resolve, reject) => {
-  const child = execFile("psql", args, {
-    env, signal, timeout: 15000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, encoding: "utf8"
-  }, (error, stdout) => {
-    if (error) reject(error);
-    else resolve(stdout);
-  });
-  if (!child.stdin) {
-    child.kill();
-    reject(new Error("psql-Standardeingabe ist nicht verfügbar"));
-    return;
-  }
-  child.stdin.once("error", reject);
-  child.stdin.end(sql);
-});
 
 function parseRows(value: unknown): OrganizationSidecarRow[] {
   if (!Array.isArray(value) || value.length > 2000) throw new Error("Ungültige Sidecar-Datenbankantwort");
@@ -37,11 +19,9 @@ function parseRows(value: unknown): OrganizationSidecarRow[] {
 
 export async function collectPostgresSidecarReferences(
   config: OrganizationPostgresConfig, version: string, assetIds: readonly string[], signal?: AbortSignal,
-  run: SidecarRunner = runPsql
+  run?: OrganizationPostgresRunner
 ): Promise<OrganizationSidecarReferences[]> {
   const expected = groupOrganizationSidecarReferences(version, assetIds, []);
-  const env = organizationPostgresEnvironment(config, "immich-gpx-mapper-sidecar-read");
-  env.PGOPTIONS = "-c default_transaction_read_only=on -c statement_timeout=5000";
   signal?.throwIfAborted();
   if (expected.length === 0) return [];
   const ids = expected.map(({ assetId }) => `'${assetId}'::uuid`).join(",");
@@ -64,17 +44,9 @@ FROM (SELECT id, "assetId", type, path, "isEdited" FROM public.asset_file
 WHERE "assetId" IN (${ids}) AND type = 'sidecar'
 ORDER BY "assetId", id LIMIT 2001) AS result;
 COMMIT;`;
-  let output: string;
-  try {
-    output = await run(["-X", "-q", "-A", "-t", "--no-password", "--set", "ON_ERROR_STOP=1", "-f", "-"], sql, env, signal);
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw new Error("psql ist nicht verfügbar");
-    }
-    throw new Error("Lesende Sidecar-Datenbankabfrage fehlgeschlagen oder Zeitlimit überschritten");
-  }
-  signal?.throwIfAborted();
+  const output = await readOrganizationPostgres(
+    config, "immich-gpx-mapper-sidecar-read", sql, signal, run, "Sidecar-Datenbankabfrage"
+  );
   let decoded: unknown;
   try { decoded = JSON.parse(output); }
   catch { throw new Error("Ungültige Sidecar-Datenbankantwort"); }

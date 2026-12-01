@@ -40,14 +40,26 @@ test("combines original and sidecar observations and rechecks metadata afterward
     dbReads++;
     return [{ assetId: asset, original: { id: sidecar, path: "/immich/photo.jpg.xmp" }, edited: null }];
   };
+  const assetSnapshot = async () => ({
+    assets: [{
+      id: asset, ownerId: owner, type: "IMAGE", originalPath: "/immich/photo.jpg",
+      checksum: "00", checksumAlgorithm: "sha1", libraryId: null, isExternal: false,
+      deletedAt: null, isOffline: false, status: "active", livePhotoVideoId: null,
+      isEdited: false, updatedAt: "2026-01-01T10:00:00Z"
+    }],
+    libraries: []
+  });
   try {
     await writeFile(join(root, "photo.jpg"), "synthetic");
     await writeFile(join(root, "photo.jpg.xmp"), "synthetic sidecar");
     const result = await collectOrganizationAlbumFileEvidence(
-      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read, assetSnapshot
     );
     assert.equal(dbReads, 3);
     assert.equal(metadataReads, 4);
+    assert.equal(result.databaseSnapshot.assets[0].id, asset);
+    assert.deepEqual(result.eligibility.eligibleAssetIds, [asset]);
+    assert.equal(result.eligibility.ready, true);
     assert.deepEqual(result.fingerprints, [{
       assetId: asset, size: 9, sha256: createHash("sha256").update("synthetic").digest("hex")
     }]);
@@ -57,7 +69,7 @@ test("combines original and sidecar observations and rechecks metadata afterward
       sha256: createHash("sha256").update("synthetic sidecar").digest("hex")
     }]);
     await assert.rejects(collectOrganizationAlbumFileEvidence(
-      config, postgres, "key", "3.3.5", selections, roots, mappings, 25, [], undefined, read
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 25, [], undefined, read, assetSnapshot
     ), { statusCode: 422 });
     metadataReads = 0;
     dbReads = 0;
@@ -67,27 +79,90 @@ test("combines original and sidecar observations and rechecks metadata afterward
         edited: null }];
     };
     await assert.rejects(collectOrganizationAlbumFileEvidence(
-      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, changedSidecar
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, changedSidecar, assetSnapshot
     ), { statusCode: 409 });
     metadataReads = 0;
     const originalAsSidecar = async () => [{
       assetId: asset, original: { id: sidecar, path: "/immich/photo.jpg" }, edited: null
     }];
     await assert.rejects(collectOrganizationAlbumFileEvidence(
-      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, originalAsSidecar
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, originalAsSidecar, assetSnapshot
     ), /denselben zugeordneten Quellpfad/);
     await link(join(root, "photo.jpg"), join(root, "linked.xmp"));
     const linkedSidecar = async () => [{
       assetId: asset, original: { id: sidecar, path: "/immich/linked.xmp" }, edited: null
     }];
     await assert.rejects(collectOrganizationAlbumFileEvidence(
-      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, linkedSidecar
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, linkedSidecar, assetSnapshot
     ), /übereinstimmende Dateisystemidentität/);
     metadataReads = 0;
     changeMetadata = true;
     await assert.rejects(collectOrganizationAlbumFileEvidence(
-      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read, assetSnapshot
     ), { statusCode: 409 });
+    changeMetadata = false;
+    metadataReads = 0;
+    await assert.rejects(collectOrganizationAlbumFileEvidence(
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read,
+      async () => ({ assets: [{ ...(await assetSnapshot()).assets[0], originalPath: "/immich/db-mismatch.jpg" }], libraries: [] })
+    ), { statusCode: 409 });
+    let assetSnapshotReads = 0;
+    await assert.rejects(collectOrganizationAlbumFileEvidence(
+      config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read,
+      async () => {
+        const current = await assetSnapshot();
+        if (++assetSnapshotReads === 2) current.assets[0].checksum = "ff";
+        return current;
+      }
+    ), { statusCode: 409 });
+  } finally {
+    globalThis.fetch = originalFetch;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reports an offline asset before attempting to fingerprint its unavailable original", async () => {
+  const album = "11111111-1111-4111-8111-111111111111";
+  const asset = "22222222-2222-4222-8222-222222222222";
+  const owner = "33333333-3333-4333-8333-333333333333";
+  const root = await mkdtemp(join(tmpdir(), "mapper-offline-asset-"));
+  const originalFetch = globalThis.fetch;
+  const roots = [{ id: "fixture", label: "Fixture", path: root }];
+  const mappings = [{ immichPrefix: "/immich", rootId: "fixture", segments: [] }];
+  const config = { immichApiUrl: "http://immich.test" };
+  const postgres = { connection: { kind: "socket", directory: "/synthetic/socket" },
+    port: 5432, database: "fixture", user: "fixture", passwordFile: "/synthetic/pgpass" };
+  globalThis.fetch = async (target) => {
+    const url = String(target);
+    if (url.endsWith("/search/metadata")) return Response.json({
+      assets: { items: [{ id: asset }], count: 1, total: 1, nextPage: null }
+    });
+    if (url.includes("/albums/")) return Response.json({ id: album, assetCount: 1, updatedAt: "2026-01-01T10:00:00Z" });
+    return Response.json({ id: asset, ownerId: owner, originalPath: "/not-mapped/offline.jpg",
+      originalFileName: "offline.jpg", libraryId: null, livePhotoVideoId: null,
+      updatedAt: "2026-01-01T10:00:00Z", isTrashed: false, isOffline: true });
+  };
+  const assetSnapshot = async () => ({
+    assets: [{
+      id: asset, ownerId: owner, type: "IMAGE", originalPath: "/not-mapped/offline.jpg",
+      checksum: "00", checksumAlgorithm: "sha1", libraryId: null, isExternal: false,
+      deletedAt: null, isOffline: true, status: "active", livePhotoVideoId: null,
+      isEdited: false, updatedAt: "2026-01-01T10:00:00Z"
+    }],
+    libraries: []
+  });
+  try {
+    const result = await collectOrganizationAlbumFileEvidence(
+      config, postgres, "key", "3.3.5", [{ albumId: album, targetId: "target" }],
+      roots, mappings, 0, [], undefined,
+      async (_config, _version, assetIds) => assetIds.map((assetId) => ({
+        assetId, original: null, edited: null
+      })), assetSnapshot
+    );
+    assert.deepEqual(result.eligibility.blockedAssetIds, [asset]);
+    assert.deepEqual(result.eligibility.assets[0].reasons, ["offline_asset"]);
+    assert.equal(result.eligibility.ready, false);
+    assert.deepEqual(result.fingerprints, []);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(root, { recursive: true, force: true });

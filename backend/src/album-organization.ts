@@ -11,6 +11,9 @@ import { collectOrganizationAlbumSnapshot, isOrganizationUuid, supportedOrganiza
 import { collectAlbumAssignmentAnalysis } from "./organization-album-assignments.js";
 import { collectOrganizationAlbumAssetInventory } from "./organization-album-assets.js";
 import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
+import { inspectOrganizationPostgresSchema } from "./organization-postgres-schema.js";
+import { collectOrganizationAlbumFileEvidence } from "./organization-album-file-evidence.js";
+import { readSettings } from "./settings.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -56,7 +59,9 @@ export function registerAlbumOrganizationRoutes(
   database: DatabaseSync,
   encryptionKey: Buffer,
   operations: OrganizationOperations,
-  inspectTools = inspectPostgresTools
+  inspectTools = inspectPostgresTools,
+  inspectSchema = inspectOrganizationPostgresSchema,
+  collectFileEvidence = collectOrganizationAlbumFileEvidence
 ) {
   app.get("/api/admin/album-organization/folder-roots", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
@@ -182,6 +187,60 @@ export function registerAlbumOrganizationRoutes(
       else groups.set(key, { albumIds: ids, assetCount: 1 });
     }
     return { albumIds, groups: [...groups.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, group]) => group) };
+  });
+
+  app.post<{ Params: { albumId: string } }>("/api/admin/album-organization/albums/:albumId/file-evidence", {
+    bodyLimit: 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const { albumId } = request.params;
+    if (!isOrganizationUuid(albumId)) return reply.code(400).send({ message: "Ungültige Albumkennung" });
+    if (!config.organizationPostgres) {
+      return reply.code(503).send({ message: "PostgreSQL-Verbindung für die Albumprüfung ist nicht konfiguriert" });
+    }
+    const postgres = config.organizationPostgres;
+    if (config.organizationRoots.length === 0 || config.organizationSourceMappings.length === 0) {
+      return reply.code(503).send({ message: "Quellordner und Immich-Quellpfadzuordnungen sind nicht konfiguriert" });
+    }
+    if (operations.unresolved()) {
+      return reply.code(409).send({ message: "Albumprüfung gesperrt: Ein Organisationsvorgang ist ungelöst" });
+    }
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const settings = readSettings(database);
+    const maxBytes = settings.organizationPreviewMaxGb * 1_000_000_000;
+    const evidence = await withOrganizationReadDeadline(async (signal) => {
+      const version = await requireOrganizationVersion(config, apiKey, signal);
+      const schema = await inspectSchema(postgres, version, signal);
+      const result = await collectFileEvidence(
+        config, postgres, apiKey, version,
+        [{ albumId, targetId: "evidence-only" }],
+        config.organizationRoots, config.organizationSourceMappings, maxBytes, [], signal
+      );
+      return { version, schema, result };
+    });
+    const originalBytes = evidence.result.fingerprints.reduce((total, file) => total + file.size, 0);
+    const sidecarBytes = evidence.result.sidecarFingerprints.reduce((total, file) => total + file.size, 0);
+    if (!Number.isSafeInteger(originalBytes) || !Number.isSafeInteger(sidecarBytes) ||
+        originalBytes + sidecarBytes > maxBytes) {
+      throw Object.assign(new Error("Dateiprüfung überschreitet das konfigurierte Leselimit"), { statusCode: 422 });
+    }
+    return {
+      albumId, immichVersion: evidence.version, schemaChecked: evidence.schema.checked,
+      maxBytes, ready: evidence.result.eligibility.ready, partial: evidence.result.eligibility.partial,
+      eligibility: evidence.result.eligibility.assets.map(({ assetId, reasons, state }) => ({ assetId, reasons, state })),
+      counts: {
+        assets: evidence.result.eligibility.assets.length,
+        eligible: evidence.result.eligibility.eligibleAssetIds.length,
+        blocked: evidence.result.eligibility.blockedAssetIds.length,
+        skipped: evidence.result.eligibility.skippedAssetIds.length,
+        originals: evidence.result.fingerprints.length, originalBytes,
+        sidecars: evidence.result.sidecarFingerprints.length, sidecarBytes
+      }
+    };
   });
 
   app.get("/api/admin/album-organization/status", {

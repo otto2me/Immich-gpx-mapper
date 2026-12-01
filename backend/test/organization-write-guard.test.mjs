@@ -86,3 +86,51 @@ test("album metadata refresh in progress prevents backup until the request finis
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("read-only file-evidence POST does not mark Mapper data as changed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-evidence-read-"));
+  const config = testConfig(join(root, "data"), {
+    backupDir: join(root, "backups"),
+    organizationRoots: [{ id: "fixture", label: "Fixture", path: "/synthetic" }],
+    organizationSourceMappings: [{ immichPrefix: "/immich", rootId: "fixture", segments: [] }],
+    organizationPostgres: {
+      connection: { kind: "tcp", hostname: "immich-db" }, port: 5432,
+      database: "fixture", user: "fixture_reader", passwordFile: "/synthetic/pgpass"
+    }
+  });
+  const database = await openDatabase(config);
+  const operations = await OrganizationOperations.open(config.dataDir);
+  const app = Fastify();
+  const oldFetch = globalThis.fetch;
+  const albumId = "11111111-1111-4111-8111-111111111111";
+  globalThis.fetch = async () => Response.json({ major: 3, minor: 3, patch: 5 });
+  try {
+    const { encryptionKey } = await registerTestAuth(app, database, config);
+    const manager = await registerAdminRoutes(app, database, config, operations);
+    registerAlbumOrganizationRoutes(
+      app, config, database, encryptionKey, operations, undefined,
+      async () => ({ compatible: true, checked: "asset_file, asset, library" }),
+      async () => ({
+        eligibility: {
+          ready: true, partial: false, assets: [],
+          eligibleAssetIds: [], blockedAssetIds: [], skippedAssetIds: []
+        },
+        fingerprints: [], sidecarFingerprints: []
+      })
+    );
+    const headers = await login(app);
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/admin/album-organization/albums/${albumId}/file-evidence`,
+      headers
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(manager.status().dirty, false);
+  } finally {
+    globalThis.fetch = oldFetch;
+    await app.close();
+    operations.close();
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

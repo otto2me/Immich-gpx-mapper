@@ -64,7 +64,7 @@ test("forcibly stops a synthetic child that ignores normal termination", { skip:
   } finally { await dump.stop(); }
 });
 
-test("rejects ambiguous database, transport and secret-file settings before spawning", () => {
+test("rejects ambiguous database, transport and secret-file settings before spawning", async () => {
   let calls = 0;
   const run = () => { calls++; throw new Error("must not spawn"); };
   for (const patch of [
@@ -78,5 +78,11 @@ test("rejects ambiguous database, transport and secret-file settings before spaw
   assert.equal(calls, 0);
   const socket = startPostgresDump({ ...config, connection: { kind: "socket", directory: "/synthetic/socket" } },
     fake("", (_command, _args, env) => { assert.equal(env.PGHOST, "/synthetic/socket"); assert.equal(env.PGSSLMODE, "disable"); }));
-  return socket.requireSuccess();
+  await socket.requireSuccess();
+  const tcp = startPostgresDump({ ...config, connection: { kind: "tcp", hostname: "immich-db" } },
+    fake("", (_command, _args, env) => {
+      assert.equal(env.PGHOST, "immich-db");
+      assert.equal(env.PGSSLMODE, "disable");
+    }));
+  await tcp.requireSuccess();
 });

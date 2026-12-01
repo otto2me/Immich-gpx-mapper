@@ -106,6 +106,7 @@ export type AppSettings = {
   backupMode: "off" | "interval" | "changes" | "both";
   backupIntervalDays: number;
   backupKeep: number;
+  organizationPreviewMaxGb: number;
 };
 export type BackupInfo = { name: string; size: number; createdAt: string; kind: "backup" | "safety" };
 export type AlbumOrganizationStatus = {
@@ -127,6 +128,93 @@ export type OrganizationAlbumAssetDetails = {
   albumId: string; assetCount: number; trashedCount: number; offlineCount: number;
   livePhotoCount: number; withoutLibraryCount: number;
 };
+export type OrganizationAlbumFileEvidence = {
+  albumId: string;
+  immichVersion: string;
+  schemaChecked: "asset_file, asset, library";
+  maxBytes: number;
+  ready: boolean;
+  partial: boolean;
+  eligibility: Array<{ assetId: string; reasons: string[]; state: "eligible" | "blocked" | "skipped" }>;
+  counts: {
+    assets: number; eligible: number; blocked: number; skipped: number;
+    originals: number; originalBytes: number; sidecars: number; sidecarBytes: number;
+  };
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isEligibilityState(value: unknown): value is OrganizationAlbumFileEvidence["eligibility"][number]["state"] {
+  return value === "eligible" || value === "blocked" || value === "skipped";
+}
+
+function isSafeCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+export function parseOrganizationAlbumFileEvidence(value: unknown, albumId: string): OrganizationAlbumFileEvidence {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  if (!isRecord(value) || value.albumId !== albumId ||
+      !("immichVersion" in value) || value.immichVersion !== "3.3.5" ||
+      !("schemaChecked" in value) || value.schemaChecked !== "asset_file, asset, library" ||
+      typeof value.maxBytes !== "number" || !Number.isSafeInteger(value.maxBytes) ||
+      value.maxBytes < 1_000_000_000 || value.maxBytes > 200_000_000_000 ||
+      typeof value.ready !== "boolean" || typeof value.partial !== "boolean" ||
+      !Array.isArray(value.eligibility) || value.eligibility.length > 1000 ||
+      !isRecord(value.counts)) {
+    throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
+  }
+  const count = (name: string) => {
+    const result = value.counts[name];
+    if (!isSafeCount(result)) throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
+    return result;
+  };
+  const counts = {
+    assets: count("assets"),
+    eligible: count("eligible"),
+    blocked: count("blocked"),
+    skipped: count("skipped"),
+    originals: count("originals"),
+    originalBytes: count("originalBytes"),
+    sidecars: count("sidecars"),
+    sidecarBytes: count("sidecarBytes")
+  };
+  const eligibility = value.eligibility.map((item: unknown) => {
+    if (!isRecord(item) || typeof item.assetId !== "string" || !uuid.test(item.assetId) ||
+        !isEligibilityState(item.state) || !Array.isArray(item.reasons) || item.reasons.length > 10) {
+      throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
+    }
+    const reasons: string[] = [];
+    for (const reason of item.reasons) {
+      if (!isString(reason)) throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
+      reasons.push(reason);
+    }
+    return {
+      assetId: item.assetId, state: item.state,
+      reasons
+    };
+  });
+  if (new Set(eligibility.map((item) => item.assetId)).size !== eligibility.length ||
+      counts.assets !== eligibility.length || counts.eligible + counts.blocked + counts.skipped !== counts.assets ||
+      counts.eligible !== eligibility.filter((item) => item.state === "eligible").length ||
+      counts.blocked !== eligibility.filter((item) => item.state === "blocked").length ||
+      counts.skipped !== eligibility.filter((item) => item.state === "skipped").length ||
+      counts.originals > counts.eligible || counts.sidecars > counts.eligible * 2 ||
+      counts.originalBytes + counts.sidecarBytes > value.maxBytes ||
+      value.ready !== (counts.blocked === 0) || value.partial !== (counts.skipped > 0)) {
+    throw new Error("Inkonsistente Antwort zur Datei- und Datenbankprüfung");
+  }
+  return {
+    albumId, immichVersion: value.immichVersion, schemaChecked: value.schemaChecked,
+    maxBytes: value.maxBytes, ready: value.ready, partial: value.partial, eligibility, counts
+  };
+}
 
 export function parseOrganizationAlbumAssetDetails(value: unknown, albumId: string): OrganizationAlbumAssetDetails {
   if (!value || typeof value !== "object" || !("albumId" in value) || value.albumId !== albumId ||
@@ -401,6 +489,9 @@ export const api = {
   ),
   organizationAlbumAssetDetails: async (albumId: string) => parseOrganizationAlbumAssetDetails(
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/asset-details`), albumId
+  ),
+  organizationAlbumFileEvidence: async (albumId: string) => parseOrganizationAlbumFileEvidence(
+    await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/file-evidence`, { method: "POST" }), albumId
   ),
   organizationAlbumOverlaps: async (albumIds: string[]) => parseOrganizationAlbumOverlaps(
     await request<unknown>("/api/admin/album-organization/album-overlaps", {

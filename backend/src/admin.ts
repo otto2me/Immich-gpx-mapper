@@ -19,6 +19,10 @@ export async function registerAdminRoutes(app: FastifyInstance, database: Databa
     if (backups.isRestoring()) return reply.code(503).send({ message: "Wiederherstellung läuft; bitte später erneut versuchen" });
     const albumReadCanWrite = ["GET", "HEAD"].includes(request.method) &&
       ["/api/albums", "/api/albums/:albumId", "/api/assets/:assetId/thumbnail"].includes(request.routeOptions.url ?? "");
+    const organizationEvidenceRead = request.method === "POST" &&
+      (request.routeOptions.url === "/api/admin/album-organization/albums/:albumId/file-evidence" ||
+        /^\/api\/admin\/album-organization\/albums\/[^/]+\/file-evidence(?:\?.*)?$/.test(request.url));
+    if (organizationEvidenceRead) return;
     if (!albumReadCanWrite && (["GET", "HEAD", "OPTIONS"].includes(request.method) || request.url.startsWith("/api/auth/") || request.url.startsWith("/api/backups"))) return;
     backups.beginWrite();
     writes.add(request);

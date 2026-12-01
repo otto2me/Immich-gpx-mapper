@@ -7,7 +7,10 @@
   let { onSaved, onRestored, busy = $bindable(false) }: {
     onSaved: (settings: AppSettings) => void; onRestored: (result: RestoreResult) => void; busy?: boolean
   } = $props();
-  let settings = $state<AppSettings>({ sharingEnabled: true, komootDefault: "embed", backupMode: "off", backupIntervalDays: 3, backupKeep: 10 });
+  let settings = $state<AppSettings>({
+    sharingEnabled: true, komootDefault: "embed", backupMode: "off",
+    backupIntervalDays: 3, backupKeep: 10, organizationPreviewMaxGb: 50
+  });
   let status = $state<BackupStatus | null>(null);
   let items = $state<BackupInfo[]>([]);
   let loaded = $state(false);
@@ -127,7 +130,12 @@
         </div>
         <p class="muted">Bei Änderungen wird nach 30 Sekunden ohne weitere Schreibvorgänge gesichert. Automatische Sicherungen laufen nur, solange der Container läuft.</p>
       </fieldset>
-      <button class="primary" type="submit" disabled={busy || !!status?.operation || !settings.backupKeep || !settings.backupIntervalDays}><Save size={17} />Einstellungen speichern</button>
+      <fieldset disabled={busy || !!status?.operation}>
+        <legend>Album-Ordner-Vorschau</legend>
+        <label>Maximale Datenmenge je Vorschau (GB, Dezimalwerte)<input type="number" min="1" max="200" step="1" required bind:value={settings.organizationPreviewMaxGb} /></label>
+        <p class="muted">Gilt für Originale und Sidecars zusammen. Wird das Limit überschritten, bricht die Vorschau vollständig ab. Standard: 50 GB; zulässig: 1–200 GB.</p>
+      </fieldset>
+      <button class="primary" type="submit" disabled={busy || !!status?.operation || !settings.backupKeep || !settings.backupIntervalDays || settings.organizationPreviewMaxGb < 1 || settings.organizationPreviewMaxGb > 200}><Save size={17} />Einstellungen speichern</button>
     </form>
 
     <section class="backup-section" aria-label="Datensicherungen">

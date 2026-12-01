@@ -126,6 +126,79 @@ curl http://127.0.0.1:3000/api/health
 - Betreibe den Dienst nur hinter HTTPS und verwende für jedes Konto ein eigenes,
   starkes Passwort.
 
+### Optionale PostgreSQL-Verbindung für die Album-Ordner-Erweiterung
+
+Der Mapper kann eine PostgreSQL-Verbindung über das interne Docker-Netzwerk
+vorbereiten. Für einen Stack mit dem Immich-Datenbankdienst `immich-db` sind
+Host `immich-db`, Port `5432` und Datenbank `immich` die passenden
+Verbindungsparameter; dafür darf kein PostgreSQL-Port am Host veröffentlicht
+werden. Die Konfiguration erfolgt im Mapper-Stack über
+`IMMICH_POSTGRES_HOST`, `IMMICH_POSTGRES_PORT`, `IMMICH_POSTGRES_DATABASE`,
+`IMMICH_POSTGRES_USER` und `IMMICH_POSTGRES_PGPASS_FILE`. Alle fünf Werte
+müssen gemeinsam gesetzt sein. `IMMICH_POSTGRES_PGPASS_FILE` verweist auf eine
+nur lesbar eingebundene libpq-Passwortdatei, nicht auf ein Passwort als
+Umgebungsvariable. Auf Linux muss diese Datei ausschließlich für den
+Container-Benutzer lesbar sein (Modus `0600`); ihr Inhalt folgt dem
+libpq-`.pgpass`-Format. Für TLS kann zusätzlich
+`IMMICH_POSTGRES_TLS_ROOT_CERT_FILE` auf das CA-Zertifikat zeigen.
+
+Die Verbindung wird von der neuen technischen Datei-/Datenbankprüfung
+verwendet, aber noch nicht für eine vollständige Move-Vorschau oder
+Ausführung. Ein mit diesem Dockerfile neu gebautes Container-Image enthält
+dafür `psql`; `pg_dump` und `pg_restore` aus demselben PostgreSQL-16-
+Clientpaket stehen außerdem für spätere Sicherungs-/Restore-Proben bereit.
+Die Datenbankabfragen laufen in Read-only-Transaktionen. Diese
+Anwendungsregel schränkt die DB-Rechte des konfigurierten Kontos nicht ein:
+Der gewählte Immich-DB-Account besitzt weiter seine regulären
+Datenbankrechte. Ein separater, minimal berechtigter Read-only-Account ist
+die sicherere Wahl.
+Eine genehmigte Metadatenprüfung der aktuellen Installation hat ergeben, dass
+`immichuser` Superuser ist, RLS umgehen kann und Schreibrechte auf `asset`,
+`asset_file` und `library` besitzt. Verwende dieses Konto nicht im Mapper.
+Der Schema-Preflight lehnt Superuser, BYPASSRLS, Rollenmitgliedschaften sowie
+Tabellen-/Spalten-Schreib- und DDL-Rechte ab. Erforderlich ist ein dediziertes
+Konto mit nur den für die Evidenzprüfung benötigten SELECT-Spalten.
+Nach dem Einfügen von Zugangsdaten in Stack-Konfigurationen oder Chats diese
+rotieren und Initial-Admin-Passwörter nach der Ersteinrichtung aus der
+Stack-Umgebung entfernen.
+
+Für ausschließlich synthetische Tests kann der bereits auf dem Docker-Host
+eingebundene Testordner `/mnt/nas/Daten/temp/dockertest` im Mapper-Stack
+read-only unter demselben Containerpfad eingebunden werden. Dafür ist kein
+zusätzlicher NAS-Mount nötig. `ORGANIZATION_ROOTS` kann anschließend auf
+diesen Containerpfad zeigen. `ORGANIZATION_SOURCE_MAPPINGS` nimmt ein JSON-Array entgegen, das
+Immich-Quelldateipräfixe auf eine freigegebene Root und optionale Unterordner
+abbildet. Die Albumansicht bietet eine technische Datei-/Datenbankprüfung
+darauf an. Sie ist noch keine vollständige Zielkonflikt- oder Move-Vorschau;
+produktive Fotobibliotheken sollen nicht für synthetische Tests eingebunden
+werden.
+
+Beispiel für die Mapper-Stack-Konfiguration der synthetischen Testfreigabe
+(kein neuer NAS-Mount):
+
+```yaml
+environment:
+  ORGANIZATION_ROOTS: '[{"id":"dockertest","label":"Synthetischer Test","path":"/mnt/nas/Daten/temp/dockertest"}]'
+  IMMICH_POSTGRES_HOST: immich-db
+  IMMICH_POSTGRES_PORT: "5432"
+  IMMICH_POSTGRES_DATABASE: immich
+  IMMICH_POSTGRES_USER: ${IMMICH_POSTGRES_USER:?Set the database username}
+  IMMICH_POSTGRES_PGPASS_FILE: /run/secrets/immich_pgpass
+volumes:
+  - /mnt/nas/Daten/temp/dockertest:/mnt/nas/Daten/temp/dockertest:ro
+  - ${IMMICH_PGPASS_HOST_FILE:?Set the host path to the pgpass file}:/run/secrets/immich_pgpass:ro
+```
+
+Die `PGPASS`-Datei auf dem Host muss für UID 1026 lesbar, Modus `0600` und
+im libpq-Format mit den passenden Host-/Port-/Datenbank-/Benutzerfeldern
+angelegt sein. `ORGANIZATION_SOURCE_MAPPINGS` muss zusätzlich auf den
+tatsächlichen synthetischen `originalPath`-Präfix der Immich-Testassets zeigen;
+der passende Präfix ist hier nicht geraten oder vorbefüllt.
+
+Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig
+50 GB, einstellbar von 1 bis 200 GB. Das Limit umfasst Originale und Sidecars
+zusammen; die spätere Vorschau muss bei Überschreitung vollständig abbrechen.
+
 ## Einstellungen und ZIP-Sicherungen
 
 Nach der Anmeldung öffnet das Zahnrad oben die **Einstellungen**. Ohne

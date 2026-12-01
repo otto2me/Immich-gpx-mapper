@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
+  import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationAlbumFileEvidence, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
   import OrganizationAlbumOverlaps from "./OrganizationAlbumOverlaps.svelte";
 
@@ -29,6 +29,9 @@
   let detailLoading = $state(false);
   let detailError = $state("");
   let details = $state<OrganizationAlbumAssetDetails | null>(null);
+  let evidenceLoading = $state(false);
+  let evidenceError = $state("");
+  let evidence = $state<OrganizationAlbumFileEvidence | null>(null);
 
   async function checkAlbumInventory() {
     inventoryLoading = true;
@@ -48,6 +51,31 @@
     try { details = await api.organizationAlbumAssetDetails(albumId); }
     catch (reason) { detailError = reason instanceof Error ? reason.message : "Assetdetails konnten nicht geprüft werden"; }
     finally { detailLoading = false; }
+  }
+
+  async function checkFileEvidence() {
+    evidenceLoading = true;
+    evidenceError = "";
+    evidence = null;
+    try { evidence = await api.organizationAlbumFileEvidence(albumId); }
+    catch (reason) { evidenceError = reason instanceof Error ? reason.message : "Datei- und Datenbankprüfung fehlgeschlagen"; }
+    finally { evidenceLoading = false; }
+  }
+
+  function eligibilityReason(reason: string) {
+    const labels: Record<string, string> = {
+      external_asset: "Externe Datei",
+      offline_asset: "Datei offline",
+      trashed_asset: "Im Papierkorb",
+      deleted_asset: "Gelöscht",
+      inconsistent_asset_state: "Inkonsistenter Status",
+      unknown_asset_status: "Unbekannter Status",
+      unsupported_asset_type: "Nicht unterstützter Assettyp",
+      live_photo_counterpart_not_selected: "Live-Photo-Gegenstück nicht ausgewählt",
+      invalid_live_photo_counterpart: "Ungültige Live-Photo-Verknüpfung",
+      live_photo_counterpart_not_movable: "Live-Photo-Paar nicht gemeinsam verschiebbar"
+    };
+    return labels[reason] ?? reason;
   }
 
   async function loadImmichStatus() {
@@ -220,6 +248,28 @@
         Ohne Library-ID: {details.withoutLibraryCount.toLocaleString("de-DE")}.</p>
       <p>Die Angaben sind nicht atomar und können durch Immich-Filter oder Rechte eingeschränkt sein; eine fehlende Library-ID allein ist kein Fehler. Verknüpfte Videos, Sidecars, Dateizugriff und Library-Zuordnung sind nicht geprüft. Die Anzeige ist keine Move-Vorschau oder Freigabe.</p>
     {/if}
+    <p>Zusätzliche technische Vorprüfung: Immich-Metadaten, begrenzter PostgreSQL-Schema-/Asset-Snapshot, konfigurierte Quelldateien und referenzierte Sidecars werden lesend abgeglichen. Die Prüfung hält das globale, von Administratoren einstellbare Datenlimit ein und bricht nach 120 Sekunden ab.</p>
+    <button type="button" disabled={evidenceLoading || operationLoading || !!operation || status?.keyVerification !== "verified" || status.missingReadPermissions.length > 0} onclick={checkFileEvidence}>Datei- und Datenbankevidenz prüfen</button>
+    {#if evidenceLoading}<p role="status">Dateien und Datenbank werden lesend geprüft ...</p>{/if}
+    {#if evidenceError}<p class="error" role="alert">Datei- und Datenbankprüfung fehlgeschlagen: {evidenceError}</p>{/if}
+    {#if evidence}
+      <p role="status">Immich {evidence.immichVersion} · geprüfte Schema-Tabelle: {evidence.schemaChecked} ·
+        Assets: {evidence.counts.assets.toLocaleString("de-DE")} ·
+        geeignet: {evidence.counts.eligible.toLocaleString("de-DE")} ·
+        blockiert: {evidence.counts.blocked.toLocaleString("de-DE")} ·
+        übersprungen: {evidence.counts.skipped.toLocaleString("de-DE")}.</p>
+      <p>Geprüfte Originale: {evidence.counts.originals.toLocaleString("de-DE")} ({(evidence.counts.originalBytes / 1_000_000_000).toLocaleString("de-DE", { maximumFractionDigits: 3 })} GB) ·
+        Sidecars: {evidence.counts.sidecars.toLocaleString("de-DE")} ({(evidence.counts.sidecarBytes / 1_000_000_000).toLocaleString("de-DE", { maximumFractionDigits: 3 })} GB) ·
+        Limit: {(evidence.maxBytes / 1_000_000_000).toLocaleString("de-DE")} GB.</p>
+      {#if evidence.eligibility.some((asset) => asset.state === "blocked")}
+        <ul class="eligibility-list">
+          {#each evidence.eligibility.filter((asset) => asset.state === "blocked") as asset (asset.assetId)}
+            <li>{asset.assetId}: {asset.reasons.map(eligibilityReason).join(", ")}</li>
+          {/each}
+        </ul>
+      {/if}
+      <p>{evidence.ready ? "Keine blockierenden Assets in dieser Prüfung gefunden." : "Mindestens ein Asset ist blockiert; es gibt keine Move-Freigabe."} Das Ergebnis ist noch keine vollständige Zielkonflikt- oder Move-Vorschau. Es werden keine Dateien oder Datenbankeinträge verändert.</p>
+    {/if}
   </section>
   <OrganizationAlbumOverlaps {albumId} {albumName} />
   <section class="folders" aria-labelledby="folder-title">
@@ -287,4 +337,5 @@
   .folders { margin-top: 1.5rem; border-top: 1px solid #d5dfd1; }
   .folder-path, .folder-list, .folders p { overflow-wrap: anywhere; }
   .folder-list li { margin: .4rem 0; }
+  .eligibility-list { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; }
 </style>

@@ -6,6 +6,7 @@ export type AppSettings = {
   backupMode: "off" | "interval" | "changes" | "both";
   backupIntervalDays: number;
   backupKeep: number;
+  organizationPreviewMaxGb: number;
 };
 
 export const defaultSettings: AppSettings = {
@@ -13,7 +14,8 @@ export const defaultSettings: AppSettings = {
   komootDefault: "embed",
   backupMode: "off",
   backupIntervalDays: 3,
-  backupKeep: 10
+  backupKeep: 10,
+  organizationPreviewMaxGb: 50
 };
 
 export function validateSettings(value: unknown): AppSettings {
@@ -25,10 +27,15 @@ export function validateSettings(value: unknown): AppSettings {
   if (!["off", "interval", "changes", "both"].includes(String(input.backupMode))) return invalid();
   if (typeof input.backupIntervalDays !== "number" || !Number.isInteger(input.backupIntervalDays) || input.backupIntervalDays < 1 || input.backupIntervalDays > 365) return invalid();
   if (typeof input.backupKeep !== "number" || !Number.isInteger(input.backupKeep) || input.backupKeep < 1 || input.backupKeep > 365) return invalid();
+  const organizationPreviewMaxGb = input.organizationPreviewMaxGb === undefined
+    ? defaultSettings.organizationPreviewMaxGb : input.organizationPreviewMaxGb;
+  if (typeof organizationPreviewMaxGb !== "number" || !Number.isInteger(organizationPreviewMaxGb) ||
+      organizationPreviewMaxGb < 1 || organizationPreviewMaxGb > 200) return invalid();
   return {
     sharingEnabled: input.sharingEnabled, komootDefault: input.komootDefault,
     backupMode: input.backupMode as AppSettings["backupMode"],
-    backupIntervalDays: input.backupIntervalDays, backupKeep: input.backupKeep
+    backupIntervalDays: input.backupIntervalDays, backupKeep: input.backupKeep,
+    organizationPreviewMaxGb
   };
 }
 

@@ -154,17 +154,105 @@ Ein ergänzender Quellabgleich mit Immich 3.3.5 zeigt eine wichtige Abweichung
 von der Word-Spezifikation: `sidecarPath` ist kein Feld der `asset`-Tabelle;
 Sidecar-Pfade werden in `asset_file` referenziert. Die Details und Quellen
 stehen im Umsetzungsplan. Der lokale Docker-Dienst und die üblichen lokalen
-Immich-/Mapper-Ports waren nicht erreichbar. Ein anschließend freigegebener
-lesender SSH-Preflight bestätigte Immich 3.3.5, PostgreSQL 16.10 und die
-wesentlichen Schema-Spalten einschließlich `asset_file`. Die für die Diagnose
-genutzte DB-Rolle ist Superuser und darf nicht als Mapper-Laufzeitrolle
-übernommen werden. Die 101 Namen der laufenden Immich-Migrationen stimmen
+Immich-/Mapper-Ports waren nicht erreichbar. Lesende SSH-Prüfungen bestätigten
+Immich 3.3.5, PostgreSQL 16.10 und die wesentlichen Schema-Spalten
+einschließlich `asset_file`. Eine ausdrücklich freigegebene, ausschließlich
+lesende Abfrage von Schema-/Rechtemetadaten lieferte Spalten, Constraints,
+Indizes, Trigger und RLS-Status für `asset_file`, `asset` und `library`;
+Asset- und Albumzeilen wurden nicht abgefragt. Alle drei Tabellen haben keine
+RLS-Policies und RLS ist deaktiviert. Die Verbindung wurde als `immichuser`
+ausgeführt; diese Rolle ist Superuser, umgeht RLS und hat DML-/TRUNCATE-
+Rechte auf allen drei Tabellen. Sie darf keinesfalls im Mapper verwendet
+werden. Ein `default_transaction_read_only` schützt nicht vor einem
+privilegierten Zugang außerhalb dieser Abfrage. Die 101 Namen der laufenden
+Immich-Migrationen stimmen
 mit dem offiziellen Tag 3.3.5 überein; ein vollständiger Schema- und
-Migrationsinhaltsvergleich steht noch aus. `pg_dump` und `pg_restore` 16.10
-sind auf dem NAS vorhanden, aber ein produktives Backup/Restore wurde nicht
+Migrationsinhaltsvergleich steht noch aus. Ein neuer interner read-only
+Preflight vergleicht inzwischen die `asset_file`-Spalten, Schlüssel,
+CASCADE-Fremdschlüssel, Update-Trigger und RLS-Einstellung fail-closed mit
+der Referenz für Immich 3.3.5. Er wurde ausschließlich an der isolierten
+synthetischen Immich-Datenbank geprüft. Für `asset` und `library` kontrolliert
+er zusätzlich die erforderlichen Spalten, reguläre Tabellen ohne RLS und
+SELECT-Rechte auf allen vom Snapshot gelesenen Spalten. Vollständige
+Typ-/NULL-, Constraint-, Index- und Trigger-Fingerprints für diese Tabellen
+sowie Migrationsinhalte fehlen weiterhin; der Preflight ist deshalb noch
+kein vollständiges Schema-Gate. Er ist mit dem Admin-Evidenzendpunkt
+verbunden, aber nicht mit einem Move. `pg_dump` und `pg_restore` 16.10 sind
+auf dem NAS vorhanden, aber ein produktives Backup/Restore wurde nicht
 ausgeführt.
-Minimale DB-Rechte und NAS-Wartungsablauf bleiben offen; Schreibvorgänge sind
-nicht freigegeben.
+Eine dedizierte Nicht-Superuser-Laufzeitrolle ohne DDL- oder Schreibrechte
+und mit ausschließlich benötigten SELECT-Spalten muss erstellt und isoliert
+geprüft werden. Die Anwendung weist solche überprivilegierten Rollen nun im
+Schema-Preflight ab. Keine produktive Datenbank- oder Dateischreibvorgänge
+sind freigegeben.
+
+Ein zusätzlicher interner PostgreSQL-Leser kann begrenzte Asset-/Library-
+Snapshots in einer read-only Repeatable-Read-Transaktion aufnehmen
+(einschließlich externem/offline/gelöschtem Status, Prüfsumme,
+Live-Photo-Verknüpfung und Library-Import-/Ausschlussregeln). Er wurde nur
+mit der eingeschränkten Testrolle in einer isolierten synthetischen
+Immich-Datenbank geprüft. Der interne Evidenzverbund vergleicht nun die
+gemeinsamen API-/DB-Felder mit einer simulierten Immich-API, weist
+Abweichungen ab und wiederholt den Datenbank-Snapshot nach der Dateiprüfung,
+um erkennbare Änderungen an Assets oder Libraries abzulehnen. Ein interner
+Eligibility-Analyzer blockiert unsichere Assets standardmäßig, akzeptiert
+nur ursachengebundene Skip-Entscheidungen und verlangt bei Live-Photos
+gemeinsames Überspringen oder Verschieben zum selben Ziel. Diese Logik ist
+im Evidenzfluss vor das Fingerprinting geschaltet, sodass blockierte/offline
+Originale nicht geöffnet werden. Blockierende Gründe werden in der
+Albumansicht gezeigt; das UI bietet noch keine Skip-Auflösung. Prüfsumme,
+externer Status, Assettyp und Library-Regeln sind noch keine vollständigen
+Vorschauentscheidungen; vollständige `asset`-/`library`-Fingerprints und
+Migrationsinhaltsvergleich fehlen.
+
+Eine optionale PostgreSQL-Verbindung kann nun über die Variablen
+`IMMICH_POSTGRES_HOST`, `IMMICH_POSTGRES_PORT`, `IMMICH_POSTGRES_DATABASE`,
+`IMMICH_POSTGRES_USER` und `IMMICH_POSTGRES_PGPASS_FILE` konfiguriert werden;
+eine Passwortdatei wird statt eines Passworts in der Prozessumgebung erwartet.
+Die zusätzlichen `ORGANIZATION_SOURCE_MAPPINGS` werden beim Start validiert
+und auf konfigurierte `ORGANIZATION_ROOTS` beschränkt. Für synthetische Tests
+kann der bereits auf dem Docker-Host vorhandene Testordner im GPX-Mapper-
+container read-only unter demselben Pfad eingebunden werden. Der Betreiber
+hat diesen Mount inzwischen in Portainer ergänzt und den Stack neugestartet.
+Auf dem Docker-Host wurde bestätigt, dass der laufende Mapper den Mount unter
+demselben Pfad mit `RW=false` sieht und sein Container-Benutzer `1026:100`
+das Verzeichnis traversieren und lesen kann. Der vollständige isolierte
+PostgreSQL-/Sidecar-Test lief danach erfolgreich; RLS, Views und fehlende
+Lesespalten wurden fail-closed abgewiesen, und Testcontainer sowie -netz
+wurden entfernt. Die produktive Datenbank wurde nur bezüglich Schema- und
+Rechtemetadaten gelesen; Asset-/Albumzeilen und Mediendateien wurden nicht
+gelesen, und es erfolgten keine Änderungen. Die PostgreSQL-Verbindungs-
+variablen sind im laufenden Stack jetzt gesetzt. Die PGPASS-Datei ist
+read-only gemountet, Modus `0600`, Eigentümer `1026:100` und im Mapper
+lesbar. `immich_gpx_reader` wurde über eine separate read-only Verbindung
+erfolgreich authentifiziert: benötigte Spalten-SELECTs auf `asset_file`,
+`asset` und `library` sind vorhanden; Superuser-, Schreib-, BYPASSRLS-,
+DDL-Rechte und Rollenmitgliedschaften fehlen. Die Verbindung las nur
+Rollen-/Rechtemetadaten.
+`ORGANIZATION_ROOTS` ist gesetzt; `ORGANIZATION_SOURCE_MAPPINGS` fehlt und
+der synthetische Testordner ist derzeit leer. Daher ist die Datei-/DB-Evidenz
+noch nicht lauffähig; ein synthetisches Immich-Testasset mit bekanntem
+Originalpfad muss erst bereitgestellt werden. Das laufende Mapper-Image
+enthält außerdem kein `psql`; `postgresql16-client` wurde dem lokalen
+Dockerfile hinzugefügt, muss aber erst in ein neues Image gebaut und
+bereitgestellt werden. Kein Deployment wurde vorgenommen.
+Das globale Admin-Setting für die spätere Vorschau-Lesegrenze ist ergänzt:
+50 GB Standard, 1–200 GB wählbar; alte gespeicherte Einstellungen erhalten
+beim Lesen den Standard. Der Grenzwert wird von der technischen
+Datei-/Datenbankprüfung verwendet.
+Ein geschützter Admin-Endpunkt und Album-UI prüfen jetzt Immich-
+Metadaten, `asset_file`-Schema, erforderliche `asset`-/`library`-Spalten und
+Lese-Rechte, Asset-/Library-Snapshot, Eligibility und konfigurierte
+Original-/Sidecar-Dateien. Das ist noch keine vollständige
+Zielkonflikt- oder Move-Vorschau: insbesondere sind vollständiges
+`asset`-/`library`-Schema, Zielkollisionen und die UI-Auflösung von Skip-
+Entscheidungen offen. Ein produktiver Zugriff mit der Anwendung wurde nicht
+ausgeführt; die genehmigte Metadatenabfrage erfolgte separat ohne
+Asset-/Albumzeilen. Der read-only POST-Endpunkt wird nicht als
+Mapper-Schreibzugriff gezählt; ein Regressionstest schützt den
+Backup-Dirty-Status davor.
+Im GPX-Mapper-Stack müssen außerdem PGPASS-Datei, freigegebene
+Quelldateien und passende Quellpfadzuordnungen bereitgestellt werden.
 
 Lokale Baseline mit Node.js 26.13.1: Projekt-Build erfolgreich, alle sieben
 Admin-/Mapper-Backup-Tests bestanden. Diese Tests bestätigen nicht die

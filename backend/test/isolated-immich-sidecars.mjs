@@ -4,6 +4,8 @@ import { statfs, unlink, writeFile } from "node:fs/promises";
 import { groupOrganizationSidecarReferences } from "../dist/organization-sidecar-references.js";
 import { organizationSidecarCandidates } from "../dist/organization-sidecar-candidates.js";
 import { collectPostgresSidecarReferences } from "../dist/organization-postgres-sidecars.js";
+import { inspectOrganizationPostgresSchema } from "../dist/organization-postgres-schema.js";
+import { collectOrganizationPostgresAssetSnapshot } from "../dist/organization-postgres-assets.js";
 import { inspectPostgresAssetSidecars } from "../dist/organization-postgres-sidecar-analysis.js";
 import { collectOrganizationAlbumFileEvidence } from "../dist/organization-album-file-evidence.js";
 import { createHash } from "node:crypto";
@@ -26,13 +28,33 @@ const read = () => JSON.parse(execFileSync("psql", [
     PGOPTIONS: "-c default_transaction_read_only=on -c statement_timeout=5000" }
 }));
 const passfile = "/synthetic/sidecar-probe/fixture.pgpass";
-await writeFile(passfile, "localhost:5432:immich:fixture_mover:fixture-only-mover-password\n", { flag: "wx", mode: 0o600 });
+await writeFile(passfile, "localhost:5432:immich:fixture_reader:fixture-only-reader-password\n", { flag: "wx", mode: 0o600 });
 try {
   const config = { connection: { kind: "socket", directory: "/var/run/postgresql" },
-    port: 5432, database: "immich", user: "fixture_mover", passwordFile: passfile };
+    port: 5432, database: "immich", user: "fixture_reader", passwordFile: passfile };
   const roots = [{ id: "fixture", label: "Fixture", path: "/synthetic" }];
   const mappings = [{ immichPrefix: "/synthetic", rootId: "fixture", segments: [] }];
   const assets = [{ id: assetId, originalPath: "/synthetic/photo.jpg" }];
+  let assetDatabaseSnapshot;
+  if (process.env.MAPPER_SIDECAR_RLS !== "1" && process.env.MAPPER_SIDECAR_VIEW !== "1") {
+    assetDatabaseSnapshot = await collectOrganizationPostgresAssetSnapshot(config, "3.3.5", [assetId]);
+    assert.equal(assetDatabaseSnapshot.assets[0].originalPath, "/synthetic/photo.jpg");
+    assert.equal(assetDatabaseSnapshot.assets[0].ownerId, "22222222-2222-4222-8222-222222222222");
+    assert.equal(assetDatabaseSnapshot.assets[0].libraryId, "55555555-5555-4555-8555-555555555551");
+    assert.equal(assetDatabaseSnapshot.assets[0].isExternal, false);
+    assert.equal(assetDatabaseSnapshot.assets[0].deletedAt, null);
+    assert.equal(assetDatabaseSnapshot.assets[0].checksum, "00");
+    assert.equal(assetDatabaseSnapshot.libraries[0].importPaths[0], "/synthetic/source");
+    assert.deepEqual(assetDatabaseSnapshot.libraries[0].exclusionPatterns, []);
+  }
+  if (process.env.MAPPER_SIDECAR_RLS === "1" || process.env.MAPPER_SIDECAR_VIEW === "1" ||
+      process.env.MAPPER_SIDECAR_DENIED === "1") {
+    await assert.rejects(inspectOrganizationPostgresSchema(config, "3.3.5"),
+      /Schema-Datenbankprüfung/);
+  } else {
+    assert.deepEqual(await inspectOrganizationPostgresSchema(config, "3.3.5"),
+      { compatible: true, checked: "asset_file, asset, library" });
+  }
   if (process.env.MAPPER_SIDECAR_DENIED === "1" || process.env.MAPPER_SIDECAR_RLS === "1" ||
       process.env.MAPPER_SIDECAR_VIEW === "1") {
     if (process.env.MAPPER_SIDECAR_RLS === "1" || process.env.MAPPER_SIDECAR_VIEW === "1") {
@@ -48,7 +70,7 @@ try {
       });
       await assert.rejects(collectPostgresSidecarReferences(config, "3.3.5", [assetId], undefined, capture),
         /Sidecar-Datenbankabfrage/);
-      assert.match(stderr, /Unsupported asset_file relation or row security/);
+      assert.match(stderr, /Unsupported asset_file relation or row security|permission denied for view asset_file/);
     } else {
       await assert.rejects(collectPostgresSidecarReferences(config, "3.3.5", [assetId]), /Sidecar-Datenbankabfrage/);
     }
@@ -93,7 +115,8 @@ try {
             if (url.includes("/albums/")) return Response.json({ id: albumId, assetCount: 1, updatedAt: "2026-01-01T10:00:00Z" });
             return Response.json({ id: assetId, ownerId: "22222222-2222-4222-8222-222222222222",
               originalPath: photo, originalFileName: "photo.jpg", libraryId: "55555555-5555-4555-8555-555555555551",
-              livePhotoVideoId: null, updatedAt: "2026-01-01T10:00:00Z", isTrashed: false, isOffline: false });
+              livePhotoVideoId: null, updatedAt: assetDatabaseSnapshot.assets[0].updatedAt,
+              isTrashed: false, isOffline: false });
           };
           const evidence = await collectOrganizationAlbumFileEvidence(
             { immichApiUrl: "http://synthetic.invalid" }, config, "fixture-key", "3.3.5",
@@ -102,6 +125,8 @@ try {
           assert.deepEqual(evidence.fingerprints, [{
             assetId, size: 15, sha256: createHash("sha256").update("synthetic photo").digest("hex")
           }]);
+          assert.deepEqual(evidence.eligibility.eligibleAssetIds, [assetId]);
+          assert.equal(evidence.eligibility.ready, true);
           assert.deepEqual(evidence.sidecars.observations[0].references, references);
           assert.deepEqual(evidence.sidecarFingerprints.map((entry) => [entry.sidecarId, entry.isEdited, entry.size]), [
             [references.original.id, false, 17], [references.edited.id, true, 16]

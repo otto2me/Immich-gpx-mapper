@@ -75,6 +75,7 @@ test("album organization status is admin-only and reads Immich version with the 
     assert.deepEqual((await app.inject({ url, headers })).json(), {
       immichApiKeyConfigured: true, immichVersion: "3.4.0", keyVerification: "unsupported", missingReadPermissions: []
     });
+
     assert.equal(calls.length, countBeforeUnsupported + 1);
     versionResponse = () => Response.json({ major: 3, minor: "3", patch: 5 });
     assert.equal((await app.inject({ url, headers })).statusCode, 502);
@@ -87,6 +88,104 @@ test("album organization status is admin-only and reads Immich version with the 
     const noKey = await app.inject({ url, headers });
     assert.deepEqual(noKey.json(), { immichApiKeyConfigured: false, immichVersion: null, keyVerification: "unconfigured", missingReadPermissions: [] });
     assert.equal(calls.length, count);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    operations.close();
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("file-evidence endpoint is admin-only and returns only bounded, sanitized evidence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-file-evidence-api-"));
+  const config = testConfig(join(root, "data"), {
+    organizationRoots: [{ id: "fixture", label: "Fixture", path: "/synthetic-private-root" }],
+    organizationSourceMappings: [{ immichPrefix: "/immich", rootId: "fixture", segments: [] }],
+    organizationPostgres: {
+      connection: { kind: "tcp", hostname: "immich-db" }, port: 5432,
+      database: "fixture", user: "fixture_reader", passwordFile: "/run/secrets/private.pgpass"
+    }
+  });
+  const database = await openDatabase(config);
+  const operations = await OrganizationOperations.open(config.dataDir);
+  const app = Fastify();
+  const originalFetch = globalThis.fetch;
+  const albumId = "11111111-1111-4111-8111-111111111111";
+  const assetId = "22222222-2222-4222-8222-222222222222";
+  let schemaReads = 0;
+  let evidenceArguments;
+  globalThis.fetch = async (target) => {
+    if (String(target).endsWith("/api/server/version")) return Response.json({ major: 3, minor: 3, patch: 5 });
+    throw new Error("Unerwartete synthetische Immich-Anfrage");
+  };
+  try {
+    const { encryptionKey } = await registerTestAuth(app, database, config);
+    registerAccessRoutes(app, database, encryptionKey);
+    registerAlbumOrganizationRoutes(
+      app, config, database, encryptionKey, operations, undefined,
+      async (postgres, version) => {
+        schemaReads++;
+        assert.deepEqual(postgres, config.organizationPostgres);
+        assert.equal(version, "3.3.5");
+        return { compatible: true, checked: "asset_file, asset, library" };
+      },
+      async (...args) => {
+        evidenceArguments = args;
+        return {
+          eligibility: {
+            ready: false, partial: false,
+            assets: [{ assetId, reasons: ["offline_asset"], state: "blocked" }],
+            eligibleAssetIds: [], blockedAssetIds: [assetId], skippedAssetIds: []
+          },
+          fingerprints: [], sidecarFingerprints: []
+        };
+      }
+    );
+    const headers = await login(app);
+    assert.equal((await app.inject({
+      method: "POST", url: "/api/users", headers,
+      payload: { username: "member", password: "MemberPassword123!" }
+    })).statusCode, 201);
+    const member = await login(app, "member", "MemberPassword123!");
+    assert.equal((await app.inject({
+      method: "POST", url: `/api/admin/album-organization/albums/${albumId}/file-evidence`,
+      headers: member
+    })).statusCode, 403);
+    assert.equal(schemaReads, 0);
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/admin/album-organization/albums/${albumId}/file-evidence`,
+      headers
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.equal(schemaReads, 1);
+    assert.equal(evidenceArguments[0], config);
+    assert.equal(evidenceArguments[1], config.organizationPostgres);
+    assert.equal(evidenceArguments[4][0].albumId, albumId);
+    assert.equal(evidenceArguments[7], 50_000_000_000);
+    assert.deepEqual(response.json(), {
+      albumId, immichVersion: "3.3.5", schemaChecked: "asset_file, asset, library",
+      maxBytes: 50_000_000_000, ready: false, partial: false,
+      eligibility: [{ assetId, reasons: ["offline_asset"], state: "blocked" }],
+      counts: {
+        assets: 1, eligible: 0, blocked: 1, skipped: 0,
+        originals: 0, originalBytes: 0, sidecars: 0, sidecarBytes: 0
+      }
+    });
+    assert.ok(!response.body.includes("/synthetic-private-root"));
+    assert.ok(!response.body.includes("/run/secrets/private.pgpass"));
+    const postgres = config.organizationPostgres;
+    config.organizationPostgres = null;
+    const unavailable = await app.inject({
+      method: "POST",
+      url: `/api/admin/album-organization/albums/${albumId}/file-evidence`,
+      headers
+    });
+    assert.equal(unavailable.statusCode, 503);
+    assert.equal(schemaReads, 1);
+    config.organizationPostgres = postgres;
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();

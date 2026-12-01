@@ -1299,14 +1299,69 @@ nicht übergebener Assets; bei leerer Assetliste wird keine DB-Abfrage
 ausgeführt. `psql`, Zugang und Schema sind in der Anwendung noch nicht
 bereitgestellt oder freigegeben.
 
+Ein weiterer interner, read-only Preflight vergleicht für die unterstützte
+Immich-Version 3.3.5 die vollständige Spaltenliste der Tabelle `asset_file`
+sowie deren Typen und NULL-Regeln mit der geprüften Referenz. Er verlangt
+den bekannten Primärschlüssel, den Fremdschlüssel mit `CASCADE`, den
+Unique-Constraint `(assetId, type, isEdited)`, den erwarteten
+`asset_file_updatedAt`-Trigger und deaktivierte RLS; unbekannte oder
+abweichende Strukturen werden fail-closed abgelehnt. Die Prüfung wurde
+gegen die migrierte isolierte Immich-3.3.5-Datenbank sowie gegen synthetische
+Abweichungen, Views, aktive RLS und eine konkurrierende Schemaänderung
+getestet. Sie ist bislang nicht an API/UI oder Move-Abläufe angeschlossen.
+Sie prüft weder die vollständigen `asset`-/`library`-Strukturen noch den
+Migrationsinhalt oder den gesamten Datenbank-Fingerprint und ist daher
+ausdrücklich noch kein vollständiges Schema-Gate.
+
+Ein weiterer interner Datenbankleser lädt bis zu 1.000 ausgewählte
+Assetdatensätze und die zugehörigen Libraries in einer read-only
+Repeatable-Read-Transaktion. Er validiert unter anderem Eigentümer,
+Originalpfad, Prüfsumme, externe/gelöschte/offline Status, Assettyp,
+Live-Photo-Verknüpfung sowie Library-Importpfade und Ausschlussmuster.
+Die Abfrage bricht bei unvollständigen Antworten, unbekannten Versionen,
+RLS oder nicht regulären Tabellen ab. Isolierte Immich-Tests bestätigten
+die Ergebnisse mit einer eingeschränkten Testrolle; nicht benötigte
+Assetspalten bleiben unlesbar. Der interne Evidenzverbund vergleicht jetzt
+Eigentümer, Originalpfad, Library-ID, Live-Photo-Verknüpfung, Offline-/Trash-
+Status und `updatedAt` mit den Immich-API-Daten; erkennbare Abweichungen
+brechen fail-closed ab. Die kombinierte Prüfung lief mit simulierter API und
+isolierter Immich-Datenbank. Asset- und Library-Snapshot werden nach der
+Datei-/Sidecar-Prüfung erneut gelesen; jede erkennbare Änderung bricht ab.
+Sie ist weiterhin nicht über API/UI erreichbar; Prüfsumme, externer Status,
+Assettyp und Library-Regeln haben noch keine vollständige
+Vorschauentscheidung.
+
+### UX-Regel für nicht verschiebbare Assets
+
+Am 01.12.2026 wurde festgelegt: Ein Album mit nicht eindeutig sicher
+verschiebbaren Assets ist standardmäßig blockiert; die UI soll die Ursachen
+je Asset benennen. Nach ausdrücklicher Auswahl darf der Nutzer solche Assets
+überspringen und den verbleibenden Teil als klar gekennzeichnete
+Teilverschiebung planen. Das Überspringen ist keine Freigabe, ein unsicheres
+Asset trotzdem zu verschieben. Die Regel ist noch nicht in Vorschau oder UI
+implementiert.
+
+Für Live-Photos wurde ebenfalls festgelegt: Bild und verknüpftes Video müssen
+gemeinsam und zum selben Ziel verschoben werden. Ist das Gegenstück nicht im
+Plan, wird das Bild standardmäßig blockiert. Ein Paar kann nur vollständig
+übersprungen werden; das automatische Hinzufügen des Gegenstücks und ein
+Move nur des Bildes sind ausgeschlossen. Die reine Prüf-/Entscheidungslogik
+ist intern implementiert und getestet: fehlende/inkonsistente Daten, externe,
+offline, gelöschte oder unbekannte Status/Typen werden begründet blockiert;
+Skip-Entscheidungen sind an die aktuelle Ursachenliste gebunden. Ein Paar
+muss gemeinsam übersprungen oder zum selben Ziel verschoben werden. Die
+Eignungsprüfung läuft im internen Evidenzfluss vor dem Fingerprinting;
+blockierte oder übersprungene Assets und deren Sidecars werden dabei nicht
+geöffnet. Die Regeln sind noch nicht mit Vorschau, UI oder Move verbunden.
+
 Eine weitere interne Kombination liest die PostgreSQL-Referenzen vor und
 nach der Kandidatenbeobachtung erneut und bricht bei erkennbaren Änderungen
 ab. Sie wurde mit einer synthetischen Datei und Testdaten in der isolierten
 Immich-Datenbank sowie mit simuliert geänderten Referenzen geprüft. Die
 beiden DB-Transaktionen und Dateisystembeobachtungen sind keine gemeinsame
 atomare Momentaufnahme; die beschriebene Row-Level-Security-Prüfung für
-`asset_file` ersetzt kein vollständiges Schema- oder Rechte-Gate. Sie ist
-keine Ausführungsfreigabe.
+`asset_file`-Preflight ersetzt kein vollständiges Schema- oder
+Rechte-Gate. Sie ist keine Ausführungsfreigabe.
 
 Ein interner Verbund führt Album-/Assetaufnahme, Originaldatei-Fingerabdruck
 und Sidecar-Referenz-/Namensbeobachtung zusammen und prüft anschließend
@@ -1532,37 +1587,66 @@ bereits vorhanden. Sie sind keine vollständige Vorschau oder Move-Engine.
 Vorhandene Änderungen im Arbeitsverzeichnis erhalten; die konkreten
 Nachweise und Grenzen in den jeweiligen Phasen beachten.
 
-1. Schema-Kompatibilität fail-closed konkretisieren: Migrationsinhalte,
-   Constraints, Indizes und Trigger semantisch mit einem unterstützten
-   Referenzschema vergleichen. Übereinstimmende Migrationsnamen allein
-   reichen nicht. Produktive Prüfungen nur mit gesonderter Freigabe und
-   ohne Export von Fotos, Pfaden oder Zugangsdaten.
+1. Schema-Kompatibilität fail-closed vervollständigen: der verbundene
+   Preflight prüft `asset_file` detailliert und kontrolliert für `asset` und
+   `library` die erforderlichen Spalten, Tabellenart, RLS sowie SELECT-Rechte
+   auf den gelesenen Spalten. Noch offen sind vollständige Typ-/NULL-,
+   Constraint-, Index- und Trigger-Fingerprints für `asset`/`library` sowie
+   Migrationsinhalte. Übereinstimmende Migrationsnamen allein reichen nicht.
+   Produktive Prüfungen nur mit gesonderter Freigabe und ohne Export von
+   Fotos, Pfaden oder Zugangsdaten.
 2. Den internen Verbund aus Albumaufnahme, Quell- und referenzierten
-   Sidecar-Fingerabdrücken um bestätigte DB-Assetdaten, nicht referenzierte
-   Sidecar-Kandidaten, externe Libraries und deren Import-/Ausschlussregeln
-   ergänzen. Schema,
+   Sidecar-Fingerabdrücken mit dem neuen DB-Asset-/Library-Snapshot
+   abgleichen und nicht referenzierte Sidecar-Kandidaten ergänzen. Schema,
    Rechte, Row-Level Security, Dateizugriff und tatsächliche Mount-Zuordnung
-   müssen fail-closed geprüft werden. Der aktuelle PostgreSQL-Leser allein
-   ist noch kein vollständiger Preflight.
-3. Die vorhandenen reinen Konflikt- und Zielprüfungen in eine serverseitig
+   müssen für alle betroffenen Tabellen fail-closed geprüft werden. Die
+   vorhandenen PostgreSQL-Leser und der jetzige Teil-Schema-Preflight allein
+   sind noch kein vollständiger Preflight.
+3. Die optionale PostgreSQL-Laufzeitkonfiguration ist jetzt vorbereitet:
+   TCP-Verbindungen im internen Docker-Netzwerk, Passwortdatei statt
+   Passwort-Environment und optionales TLS-CA-Zertifikat. Eine freigegebene
+   read-only Live-Metadatenabfrage zeigte: `immichuser` ist Superuser, kann
+   RLS umgehen und hat Schreibrechte auf `asset_file`, `asset` und `library`.
+   Dieser Account darf nicht für den Mapper verwendet werden;
+   `default_transaction_read_only` ersetzt keine Least-Privilege-Rechte. Der
+   Schema-Preflight weist Superuser, BYPASSRLS, Tabellen-/Spaltenschreibrechte
+   und DDL-Rechte nun fail-closed ab. Eine dedizierte SELECT-only-Rolle muss
+   erst eingerichtet und geprüft werden. Der Admin-Endpunkt und die Albumansicht verwenden
+   die Verbindung nun für eine begrenzte technische Datei-/Datenbankprüfung;
+   eine produktive App-Verbindung wurde nicht ausgeführt; nur die
+   ausdrücklich freigegebene Schema-/Rechtemetadatenabfrage lief getrennt.
+   `ORGANIZATION_SOURCE_MAPPINGS` wird beim Start validiert und auf erlaubte
+   `ORGANIZATION_ROOTS` begrenzt. Der Betreiber hat den synthetischen
+   Host-Testordner read-only in Portainer eingebunden; der laufende Container
+   sieht ihn mit `RW=false`, und sein Benutzer `1026:100` kann das Verzeichnis
+   lesen. Der isolierte PostgreSQL-/Sidecar-Test lief danach erfolgreich und
+   wurde bereinigt. Produktive Datenbank- oder Dateizugriffe fanden nicht
+   statt. PostgreSQL-Verbindungsvariablen, Passwortdatei und Quellpfad-
+   zuordnungen sind im laufenden Stack für den Evidenzendpunkt noch
+   einzurichten.
+   In den globalen Admin-Einstellungen ist außerdem das spätere
+   Preview-Leselimit (50 GB Standard, 1–200 GB) ergänzt; alte gespeicherte
+   Einstellungen bleiben kompatibel und der technische Prüf-Endpunkt wendet
+   das Limit an. Die vollständige Zielkonflikt-/Move-Vorschau ist offen.
+4. Die vorhandenen reinen Konflikt- und Zielprüfungen in eine serverseitig
    verifizierte, reproduzierbare Vorschau mit Albumzugehörigkeiten,
    Sidecars, Library-Zuordnung und UI-Auflösung überführen. Entscheidungen
    und Gesamtplan an einen überprüften Stand binden; keine Live-Ausführung
    aus einer unvollständigen Vorschau ableiten.
-4. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
+5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen
    Unterbrechungsstellen prüfen. NFS-Caching, asynchroner Export und
    Alias-/No-Overwrite-Semantik bleiben gesonderte Risikopunkte.
-5. Die beschlossene manuelle Wartungsbestätigung für Lauf und erneute
+6. Die beschlossene manuelle Wartungsbestätigung für Lauf und erneute
    Recovery umsetzen; sie ist keine technische Sperre externer Zugriffe.
    Backup-Secrets, Socket-Mount, Rollen und getrennte Aufbewahrung gemäß
    den bereits dokumentierten Entscheidungen anbinden und vor dem
    produktiven Einsatz getrennt prüfen.
-6. Creator 2.0.3 mit `immichpy==9.2.4` in einer isolierten Immich-Instanz
+7. Creator 2.0.3 mit `immichpy==9.2.4` in einer isolierten Immich-Instanz
    validieren, Abhängigkeiten vollständig sperren und die CREATE-Vorschau
    unabhängig vom schreibenden Skript berechnen.
-7. Je Schritt gezielte Tests, Build und gegebenenfalls Linux-/
+8. Je Schritt gezielte Tests, Build und gegebenenfalls Linux-/
    NFS-Proben wiederholen. Die bereitgestellte Node-26-Laufzeit liegt im
    Sitzungsspeicher und ist keine dauerhafte Systeminstallation.
 

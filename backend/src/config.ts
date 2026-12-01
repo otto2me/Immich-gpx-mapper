@@ -2,6 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import dotenv from "dotenv";
 import { parseOrganizationRoots, type OrganizationRoot } from "./organization-folders.js";
+import {
+  organizationPostgresConfigFromEnvironment, type OrganizationPostgresConfig
+} from "./organization-postgres-connection.js";
+import { parseOrganizationSourceMappings } from "./organization-source-config.js";
+import type { OrganizationSourceMapping } from "./organization-source-paths.js";
 
 const envFile = [
   resolve(process.cwd(), ".env"),
@@ -26,6 +31,8 @@ export type AppConfig = {
   configFile: string;
   port: number;
   organizationRoots: OrganizationRoot[];
+  organizationSourceMappings: OrganizationSourceMapping[];
+  organizationPostgres: OrganizationPostgresConfig | null;
 };
 
 function readFileConfig(configFile: string): FileConfig {
@@ -93,6 +100,7 @@ export function loadConfig(): AppConfig {
     throw new Error("BACKUP_PASSPHRASE must contain at least 16 characters");
   }
 
+  const organizationRoots = parseOrganizationRoots(process.env.ORGANIZATION_ROOTS);
   return {
     immichApiUrl:
       process.env.IMMICH_API_URL ??
@@ -107,6 +115,10 @@ export function loadConfig(): AppConfig {
     backupDir: process.env.BACKUP_DIR ?? resolve(dataDir, "backups"),
     configFile,
     port,
-    organizationRoots: parseOrganizationRoots(process.env.ORGANIZATION_ROOTS)
+    organizationRoots,
+    organizationSourceMappings: parseOrganizationSourceMappings(
+      process.env.ORGANIZATION_SOURCE_MAPPINGS, organizationRoots
+    ),
+    organizationPostgres: organizationPostgresConfigFromEnvironment()
   };
 }
