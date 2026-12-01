@@ -122,6 +122,80 @@ export type FolderListing = {
   entries: Array<{ name: string; available: boolean; reason: "unreadable" | "mount" | null }>;
 };
 export type FolderCapacity = { rootId: string; segments: string[]; availableBytes: string };
+export type OrganizationAlbumOverlaps = { albumIds: string[]; groups: Array<{ albumIds: string[]; assetCount: number }> };
+export type OrganizationAlbumAssetDetails = {
+  albumId: string; assetCount: number; trashedCount: number; offlineCount: number;
+  livePhotoCount: number; withoutLibraryCount: number;
+};
+
+export function parseOrganizationAlbumAssetDetails(value: unknown, albumId: string): OrganizationAlbumAssetDetails {
+  if (!value || typeof value !== "object" || !("albumId" in value) || value.albumId !== albumId ||
+      !("assetCount" in value) || typeof value.assetCount !== "number" ||
+      !Number.isSafeInteger(value.assetCount) || value.assetCount < 0 || value.assetCount > 1000 ||
+      !("trashedCount" in value) || typeof value.trashedCount !== "number" ||
+      !("offlineCount" in value) || typeof value.offlineCount !== "number" ||
+      !("livePhotoCount" in value) || typeof value.livePhotoCount !== "number" ||
+      !("withoutLibraryCount" in value) || typeof value.withoutLibraryCount !== "number") {
+    throw new Error("Ungültige Antwort zur Assetdetailprüfung");
+  }
+  const assetCount = value.assetCount;
+  if (![value.trashedCount, value.offlineCount, value.livePhotoCount, value.withoutLibraryCount]
+      .every((count) => Number.isSafeInteger(count) && count >= 0 && count <= assetCount)) {
+    throw new Error("Ungültige Antwort zur Assetdetailprüfung");
+  }
+  return {
+    albumId, assetCount: value.assetCount, trashedCount: value.trashedCount, offlineCount: value.offlineCount,
+    livePhotoCount: value.livePhotoCount, withoutLibraryCount: value.withoutLibraryCount
+  };
+}
+
+export function parseOrganizationAvailableAlbums(value: unknown): Array<Pick<Album, "id" | "albumName">> {
+  if (!value || typeof value !== "object" || !("albums" in value) || !Array.isArray(value.albums) ||
+      value.albums.length > 10_000) throw new Error("Ungültige Albumliste");
+  const seen = new Set<string>();
+  return value.albums.map((album: unknown) => {
+    if (!album || typeof album !== "object" || !("id" in album) || typeof album.id !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(album.id) ||
+        seen.has(album.id) || !("albumName" in album) || typeof album.albumName !== "string" ||
+        album.albumName.length > 1024) throw new Error("Ungültige Albumliste");
+    seen.add(album.id);
+    return { id: album.id, albumName: album.albumName };
+  });
+}
+
+export function parseOrganizationAlbumOverlaps(value: unknown, requested: string[]): OrganizationAlbumOverlaps {
+  const expected = [...requested].sort();
+  if (!value || typeof value !== "object" || !("albumIds" in value) || !Array.isArray(value.albumIds) ||
+      value.albumIds.length !== expected.length || !value.albumIds.every((id: unknown, i: number) => id === expected[i]) ||
+      !("groups" in value) || !Array.isArray(value.groups) || value.groups.length > 1013) {
+    throw new Error("Ungültige Antwort zur Albumüberschneidung");
+  }
+  const seen = new Set<string>();
+  let total = 0;
+  const groups = value.groups.map((group: unknown) => {
+    if (!group || typeof group !== "object" || !("albumIds" in group) || !Array.isArray(group.albumIds) ||
+        group.albumIds.length < 2 || group.albumIds.length > expected.length ||
+        !("assetCount" in group) || typeof group.assetCount !== "number" ||
+        !Number.isSafeInteger(group.assetCount) || group.assetCount < 1) {
+      throw new Error("Ungültige Antwort zur Albumüberschneidung");
+    }
+    const ids: unknown[] = group.albumIds;
+    if (!ids.every((id, index) => {
+      const previous = ids[index - 1];
+      return typeof id === "string" && expected.includes(id) &&
+        (index === 0 || typeof previous === "string" && previous < id);
+    })) {
+      throw new Error("Ungültige Antwort zur Albumüberschneidung");
+    }
+    const key = JSON.stringify(ids);
+    if (seen.has(key)) throw new Error("Ungültige Antwort zur Albumüberschneidung");
+    seen.add(key);
+    total += group.assetCount;
+    if (total > 100_000) throw new Error("Ungültige Antwort zur Albumüberschneidung");
+    return { albumIds: ids.filter((id): id is string => typeof id === "string"), assetCount: group.assetCount };
+  });
+  return { albumIds: expected, groups };
+}
 
 export function parseOrganizationAlbumInventory(value: unknown, albumId: string): { albumId: string; assetCount: number } {
   if (!value || typeof value !== "object" || !("albumId" in value) || value.albumId !== albumId ||
@@ -324,6 +398,17 @@ export const api = {
   albumOrganizationStatus: () => request<AlbumOrganizationStatus>("/api/admin/album-organization/status"),
   organizationAlbumInventory: async (albumId: string) => parseOrganizationAlbumInventory(
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/inventory`), albumId
+  ),
+  organizationAlbumAssetDetails: async (albumId: string) => parseOrganizationAlbumAssetDetails(
+    await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/asset-details`), albumId
+  ),
+  organizationAlbumOverlaps: async (albumIds: string[]) => parseOrganizationAlbumOverlaps(
+    await request<unknown>("/api/admin/album-organization/album-overlaps", {
+      method: "POST", body: JSON.stringify({ albumIds })
+    }), albumIds
+  ),
+  organizationAvailableAlbums: async () => parseOrganizationAvailableAlbums(
+    await request<unknown>("/api/admin/album-organization/available-albums")
   ),
   postgresTools: async () => parsePostgresTools(await request<unknown>("/api/admin/album-organization/postgres-tools")),
   albumOrganizationOperation: async () => parseOrganizationOperationResponse(await request<unknown>("/api/admin/album-organization/operation")),

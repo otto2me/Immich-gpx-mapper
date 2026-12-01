@@ -6,7 +6,7 @@ const pageSize = 1000;
 const maxAssets = 100_000;
 
 export const supportedOrganizationImmichVersion = "3.3.5";
-export function isOrganizationAlbumId(value: unknown): value is string {
+export function isOrganizationUuid(value: unknown): value is string {
   return typeof value === "string" && uuid.test(value);
 }
 
@@ -36,40 +36,46 @@ async function json(response: Response): Promise<unknown> {
   catch (error) { throw Object.assign(new Error("Immich liefert eine ungültige JSON-Antwort", { cause: error }), { statusCode: 502 }); }
 }
 
-async function readAlbumMarker(config: AppConfig, apiKey: string, albumId: string): Promise<AlbumMarker> {
+function readSignal(signal?: AbortSignal): AbortSignal {
+  signal?.throwIfAborted();
+  const timeout = AbortSignal.timeout(10000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function readAlbumMarker(config: AppConfig, apiKey: string, albumId: string, signal?: AbortSignal): Promise<AlbumMarker> {
   const albumPath = `albums/${encodeURIComponent(albumId)}`;
   return marker(await json(await immichFetch(config, albumPath, apiKey, {
-    signal: AbortSignal.timeout(10000)
+    signal: readSignal(signal)
   })), albumId);
 }
 
 export async function verifyOrganizationAlbumSnapshotMarker(
-  config: AppConfig, apiKey: string, snapshot: OrganizationAlbumSnapshot
+  config: AppConfig, apiKey: string, snapshot: OrganizationAlbumSnapshot, signal?: AbortSignal
 ): Promise<void> {
-  if (!isOrganizationAlbumId(snapshot.albumId)) {
+  if (!isOrganizationUuid(snapshot.albumId)) {
     throw Object.assign(new Error("Ungültige Albumkennung"), { statusCode: 400 });
   }
-  const current = await readAlbumMarker(config, apiKey, snapshot.albumId);
+  const current = await readAlbumMarker(config, apiKey, snapshot.albumId, signal);
   if (current.updatedAt !== snapshot.updatedAt || current.assetCount !== snapshot.assetIds.length) {
     throw Object.assign(new Error("Album hat sich während der Prüfung mehrerer Alben geändert"), { statusCode: 409 });
   }
 }
 
 export async function collectOrganizationAlbumSnapshot(
-  config: AppConfig, apiKey: string, version: string, albumId: string
+  config: AppConfig, apiKey: string, version: string, albumId: string, signal?: AbortSignal
 ): Promise<OrganizationAlbumSnapshot> {
   if (version !== supportedOrganizationImmichVersion) throw new Error("Immich-Version für die Albumprüfung nicht unterstützt");
-  if (!isOrganizationAlbumId(albumId)) {
+  if (!isOrganizationUuid(albumId)) {
     throw Object.assign(new Error("Ungültige Albumkennung"), { statusCode: 400 });
   }
-  const before = await readAlbumMarker(config, apiKey, albumId);
+  const before = await readAlbumMarker(config, apiKey, albumId, signal);
   const ids = new Set<string>();
   for (let page = 1; ; page++) {
     const data = await json(await immichFetch(config, "search/metadata", apiKey, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ albumIds: [albumId], page, size: pageSize }),
-      signal: AbortSignal.timeout(10000)
+      signal: readSignal(signal)
     }));
     if (!data || typeof data !== "object" || !("assets" in data) || !data.assets ||
         typeof data.assets !== "object" || !("items" in data.assets) || !Array.isArray(data.assets.items) ||
@@ -88,7 +94,8 @@ export async function collectOrganizationAlbumSnapshot(
     if (data.assets.nextPage === null) break;
     if (data.assets.items.length !== pageSize || ids.size >= before.assetCount) throw invalidResponse();
   }
-  const after = await readAlbumMarker(config, apiKey, albumId);
+  const after = await readAlbumMarker(config, apiKey, albumId, signal);
+  signal?.throwIfAborted();
   if (before.assetCount !== ids.size || after.assetCount !== before.assetCount || after.updatedAt !== before.updatedAt) {
     throw Object.assign(new Error("Album oder Asset-Liste ist unvollständig oder hat sich während der Prüfung geändert"), { statusCode: 409 });
   }

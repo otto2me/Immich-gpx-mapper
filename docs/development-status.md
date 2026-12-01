@@ -79,6 +79,23 @@ isolierten Immich-Testinstanz geprüft. Ein weiterer Lauf prüfte 1.001
 synthetische Asset-Zeilen über mehrere echte API-Seiten; für 1.000 davon
 gab es keine Bilddateien.
 
+Ein interner kombinierter Leser kann für bis zu 1.000 Album-Assets
+Immich-Assetdetails zweimal lesen und erkennbare zwischenzeitliche
+Änderungen an Album und Details abweisen. Er wurde mit künstlichen Daten
+auf einer isolierten Immich-3.3.5-Instanz geprüft. Die Albumansicht erlaubt
+eine ausdrückliche Detailprüfung und zeigt nur aggregierte Statusanzahlen,
+keine Asset-IDs oder Dateipfade. Sidecar- und vollständige Datenbankreferenzen,
+Dateizugriff und Library-Zuordnung bleiben ungeprüft; die Aufnahme ist keine
+atomare Momentaufnahme oder Freigabe.
+
+Für zwei bis zehn ausgewählte sichtbare Alben kann ein Administrator auch
+gemeinsame Assets rein lesend prüfen. Das Ergebnis gruppiert Anzahlen nach
+Albumkombinationen; Asset-IDs und Pfade werden nicht an den Browser
+übertragen. Insgesamt sind höchstens 100.000 Asset-Zuordnungen zulässig.
+Dies sind mögliche Konfliktkandidaten, keine Prüfung tatsächlicher Ziele,
+keine atomare Momentaufnahme und keine Move-Vorschau oder Freigabe. Die
+manuelle Auflösung tatsächlicher Zielkonflikte ist noch nicht verfügbar.
+
 Ein interner Datei-Fingerabdruckbaustein prüft bereits geöffnete reguläre
 Dateien stückweise und erkennt während der Prüfung feststellbare Änderungen.
 Er kann Beobachtungen für die bestehende Recovery-Klassifikation liefern,
@@ -86,6 +103,22 @@ Er kann Beobachtungen für die bestehende Recovery-Klassifikation liefern,
 eine externe Schreibsperre. Der Metadatenvergleich erkennt insbesondere bei
 grober Zeitstempelauflösung nicht zwangsläufig jede parallele Änderung. Er
 ist nicht an produktive Aktionen angebunden.
+Ein interner Aufrufer kann die Fingerabdruckberechnung inzwischen nach
+sicherer Wurzelnavigation auf eine einzelne reguläre Quelldatei anwenden.
+Er erkennt nur beobachtbare Änderungen und belegt weder eine dauerhafte
+Pfadbindung noch die Zuordnung eines Immich-Pfads zum Mapper-Dateisystem.
+Eine interne, nicht konfigurierte Präfixzuordnung für synthetische Pfade
+verbindet Immich-Pfadzeichenketten mit freigegebenen Wurzelkennungen, weist
+aber die reale Mount- oder Library-Zuordnung nicht nach.
+Ein interner, lesender Evidenzsammler verbindet Album- und Assetaufnahmen
+mit Dateifingerabdrücken und einem expliziten Gesamt-Lesebudget. Anschließende
+erneute Metadatenprüfungen erkennen nur beobachtbare Änderungen; Sidecars,
+echte Mount-Zuordnung und eine atomare Momentaufnahme fehlen weiterhin.
+Interne Sidecar-Bausteine berücksichtigen die gespeicherte Originalreferenz
+vor den beiden XMP-Namensvarianten und trennen bearbeitete Referenzen.
+Ein interner lesender PostgreSQL-Baustein wurde nur mit einer synthetischen
+Testrolle und Testdaten geprüft. Die Anbindung an API/UI und ein
+vollständiger Sidecar-Preflight fehlen.
 
 Im Ordnerbrowser kann ein Administrator für die vorläufige Auswahl nun den
 verfügbaren Dateisystem-Speicherplatz rein lesend abfragen. Die API validiert
@@ -99,6 +132,12 @@ einem bereits geöffneten Verzeichnis. Existierende Einträge einschließlich
 defekter Symlinks werden als belegt erkannt; Lesefehler führen nicht zu einer
 „frei“-Meldung. Die Prüfung ist noch nicht mit der Vorschau verbunden und
 ersetzt weder eine externe Schreibsperre noch eine spätere erneute Prüfung.
+Ein interner Aufrufer kombiniert diese Beobachtung inzwischen mit der
+Kollisionsprüfung geplanter Dateiziele und erneuter sicherer
+Wurzelnavigation. Er ist noch nicht mit einer Vorschau oder Ausführung
+verbunden; abweichende Pfade können weiterhin dasselbe Verzeichnis meinen.
+Offensichtlich übereinstimmende Geräte-/Inodebeobachtungen werden abgelehnt,
+abweichende Werte schließen insbesondere NFS-Aliase jedoch nicht aus.
 
 Die erste Repository-/Upstream-Bestandsaufnahme vom 30.11.2026 ist im
 Umsetzungsplan festgehalten. Wiederverwendbar sind bestehende Admin-

@@ -1,9 +1,12 @@
 import { constants } from "node:fs";
-import { open, opendir, type FileHandle } from "node:fs/promises";
+import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { posix } from "node:path";
 import { inspectOrganizationCapacity } from "./organization-capacity.js";
+import { compareOrganizationDirectoryIdentities, inspectOrganizationDirectoryIdentity, type OrganizationDirectoryIdentity } from "./organization-directory-identity.js";
 import { linuxMountId } from "./organization-linux-filesystem.js";
 import { observeOrganizationTargetNames, type TargetNameObservation } from "./organization-target-observation.js";
+import { fingerprintOrganizationFile } from "./organization-file-fingerprint.js";
+import { sameFileSnapshot } from "./organization-file-snapshot.js";
 
 export type OrganizationRoot = { id: string; label: string; path: string };
 export type FolderEntry = { name: string; available: boolean; reason: "unreadable" | "mount" | null };
@@ -43,6 +46,8 @@ function code(error: unknown): string | undefined {
 }
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+// Linux O_PATH pins the inode without opening a potentially substituted device or FIFO.
+const linuxPathFlag = 0o10000000;
 
 async function withOrganizationFolder<T>(
   roots: readonly OrganizationRoot[], rootId: unknown, segments: unknown,
@@ -121,4 +126,69 @@ export async function observeOrganizationFolderTargets(
 ): Promise<TargetNameObservation[]> {
   return withOrganizationFolder(roots, rootId, segments, async (directory) =>
     observeOrganizationTargetNames(directory, names));
+}
+
+export async function inspectOrganizationFolderTargets(
+  roots: readonly OrganizationRoot[], rootId: unknown, segments: unknown, names: readonly string[]
+): Promise<{ identity: OrganizationDirectoryIdentity; names: TargetNameObservation[] }> {
+  return withOrganizationFolder(roots, rootId, segments, async (directory) => {
+    const before = await inspectOrganizationDirectoryIdentity(directory);
+    const observations = await observeOrganizationTargetNames(directory, names);
+    const after = await inspectOrganizationDirectoryIdentity(directory);
+    if (compareOrganizationDirectoryIdentities(before, after) !== "matching_identity" ||
+        before.mountId !== after.mountId) throw new Error("Zielverzeichnis wurde während der Prüfung verändert");
+    return { identity: after, names: observations };
+  });
+}
+
+export async function fingerprintOrganizationFolderFile(
+  roots: readonly OrganizationRoot[], rootId: unknown, segments: unknown, name: unknown, signal?: AbortSignal,
+  maxBytes?: number
+): Promise<{ kind: "file"; size: number; sha256: string }> {
+  const { fingerprint } = await inspectOrganizationFolderFile(roots, rootId, segments, name, signal, maxBytes);
+  return fingerprint;
+}
+
+export async function inspectOrganizationFolderFile(
+  roots: readonly OrganizationRoot[], rootId: unknown, segments: unknown, name: unknown, signal?: AbortSignal,
+  maxBytes?: number
+): Promise<{
+  fingerprint: { kind: "file"; size: number; sha256: string };
+  identity: { device: bigint; inode: bigint };
+}> {
+  if (!validSegment(name)) throw failure("Ungültiger Quelldateiname", 400);
+  return withOrganizationFolder(roots, rootId, segments, async (directory) => {
+    signal?.throwIfAborted();
+    const path = `/proc/self/fd/${directory.fd}/${name}`;
+    const directoryBefore = await directory.stat({ bigint: true });
+    const mount = await linuxMountId(directory);
+    const before = await lstat(path, { bigint: true });
+    if (!before.isFile() || before.nlink === 0n) throw new Error("Quelldatei ist keine zugängliche reguläre Datei");
+    const pinned = await open(path, linuxPathFlag | constants.O_NOFOLLOW);
+    try {
+      const pinnedStat = await pinned.stat({ bigint: true });
+      if (!pinnedStat.isFile() || pinnedStat.nlink === 0n || !sameFileSnapshot(before, pinnedStat) ||
+          await linuxMountId(pinned) !== mount) throw new Error("Quelldatei oder Mount wurde verändert");
+      const file = await open(`/proc/self/fd/${pinned.fd}`, constants.O_RDONLY | constants.O_NONBLOCK);
+      try {
+        const opened = await file.stat({ bigint: true });
+        if (opened.nlink === 0n || !sameFileSnapshot(pinnedStat, opened) ||
+            await linuxMountId(file) !== mount) throw new Error("Quelldatei oder Mount wurde verändert");
+        const fingerprint = await fingerprintOrganizationFile(file, signal, maxBytes);
+        const after = await lstat(path, { bigint: true });
+        const fileAfter = await file.stat({ bigint: true });
+        const directoryAfter = await directory.stat({ bigint: true });
+        if (after.nlink === 0n || fileAfter.nlink === 0n || !sameFileSnapshot(opened, fileAfter) ||
+            !sameFileSnapshot(fileAfter, after) ||
+            !directoryAfter.isDirectory() || directoryAfter.nlink === 0n ||
+            directoryBefore.dev !== directoryAfter.dev || directoryBefore.ino !== directoryAfter.ino ||
+            directoryBefore.mtimeNs !== directoryAfter.mtimeNs || directoryBefore.ctimeNs !== directoryAfter.ctimeNs ||
+            mount !== await linuxMountId(directory) || mount !== await linuxMountId(file)) {
+          throw new Error("Quelldatei oder Verzeichnis wurde während der Prüfung verändert");
+        }
+        signal?.throwIfAborted();
+        return { fingerprint, identity: { device: fileAfter.dev, inode: fileAfter.ino } };
+      } finally { await file.close(); }
+    } finally { await pinned.close(); }
+  });
 }

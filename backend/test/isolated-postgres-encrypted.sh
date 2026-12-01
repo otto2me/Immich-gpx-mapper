@@ -62,7 +62,7 @@ tar -C "$backend_dir" -cf - \
   dist/organization-backup-authentication.js dist/organization-backup-encryption.js \
   dist/organization-backup-verification.js dist/organization-file-snapshot.js \
   dist/organization-operations.js dist/organization-database-evidence.js \
-  dist/organization-postgres-dump.js dist/organization-postgres-backup.js \
+  dist/organization-postgres-connection.js dist/organization-postgres-dump.js dist/organization-postgres-backup.js \
   test/isolated-postgres-encrypted.mjs |
   docker exec -i "$name" tar -C /synthetic/probe -xf -
 docker exec "$name" /synthetic/node -e \

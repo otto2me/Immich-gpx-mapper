@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile, statfs, writeFile } from "node:fs/promises";
 import { collectOrganizationAlbumSnapshot } from "../dist/organization-album-snapshot.js";
-import { analyzeAlbumSnapshots, collectAlbumAssignmentAnalysis } from "../dist/organization-album-assignments.js";
+import { analyzeAlbumSnapshots, collectAlbumAssignmentAnalysis, collectAlbumAssignmentAnalysisWithMetadata } from "../dist/organization-album-assignments.js";
+import { immichFetch } from "../dist/immich-client.js";
+import { collectOrganizationAssetMetadata } from "../dist/organization-asset-metadata.js";
+import { collectOrganizationAlbumAssetInventory, collectOrganizationMultiAlbumAssetInventory } from "../dist/organization-album-assets.js";
+import { collectOrganizationAlbumSourceAnalysis } from "../dist/organization-album-sources.js";
+import { collectOrganizationAlbumSourceEvidence } from "../dist/organization-album-source-evidence.js";
+import { posix } from "node:path";
+import { createHash } from "node:crypto";
 
 if (process.platform !== "linux" || process.env.MAPPER_ISOLATED_PROBE !== "1" ||
     process.env.MAPPER_SYNTHETIC_IMMICH !== "1" ||
@@ -18,6 +25,8 @@ if (process.env.MAPPER_ALBUM_PROBE_PHASE === "verify") {
   assert.equal(snapshot.assetIds.length, 1001);
   assert.equal(new Set(snapshot.assetIds).size, 1001);
   assert.ok(snapshot.assetIds.includes(state.assetId));
+  await assert.rejects(collectOrganizationAlbumAssetInventory({ immichApiUrl: base }, state.key, "3.3.5", state.albumId),
+    (error) => error.statusCode === 422);
   console.log("OK: 1001 synthetische Album-Assets über mehrere echte Immich-Seiten gelesen.");
   process.exit(0);
 }
@@ -74,18 +83,39 @@ await assert.rejects(collectOrganizationAlbumSnapshot(config, restrictedSearch.s
 const form = new FormData();
 form.set("fileCreatedAt", "2026-01-01T10:00:00.000Z");
 form.set("fileModifiedAt", "2026-01-01T10:00:00.000Z");
-form.set("assetData", new Blob([Buffer.from(
+const imageBytes = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lX0AAAAASUVORK5CYII=",
   "base64"
-)], { type: "image/png" }), "synthetic.png");
+);
+form.set("assetData", new Blob([imageBytes], { type: "image/png" }), "synthetic.png");
 const asset = await request("assets", { token: login.accessToken, form });
 assert.equal(typeof asset.id, "string");
+const metadata = await collectOrganizationAssetMetadata(config, key.secret, "3.3.5", [asset.id]);
+const raw = await (await immichFetch(config, `assets/${asset.id}`, key.secret)).json();
+assert.equal(metadata.length, 1);
+for (const field of ["id", "ownerId", "originalPath", "originalFileName", "libraryId",
+  "livePhotoVideoId", "updatedAt", "isTrashed", "isOffline"]) assert.equal(metadata[0][field], raw[field]);
+assert.equal(metadata[0].ownerId, login.userId);
+assert.equal(metadata[0].originalFileName, "synthetic.png");
+await assert.rejects(collectOrganizationAssetMetadata(config, restrictedSearch.secret, "3.3.5", [asset.id]));
 await request(`albums/${album.id}/assets`, { method: "PUT", token: login.accessToken, body: { ids: [asset.id] } });
 const populated = await collectOrganizationAlbumSnapshot(config, key.secret, "3.3.5", album.id);
 assert.deepEqual(populated.assetIds, [asset.id]);
+const inventory = await collectOrganizationAlbumAssetInventory(config, key.secret, "3.3.5", album.id, AbortSignal.timeout(60000));
+assert.deepEqual(inventory.album, populated);
+assert.deepEqual(inventory.assets, metadata);
 const secondAlbum = await request("albums", { token: login.accessToken, body: { albumName: "Synthetic Second Album" } });
 await request(`albums/${secondAlbum.id}/assets`, { method: "PUT", token: login.accessToken, body: { ids: [asset.id] } });
+const available = await (await immichFetch(config, "albums", key.secret)).json();
+assert.ok(Array.isArray(available));
+for (const expected of [album, secondAlbum]) {
+  assert.ok(available.some((item) => item.id === expected.id && item.albumName === expected.albumName));
+}
 const secondSnapshot = await collectOrganizationAlbumSnapshot(config, key.secret, "3.3.5", secondAlbum.id);
+const multi = await collectOrganizationMultiAlbumAssetInventory(config, key.secret, "3.3.5", [secondAlbum.id, album.id],
+  AbortSignal.timeout(60000));
+assert.deepEqual(multi.albums.map((item) => item.albumId), [album.id, secondAlbum.id].sort());
+assert.deepEqual(multi.assets, metadata);
 const analysis = analyzeAlbumSnapshots(
   [{ albumId: album.id, targetId: "target-1" }, { albumId: secondAlbum.id, targetId: "target-2" }],
   [populated, secondSnapshot]
@@ -97,6 +127,31 @@ assert.deepEqual(analysis.conflicts[0].targets, [
 ]);
 assert.deepEqual(await collectAlbumAssignmentAnalysis(config, key.secret, "3.3.5",
   [{ albumId: album.id, targetId: "target-1" }, { albumId: secondAlbum.id, targetId: "target-2" }]), analysis);
+const enriched = await collectAlbumAssignmentAnalysisWithMetadata(config, key.secret, "3.3.5",
+  [{ albumId: album.id, targetId: "target-1" }, { albumId: secondAlbum.id, targetId: "target-2" }], [],
+  AbortSignal.timeout(60000));
+assert.deepEqual(enriched.analysis, analysis);
+assert.deepEqual(enriched.assets, metadata);
+const sourcePrefix = posix.dirname(metadata[0].originalPath);
+assert.ok(sourcePrefix.startsWith("/") && sourcePrefix !== "/");
+const sources = await collectOrganizationAlbumSourceAnalysis(config, key.secret, "3.3.5",
+  [{ albumId: album.id, targetId: "target-1" }, { albumId: secondAlbum.id, targetId: "target-2" }],
+  [{ id: "fixture", label: "Synthetic", path: "/synthetic" }],
+  [{ immichPrefix: sourcePrefix, rootId: "fixture", segments: ["test"] }], [], AbortSignal.timeout(60000));
+assert.deepEqual(sources.analysis, analysis);
+assert.deepEqual(sources.sourceAnalysis, {
+  sources: [{ assetId: asset.id, location: { rootId: "fixture", segments: ["test"],
+    name: posix.basename(metadata[0].originalPath) } }],
+  collisions: []
+});
+const evidence = await collectOrganizationAlbumSourceEvidence(config, key.secret, "3.3.5",
+  [{ albumId: album.id, targetId: "target-1" }, { albumId: secondAlbum.id, targetId: "target-2" }],
+  [{ id: "fixture", label: "Synthetic", path: sourcePrefix }],
+  [{ immichPrefix: sourcePrefix, rootId: "fixture", segments: [] }], imageBytes.length, [], AbortSignal.timeout(60000));
+assert.deepEqual(evidence.analysis, analysis);
+assert.deepEqual(evidence.fingerprints, [{
+  assetId: asset.id, size: imageBytes.length, sha256: createHash("sha256").update(imageBytes).digest("hex")
+}]);
 assert.deepEqual(analyzeAlbumSnapshots(
   [{ albumId: album.id, targetId: "target-1" }, { albumId: secondAlbum.id, targetId: "target-2" }],
   [populated, secondSnapshot],

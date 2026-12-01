@@ -7,7 +7,10 @@ import { immichFetch } from "./immich-client.js";
 import type { OrganizationOperations } from "./organization-operations.js";
 import { inspectPostgresTools } from "./postgres-tools.js";
 import { getOrganizationFolderCapacity, listOrganizationFolders } from "./organization-folders.js";
-import { collectOrganizationAlbumSnapshot, supportedOrganizationImmichVersion } from "./organization-album-snapshot.js";
+import { collectOrganizationAlbumSnapshot, isOrganizationUuid, supportedOrganizationImmichVersion } from "./organization-album-snapshot.js";
+import { collectAlbumAssignmentAnalysis } from "./organization-album-assignments.js";
+import { collectOrganizationAlbumAssetInventory } from "./organization-album-assets.js";
+import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -16,10 +19,12 @@ function parseFolderSegments(value: string | undefined): unknown {
   catch (error) { throw Object.assign(new Error("Ungültige Ordnerauswahl", { cause: error }), { statusCode: 400 }); }
 }
 
-async function readImmichVersion(config: AppConfig, apiKey: string): Promise<string> {
+async function readImmichVersion(config: AppConfig, apiKey: string, signal?: AbortSignal): Promise<string> {
   let response: Response;
   try {
-    response = await immichFetch(config, "server/version", apiKey, { signal: AbortSignal.timeout(10000) });
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(10000);
+    response = await immichFetch(config, "server/version", apiKey, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   } catch (error) {
     throw Object.assign(new Error("Immich-Version konnte nicht abgefragt werden"), { statusCode: 502, cause: error });
   }
@@ -33,7 +38,16 @@ async function readImmichVersion(config: AppConfig, apiKey: string): Promise<str
       ![version.major, version.minor, version.patch].every((part) => typeof part === "number" && Number.isSafeInteger(part) && part >= 0)) {
     throw Object.assign(new Error("Immich liefert eine ungültige Versionsantwort"), { statusCode: 502 });
   }
+  signal?.throwIfAborted();
   return `${version.major}.${version.minor}.${version.patch}`;
+}
+
+async function requireOrganizationVersion(config: AppConfig, apiKey: string, signal: AbortSignal): Promise<string> {
+  const version = await readImmichVersion(config, apiKey, signal);
+  if (version !== supportedOrganizationImmichVersion) {
+    throw Object.assign(new Error("Immich-Version für die Albumprüfung nicht unterstützt"), { statusCode: 409 });
+  }
+  return version;
 }
 
 export function registerAlbumOrganizationRoutes(
@@ -81,10 +95,93 @@ export function registerAlbumOrganizationRoutes(
     if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
     const apiKey = getImmichApiKey(database, user.id, encryptionKey);
     if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const snapshot = await withOrganizationReadDeadline(async (signal) => {
+      const version = await requireOrganizationVersion(config, apiKey, signal);
+      return collectOrganizationAlbumSnapshot(config, apiKey, version, request.params.albumId, signal);
+    });
+    return { albumId: snapshot.albumId, assetCount: snapshot.assetIds.length };
+  });
+
+  app.get<{ Params: { albumId: string } }>("/api/admin/album-organization/albums/:albumId/asset-details", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const inventory = await withOrganizationReadDeadline(async (signal) => {
+      const version = await requireOrganizationVersion(config, apiKey, signal);
+      return collectOrganizationAlbumAssetInventory(config, apiKey, version, request.params.albumId, signal);
+    });
+    return {
+      albumId: inventory.album.albumId, assetCount: inventory.assets.length,
+      trashedCount: inventory.assets.filter((asset) => asset.isTrashed).length,
+      offlineCount: inventory.assets.filter((asset) => asset.isOffline).length,
+      livePhotoCount: inventory.assets.filter((asset) => asset.livePhotoVideoId !== null).length,
+      withoutLibraryCount: inventory.assets.filter((asset) => asset.libraryId === null).length
+    };
+  });
+
+  app.get("/api/admin/album-organization/available-albums", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
     const version = await readImmichVersion(config, apiKey);
     if (version !== supportedOrganizationImmichVersion) return reply.code(409).send({ message: "Immich-Version für die Albumprüfung nicht unterstützt" });
-    const snapshot = await collectOrganizationAlbumSnapshot(config, apiKey, version, request.params.albumId);
-    return { albumId: snapshot.albumId, assetCount: snapshot.assetIds.length };
+    const response = await immichFetch(config, "albums", apiKey, { signal: AbortSignal.timeout(10000) });
+    let data: unknown;
+    try { data = await response.json(); }
+    catch (error) { throw Object.assign(new Error("Immich liefert eine ungültige Albumliste"), { statusCode: 502, cause: error }); }
+    if (!Array.isArray(data) || data.length > 10_000) {
+      throw Object.assign(new Error("Immich liefert eine ungültige oder zu große Albumliste"), { statusCode: 502 });
+    }
+    const seen = new Set<string>();
+    const albums = data.map((item: unknown) => {
+      if (!item || typeof item !== "object" || !("id" in item) || !isOrganizationUuid(item.id) ||
+          seen.has(item.id) || !("albumName" in item) || typeof item.albumName !== "string" ||
+          item.albumName.length > 1024) {
+        throw Object.assign(new Error("Immich liefert eine ungültige Albumliste"), { statusCode: 502 });
+      }
+      seen.add(item.id);
+      return { id: item.id, albumName: item.albumName };
+    });
+    return { albums };
+  });
+
+  app.post<{ Body: unknown }>("/api/admin/album-organization/album-overlaps", {
+    bodyLimit: 8192,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== "object" || !("albumIds" in body) || !Array.isArray(body.albumIds) ||
+        body.albumIds.length < 2 || body.albumIds.length > 10 || !body.albumIds.every(isOrganizationUuid) ||
+        new Set(body.albumIds).size !== body.albumIds.length) {
+      return reply.code(400).send({ message: "Bitte zwei bis zehn unterschiedliche Alben auswählen" });
+    }
+    const albumIds: string[] = [...body.albumIds].sort();
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const analysis = await withOrganizationReadDeadline(async (signal) => {
+      const version = await requireOrganizationVersion(config, apiKey, signal);
+      return collectAlbumAssignmentAnalysis(config, apiKey, version, albumIds.map((albumId) => ({ albumId, targetId: albumId })), [], signal);
+    });
+    const groups = new Map<string, { albumIds: string[]; assetCount: number }>();
+    for (const conflict of analysis.conflicts) {
+      const ids = conflict.targets.flatMap((target) => target.albumIds).sort();
+      const key = JSON.stringify(ids);
+      const group = groups.get(key);
+      if (group) group.assetCount++;
+      else groups.set(key, { albumIds: ids, assetCount: 1 });
+    }
+    return { albumIds, groups: [...groups.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, group]) => group) };
   });
 
   app.get("/api/admin/album-organization/status", {

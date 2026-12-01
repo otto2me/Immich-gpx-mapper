@@ -4,8 +4,12 @@ import { sameFileSnapshot } from "./organization-file-snapshot.js";
 
 export async function fingerprintOrganizationFile(
   handle: FileHandle,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes?: number
 ): Promise<{ kind: "file"; size: number; sha256: string }> {
+  if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
+    throw new Error("Ungültige Lesegrenze");
+  }
   signal?.throwIfAborted();
   const before = await handle.stat({ bigint: true });
   if (!before.isFile()) throw new Error("Datei ist keine reguläre Datei");
@@ -13,6 +17,9 @@ export async function fingerprintOrganizationFile(
     throw new Error("Dateigröße kann nicht sicher verarbeitet werden");
   }
   const size = Number(before.size);
+  if (maxBytes !== undefined && size > maxBytes) {
+    throw Object.assign(new Error("Dateien überschreiten die Lesegrenze"), { statusCode: 422 });
+  }
   const hash = createHash("sha256");
   const buffer = Buffer.allocUnsafe(1024 * 1024);
   let position = 0;

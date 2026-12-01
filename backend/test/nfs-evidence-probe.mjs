@@ -4,11 +4,18 @@ import { constants } from "node:fs";
 import { link, mkdir, open, readdir, rmdir, statfs, symlink, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { assessFileEvidence } from "../dist/organization-file-evidence.js";
+import { mapOrganizationAssetSources } from "../dist/organization-asset-sources.js";
 import { compareOrganizationDirectoryIdentities, inspectOrganizationDirectoryIdentity } from "../dist/organization-directory-identity.js";
 import { findOccupiedPlannedFileTargets } from "../dist/organization-conflicts.js";
-import { observeOrganizationFolderTargets } from "../dist/organization-folders.js";
+import { fingerprintOrganizationFolderFile, observeOrganizationFolderTargets } from "../dist/organization-folders.js";
+import { inspectPlannedOrganizationFileTargets } from "../dist/organization-planned-targets.js";
 import { fingerprintOrganizationFile } from "../dist/organization-file-fingerprint.js";
 import { OrganizationOperations } from "../dist/organization-operations.js";
+import { resolveOrganizationSourcePaths } from "../dist/organization-source-paths.js";
+import { fingerprintOrganizationAssetSources } from "../dist/organization-source-fingerprints.js";
+import { inspectOrganizationSidecarCandidates } from "../dist/organization-sidecar-candidates.js";
+import { inspectOrganizationAssetSidecars } from "../dist/organization-sidecar-analysis.js";
+import { fingerprintOrganizationSidecarReferences } from "../dist/organization-sidecar-fingerprints.js";
 import { observeOrganizationTargetNames } from "../dist/organization-target-observation.js";
 
 const root = "/synthetic-nfs";
@@ -75,7 +82,93 @@ try {
     { targetDirectoryId: "fixture", name: "broken-link", files: [{ stepId: "symlink-step", assetId: "synthetic-asset" }] },
     { targetDirectoryId: "fixture", name: "source", files: [{ stepId: "source-step", assetId: "synthetic-asset" }] }
   ]);
+  assert.deepEqual(await inspectPlannedOrganizationFileTargets(
+    [{ id: "fixture", label: "Synthetic", path: root }],
+    [{ targetDirectoryId: "target", rootId: "fixture", segments: [name] }],
+    [
+      { stepId: "source-step", assetId: "asset", targetDirectoryId: "target", name: "source" },
+      { stepId: "duplicate-step", assetId: "asset-2", targetDirectoryId: "target", name: "source" },
+      { stepId: "target-step", assetId: "asset", targetDirectoryId: "target", name: "target" },
+      { stepId: "symlink-step", assetId: "asset", targetDirectoryId: "target", name: "broken-link" }
+    ]
+  ), {
+    plannedCollisions: [{ targetDirectoryId: "target", name: "source", files: [
+      { stepId: "duplicate-step", assetId: "asset-2" }, { stepId: "source-step", assetId: "asset" }
+    ] }],
+    occupiedTargets: [
+      { targetDirectoryId: "target", name: "broken-link", files: [{ stepId: "symlink-step", assetId: "asset" }] },
+      { targetDirectoryId: "target", name: "source", files: [
+        { stepId: "duplicate-step", assetId: "asset-2" }, { stepId: "source-step", assetId: "asset" }
+      ] }
+    ]
+  });
+  await assert.rejects(inspectPlannedOrganizationFileTargets(
+    [{ id: "first", label: "Synthetic", path: root }, { id: "alias", label: "Synthetic alias", path: root }],
+    [{ targetDirectoryId: "a", rootId: "first", segments: [name] },
+      { targetDirectoryId: "b", rootId: "alias", segments: [name] }],
+    [{ stepId: "one", assetId: "asset", targetDirectoryId: "a", name: "target" },
+      { stepId: "two", assetId: "asset", targetDirectoryId: "b", name: "target" }]
+  ), /übereinstimmende Dateisystemidentität/);
   const source = await fingerprint("source");
+  const mappedRoots = [{ id: "fixture", label: "Synthetic", path: root }];
+  const mappedPrefixes = [{ immichPrefix: "/immich-synthetic", rootId: "fixture", segments: [name] }];
+  const referencedSidecar = [{
+    assetId: "11111111-1111-4111-8111-111111111111",
+    original: { id: "33333333-3333-4333-8333-333333333333", path: "/immich-synthetic/source" },
+    edited: null
+  }];
+  assert.deepEqual(await fingerprintOrganizationSidecarReferences(
+    "3.3.5", mappedRoots, mappedPrefixes, referencedSidecar, content.length
+  ), [{ assetId: referencedSidecar[0].assetId, sidecarId: referencedSidecar[0].original.id,
+    isEdited: false, size: source.size, sha256: source.sha256 }]);
+  await assert.rejects(fingerprintOrganizationSidecarReferences(
+    "3.3.5", mappedRoots, mappedPrefixes, referencedSidecar, content.length - 1
+  ), { statusCode: 422 });
+  assert.deepEqual(await inspectOrganizationSidecarCandidates(
+    "3.3.5", mappedRoots, mappedPrefixes, "/immich-synthetic/source", "/immich-synthetic/broken-link"
+  ), [
+    { path: "/immich-synthetic/broken-link", kinds: ["reference"], state: "occupied" },
+    { path: "/immich-synthetic/source.xmp", kinds: ["preferred", "fallback"], state: "missing" }
+  ]);
+  const sidecarAssets = [
+    { id: "11111111-1111-4111-8111-111111111111", originalPath: "/immich-synthetic/source.jpg" },
+    { id: "22222222-2222-4222-8222-222222222222", originalPath: "/immich-synthetic/source.png" }
+  ];
+  const sidecarRows = sidecarAssets.map((asset, index) => ({
+    id: `${index + 3}3333333-3333-4333-8333-333333333333`, assetId: asset.id,
+    type: "sidecar", path: "/immich-synthetic/broken-link", isEdited: false
+  }));
+  const sidecarAnalysis = await inspectOrganizationAssetSidecars(
+    "3.3.5", mappedRoots, mappedPrefixes, sidecarAssets, sidecarRows
+  );
+  assert.deepEqual(sidecarAnalysis.sharedCandidates,
+    [
+      { path: "/immich-synthetic/broken-link", state: "occupied", assetIds: sidecarAssets.map((asset) => asset.id) },
+      { path: "/immich-synthetic/source.xmp", state: "missing", assetIds: sidecarAssets.map((asset) => asset.id) }
+    ]);
+  const [mappedSource] = resolveOrganizationSourcePaths(mappedRoots, mappedPrefixes, ["/immich-synthetic/source"]);
+  const mappedAssets = mapOrganizationAssetSources(mappedRoots, mappedPrefixes, [
+    { id: "11111111-1111-4111-8111-111111111111", originalPath: "/immich-synthetic/source" },
+    { id: "22222222-2222-4222-8222-222222222222", originalPath: "/immich-synthetic/source" }
+  ]);
+  assert.deepEqual(mappedAssets.sources.map((entry) => entry.location), [mappedSource, mappedSource]);
+  assert.deepEqual(mappedAssets.collisions, [{
+    ...mappedSource, assetIds: ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]
+  }]);
+  await assert.rejects(fingerprintOrganizationAssetSources(mappedRoots, mappedAssets.sources, content.length), /denselben/);
+  assert.deepEqual(await fingerprintOrganizationAssetSources(mappedRoots, [mappedAssets.sources[0]], content.length),
+    [{ assetId: mappedAssets.sources[0].assetId, size: source.size, sha256: source.sha256 }]);
+  await assert.rejects(fingerprintOrganizationAssetSources(mappedRoots, [mappedAssets.sources[0]], content.length - 1),
+    { statusCode: 422 });
+  assert.deepEqual(await fingerprintOrganizationFolderFile(
+    mappedRoots, mappedSource.rootId, mappedSource.segments, mappedSource.name
+  ), source);
+  assert.deepEqual(await fingerprintOrganizationFolderFile(
+    [{ id: "fixture", label: "Synthetic", path: root }], "fixture", [name], "source"
+  ), source);
+  await assert.rejects(fingerprintOrganizationFolderFile(
+    [{ id: "fixture", label: "Synthetic", path: root }], "fixture", [name], "broken-link"
+  ), { statusCode: 503 });
   assert.equal(assessFileEvidence(expected, source, absent).pattern, "source_only");
   operations.recordFileIntent({
     id: "synthetic-step", operationId: operation.id, assetId: "synthetic-asset", albumIds: ["synthetic-album"],
@@ -85,6 +178,17 @@ try {
   });
 
   await link(path("source"), path("target"));
+  await assert.rejects(fingerprintOrganizationAssetSources(mappedRoots, [
+    mappedAssets.sources[0],
+    { assetId: mappedAssets.sources[1].assetId, location: { ...mappedSource, name: "target" } }
+  ], content.length * 2), /übereinstimmende Dateisystemidentität/);
+  const identities = new Set();
+  await fingerprintOrganizationAssetSources(mappedRoots, [mappedAssets.sources[0]], content.length, undefined, identities);
+  await assert.rejects(fingerprintOrganizationSidecarReferences(
+    "3.3.5", mappedRoots, mappedPrefixes,
+    [{ ...referencedSidecar[0], original: { ...referencedSidecar[0].original, path: "/immich-synthetic/target" } }],
+    content.length, undefined, identities
+  ), /übereinstimmende Dateisystemidentität/);
   await dir.sync();
   operations.close();
   operations = await OrganizationOperations.open(journalDir);

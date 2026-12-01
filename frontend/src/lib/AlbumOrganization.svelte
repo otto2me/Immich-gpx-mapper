@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
+  import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
+  import OrganizationAlbumOverlaps from "./OrganizationAlbumOverlaps.svelte";
 
-  let { albumId }: { albumId: string } = $props();
+  let { albumId, albumName }: { albumId: string; albumName: string } = $props();
   let loading = $state(true);
   let error = $state("");
   let status = $state<AlbumOrganizationStatus | null>(null);
@@ -25,6 +26,9 @@
   let inventoryLoading = $state(false);
   let inventoryError = $state("");
   let inventoryCount = $state<number | null>(null);
+  let detailLoading = $state(false);
+  let detailError = $state("");
+  let details = $state<OrganizationAlbumAssetDetails | null>(null);
 
   async function checkAlbumInventory() {
     inventoryLoading = true;
@@ -35,6 +39,15 @@
     } catch (reason) {
       inventoryError = reason instanceof Error ? reason.message : "Albumbestand konnte nicht geprüft werden";
     } finally { inventoryLoading = false; }
+  }
+
+  async function checkAssetDetails() {
+    detailLoading = true;
+    detailError = "";
+    details = null;
+    try { details = await api.organizationAlbumAssetDetails(albumId); }
+    catch (reason) { detailError = reason instanceof Error ? reason.message : "Assetdetails konnten nicht geprüft werden"; }
+    finally { detailLoading = false; }
   }
 
   async function loadImmichStatus() {
@@ -187,7 +200,7 @@
   <button type="button" disabled={loading || operationLoading || toolsLoading} onclick={load}>Status erneut prüfen</button>
   <section class="folders" aria-labelledby="inventory-title">
     <h3 id="inventory-title">Albumbestand prüfen</h3>
-    <p>Der Mapper liest die Asset-Zuordnungen dieses Albums mit deinem persönlichen Immich-API-Key. Es werden keine Dateien oder Datenbankeinträge verändert.</p>
+    <p>Der Mapper liest die Asset-Zuordnungen dieses Albums mit deinem persönlichen Immich-API-Key. Es werden keine Dateien oder Datenbankeinträge verändert. Die Prüfung wird nach 120 Sekunden abgebrochen.</p>
     <button type="button" disabled={inventoryLoading} onclick={checkAlbumInventory}>Albumbestand lesen</button>
     {#if inventoryLoading}<p role="status">Albumbestand wird gelesen ...</p>{/if}
     {#if inventoryError}<p class="error" role="alert">Albumbestand konnte nicht geprüft werden: {inventoryError}</p>{/if}
@@ -195,7 +208,20 @@
       <p role="status">Bei dieser Prüfung erfasste Assets: {inventoryCount.toLocaleString("de-DE")}.</p>
       <p>Die Prüfung ist keine atomare Momentaufnahme und kann gleichzeitige Änderungen übersehen. Immich-Filter oder fehlende Rechte können den erfassten Bestand einschränken. Dateipfade, Sidecars, Library-Zuordnung und Schreibrechte sind nicht geprüft; dies ist weder eine Move-Vorschau noch eine Freigabe.</p>
     {/if}
+    <p>Optional können Assetdetails dieses Albums erneut gelesen werden (höchstens 1.000 Assets). Die Details werden zur Erkennung von Änderungen zweimal abgefragt; nach 120 Sekunden wird die Prüfung abgebrochen.</p>
+    <button type="button" disabled={detailLoading} onclick={checkAssetDetails}>Assetdetails prüfen</button>
+    {#if detailLoading}<p role="status">Assetdetails werden geprüft ...</p>{/if}
+    {#if detailError}<p class="error" role="alert">Assetdetails konnten nicht geprüft werden: {detailError}</p>{/if}
+    {#if details}
+      <p role="status">Geprüfte Assets: {details.assetCount.toLocaleString("de-DE")} ·
+        Im Papierkorb: {details.trashedCount.toLocaleString("de-DE")} ·
+        Offline: {details.offlineCount.toLocaleString("de-DE")} ·
+        Mit Live-Photo-Video-Verweis: {details.livePhotoCount.toLocaleString("de-DE")} ·
+        Ohne Library-ID: {details.withoutLibraryCount.toLocaleString("de-DE")}.</p>
+      <p>Die Angaben sind nicht atomar und können durch Immich-Filter oder Rechte eingeschränkt sein; eine fehlende Library-ID allein ist kein Fehler. Verknüpfte Videos, Sidecars, Dateizugriff und Library-Zuordnung sind nicht geprüft. Die Anzeige ist keine Move-Vorschau oder Freigabe.</p>
+    {/if}
   </section>
+  <OrganizationAlbumOverlaps {albumId} {albumName} />
   <section class="folders" aria-labelledby="folder-title">
     <h3 id="folder-title">Zielordner ansehen</h3>
     <p>Nur freigegebene Ordner werden angezeigt. Die Auswahl ist vorläufig und wird nicht gespeichert; Vorschau, Schreibprüfung und Verschieben sind noch nicht verfügbar.</p>

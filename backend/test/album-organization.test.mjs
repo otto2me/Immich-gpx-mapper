@@ -172,6 +172,225 @@ test("album inventory is admin-only, checks the live version and never returns a
   }
 });
 
+test("asset details are admin-only, uncached and expose counts rather than asset paths or IDs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-asset-details-"));
+  const config = testConfig(join(root, "data"));
+  const database = await openDatabase(config);
+  const operations = await OrganizationOperations.open(config.dataDir);
+  const app = Fastify();
+  const originalFetch = globalThis.fetch;
+  const albumId = "11111111-1111-4111-8111-111111111111";
+  const assetId = "22222222-2222-4222-8222-222222222222";
+  const ownerId = "33333333-3333-4333-8333-333333333333";
+  const liveId = "44444444-4444-4444-8444-444444444444";
+  const url = `/api/admin/album-organization/albums/${albumId}/asset-details`;
+  let version = { major: 3, minor: 3, patch: 5 };
+  let failDetails = false;
+  let changeDetails = false;
+  let detailReads = 0;
+  let calls = 0;
+  globalThis.fetch = async (target, init) => {
+    calls++;
+    assert.equal(new Headers(init.headers).get("x-api-key"), config.legacyImmichApiKey);
+    const path = String(target);
+    if (path.endsWith("/api/server/version")) return Response.json(version);
+    if (path.endsWith(`/api/albums/${albumId}`)) return Response.json({
+      id: albumId, assetCount: 1, updatedAt: "2026-01-01T10:00:00Z"
+    });
+    if (path.endsWith("/api/search/metadata")) return Response.json({
+      assets: { items: [{ id: assetId }], count: 1, total: 1, nextPage: null }
+    });
+    if (path.endsWith(`/api/assets/${assetId}`)) {
+      detailReads++;
+      if (failDetails) return new Response("denied", { status: 403 });
+      return Response.json({
+        id: assetId, ownerId, originalPath: "/synthetic/private", originalFileName: "photo.jpg",
+        libraryId: null, livePhotoVideoId: liveId, updatedAt: "2026-01-01T10:00:00Z",
+        isTrashed: true, isOffline: changeDetails && detailReads > 1
+      });
+    }
+    throw new Error("Unerwartete synthetische Immich-Anfrage");
+  };
+  try {
+    const { admin, encryptionKey } = await registerTestAuth(app, database, config);
+    registerAccessRoutes(app, database, encryptionKey);
+    registerAlbumOrganizationRoutes(app, config, database, encryptionKey, operations);
+    const anonymous = await app.inject({ url });
+    assert.equal(anonymous.statusCode, 401);
+    assert.equal(anonymous.headers["cache-control"], "no-store");
+    const headers = await login(app);
+    await app.inject({ method: "POST", url: "/api/users", headers, payload: { username: "member", password: "MemberPassword123!" } });
+    const member = await login(app, "member", "MemberPassword123!");
+    assert.equal((await app.inject({ url, headers: member })).statusCode, 403);
+    assert.equal(calls, 0);
+    const result = await app.inject({ url, headers });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.deepEqual(result.json(), {
+      albumId, assetCount: 1, trashedCount: 1, offlineCount: 0, livePhotoCount: 1, withoutLibraryCount: 1
+    });
+    assert.ok(!result.body.includes(assetId));
+    assert.ok(!result.body.includes(liveId));
+    assert.ok(!result.body.includes("/synthetic"));
+    detailReads = 0;
+    changeDetails = true;
+    assert.equal((await app.inject({ url, headers })).statusCode, 409);
+    changeDetails = false;
+    failDetails = true;
+    assert.equal((await app.inject({ url, headers })).statusCode, 502);
+    version = { major: 3, minor: 4, patch: 0 };
+    const before = calls;
+    assert.equal((await app.inject({ url, headers })).statusCode, 409);
+    assert.equal(calls, before + 1);
+    database.prepare("UPDATE users SET immich_api_key = NULL WHERE id = ?").run(admin.id);
+    assert.equal((await app.inject({ url, headers })).statusCode, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    operations.close();
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("available albums use the personal key without registering mapper albums", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-available-albums-"));
+  const config = testConfig(join(root, "data"));
+  const database = await openDatabase(config);
+  const operations = await OrganizationOperations.open(config.dataDir);
+  const app = Fastify();
+  const originalFetch = globalThis.fetch;
+  const id = "11111111-1111-4111-8111-111111111111";
+  const url = "/api/admin/album-organization/available-albums";
+  let version = { major: 3, minor: 3, patch: 5 };
+  let albumResponse = () => Response.json([{ id, albumName: "Fixture", privateField: "not returned" }]);
+  let calls = 0;
+  globalThis.fetch = async (target, init) => {
+    calls++;
+    assert.equal(new Headers(init.headers).get("x-api-key"), config.legacyImmichApiKey);
+    return String(target).endsWith("/api/server/version") ? Response.json(version) : albumResponse();
+  };
+  try {
+    const { admin, encryptionKey } = await registerTestAuth(app, database, config);
+    registerAccessRoutes(app, database, encryptionKey);
+    registerAlbumOrganizationRoutes(app, config, database, encryptionKey, operations);
+    const anonymous = await app.inject({ url });
+    assert.equal(anonymous.statusCode, 401);
+    assert.equal(anonymous.headers["cache-control"], "no-store");
+    const headers = await login(app);
+    await app.inject({ method: "POST", url: "/api/users", headers, payload: { username: "member", password: "MemberPassword123!" } });
+    const member = await login(app, "member", "MemberPassword123!");
+    assert.equal((await app.inject({ url, headers: member })).statusCode, 403);
+    assert.equal(calls, 0);
+    const before = database.prepare("SELECT COUNT(*) AS count FROM albums").get().count;
+    const response = await app.inject({ url, headers });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.deepEqual(response.json(), { albums: [{ id, albumName: "Fixture" }] });
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM albums").get().count, before);
+    for (const invalid of [null, {}, [{ id, albumName: "x" }, { id, albumName: "y" }],
+      [{ id: "invalid", albumName: "x" }], [{ id, albumName: "x".repeat(1025) }]]) {
+      albumResponse = () => Response.json(invalid);
+      assert.equal((await app.inject({ url, headers })).statusCode, 502);
+    }
+    albumResponse = () => new Response("denied", { status: 403 });
+    assert.equal((await app.inject({ url, headers })).statusCode, 502);
+    version = { major: 3, minor: 4, patch: 0 };
+    const count = calls;
+    assert.equal((await app.inject({ url, headers })).statusCode, 409);
+    assert.equal(calls, count + 1);
+    database.prepare("UPDATE users SET immich_api_key = NULL WHERE id = ?").run(admin.id);
+    assert.equal((await app.inject({ url, headers })).statusCode, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    operations.close();
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("album overlaps are admin-only, bounded and return grouped counts without asset data", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-overlaps-api-"));
+  const config = testConfig(join(root, "data"));
+  const database = await openDatabase(config);
+  const operations = await OrganizationOperations.open(config.dataDir);
+  const app = Fastify();
+  const originalFetch = globalThis.fetch;
+  const albums = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+    "33333333-3333-4333-8333-333333333333"
+  ];
+  const assets = [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+  ];
+  const contents = [[assets[0], assets[1]], [assets[0], assets[1]], [assets[1]]];
+  const url = "/api/admin/album-organization/album-overlaps";
+  let version = { major: 3, minor: 3, patch: 5 };
+  let calls = 0;
+  let deniedAlbum = null;
+  globalThis.fetch = async (target, init) => {
+    calls++;
+    assert.equal(new Headers(init.headers).get("x-api-key"), config.legacyImmichApiKey);
+    const path = String(target);
+    if (path.endsWith("/api/server/version")) return Response.json(version);
+    const albumId = path.endsWith("/api/search/metadata") ? JSON.parse(init.body).albumIds[0] : path.split("/").at(-1);
+    const index = albums.indexOf(albumId);
+    assert.notEqual(index, -1);
+    if (albumId === deniedAlbum) return new Response("denied", { status: 403 });
+    if (path.endsWith("/api/search/metadata")) return Response.json({
+      assets: { items: contents[index].map((id) => ({ id, originalPath: "/synthetic/private" })),
+        count: contents[index].length, total: contents[index].length, nextPage: null }
+    });
+    return Response.json({ id: albumId, assetCount: contents[index].length, updatedAt: "2026-01-01T10:00:00Z" });
+  };
+  try {
+    const { admin, encryptionKey } = await registerTestAuth(app, database, config);
+    registerAccessRoutes(app, database, encryptionKey);
+    registerAlbumOrganizationRoutes(app, config, database, encryptionKey, operations);
+    const payload = { albumIds: [...albums].reverse() };
+    const anonymous = await app.inject({ method: "POST", url, payload });
+    assert.equal(anonymous.statusCode, 401);
+    assert.equal(anonymous.headers["cache-control"], "no-store");
+    const headers = await login(app);
+    await app.inject({ method: "POST", url: "/api/users", headers, payload: { username: "member", password: "MemberPassword123!" } });
+    const member = await login(app, "member", "MemberPassword123!");
+    assert.equal((await app.inject({ method: "POST", url, headers: member, payload })).statusCode, 403);
+    assert.equal(calls, 0);
+    for (const invalid of [{}, { albumIds: [] }, { albumIds: [albums[0]] },
+      { albumIds: [albums[0], albums[0]] }, { albumIds: [albums[0], "invalid"] },
+      { albumIds: Array(11).fill(albums[0]) }]) {
+      assert.equal((await app.inject({ method: "POST", url, headers, payload: invalid })).statusCode, 400);
+    }
+    assert.equal(calls, 0);
+    const response = await app.inject({ method: "POST", url, headers, payload });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers["cache-control"], "no-store");
+    assert.deepEqual(response.json(), { albumIds: albums, groups: [
+      { albumIds: albums, assetCount: 1 }, { albumIds: albums.slice(0, 2), assetCount: 1 }
+    ] });
+    assert.ok(!response.body.includes(assets[0]));
+    assert.ok(!response.body.includes("/synthetic"));
+    deniedAlbum = albums[1];
+    assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 502);
+    deniedAlbum = null;
+    version = { major: 3, minor: 4, patch: 0 };
+    const before = calls;
+    assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 409);
+    assert.equal(calls, before + 1);
+    database.prepare("UPDATE users SET immich_api_key = NULL WHERE id = ?").run(admin.id);
+    assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close();
+    operations.close();
+    database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("folder discovery is admin-only, uncached and returns no configured filesystem paths", async () => {
   const root = await mkdtemp(join(tmpdir(), "mapper-folder-api-"));
   const config = testConfig(join(root, "data"), { organizationRoots: [{ id: "photos", label: "Fotos", path: "/synthetic-private-root" }] });

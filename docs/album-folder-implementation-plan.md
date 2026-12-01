@@ -155,7 +155,7 @@ falsch und darf nicht für eine SQL-Implementierung verwendet werden:
 | `asset` | Enthält unter anderem `id`, `ownerId`, `originalPath`, `libraryId`, `isExternal`, `deletedAt` und `status`; kein `sidecarPath`. [Quelle](https://github.com/immich-app/immich/blob/v3.3.5/server/src/schema/tables/asset.table.ts) | Immich 3.3.5 und relevante Spalten im Live-System lesend bestätigt; vollständiger Schema-/Migrationsvergleich fehlt. |
 | `asset_file` | Separate Tabelle mit `assetId`, `type`, `path` und `isEdited`; der Dateityp enthält `sidecar`. [Tabelle](https://github.com/immich-app/immich/blob/v3.3.5/server/src/schema/tables/asset-file.table.ts), [Enum](https://github.com/immich-app/immich/blob/v3.3.5/server/src/enum.ts) | Relevante Spalten und Unique-Constraint im Live-System bestätigt; tatsächliche Einträge nicht geprüft. |
 | `library` | Enthält `ownerId`, `importPaths`, `exclusionPatterns` und `deletedAt`. [Quelle](https://github.com/immich-app/immich/blob/v3.3.5/server/src/schema/tables/library.table.ts) | Relevante Spalten im Live-System bestätigt; Zielpfadzuordnung, Eigentümer, Ausschlüsse und gelöschte Libraries vor einer Änderung prüfen. |
-| Sidecar-Namen | Immich erkennt `<datei>.<ext>.xmp` bevorzugt und `<datei>.xmp` als Fallback. [Dokumentation](https://github.com/immich-app/immich/blob/v3.3.5/docs/docs/features/xmp-sidecars.md) | Beide Varianten, bestehende Referenzen und Konflikte im isolierten Integrationstest untersuchen. |
+| Sidecar-Namen | Immich prüft zuerst die bestehende nicht bearbeitete Sidecar-Referenz, dann `<datei>.<ext>.xmp` und `<datei>.xmp`. [Implementierung](https://github.com/immich-app/immich/blob/v3.3.5/server/src/services/metadata.service.ts), [Dokumentation](https://github.com/immich-app/immich/blob/v3.3.5/docs/docs/features/xmp-sidecars.md) | Beide Varianten, bestehende Referenzen und Konflikte im isolierten Integrationstest untersuchen. |
 | Creator | Release 2.0.3 mit `immichpy==9.2.4` ist für die genannte Serverversion ein Kandidat. | Keine Integrationstests, kein freigegebener Live-Lauf. |
 | PostgreSQL | Keine sichere Angabe aus der Immich-Serverversion allein. | PostgreSQL 16.10 live bestätigt; Migrationsstand, getrennte minimale Rechte und Dump-/Restore-Kompatibilität offen; Schreibzugriff gesperrt. |
 
@@ -1127,7 +1127,8 @@ wiederverwendet. Eine isolierte Immich-Probe mit einem gemeinsamen
 künstlichen Asset in zwei Alben prüfte Konflikterkennung und Überspringen.
 Dieser Abgleich prüft weder Herkunft oder Aktualität der gelieferten
 Aufnahmen noch kanonische Zielidentität oder Alben außerhalb der Auswahl.
-Er ist noch nicht an UI, API oder Move-Plan angeschlossen.
+Er ist noch nicht für die Prüfung tatsächlicher Zielzuordnungen an UI, API
+oder Move-Plan angeschlossen.
 
 Ein weiterer interner Aufrufer verbindet diese Berechnung mit dem
 Album-Lesebaustein: Er prüft die Auswahl vor den Anfragen und liest die
@@ -1140,8 +1141,29 @@ nicht selbst ab; dies muss ein späterer API-Aufrufer übernehmen. Die
 Aufnahmen verschiedener Alben sind nicht atomar und können zwischen den
 Anfragen veralten. Die Zielkennungen belegen weder tatsächliche
 Verzeichnisidentität noch Schreibbarkeit. Auch diese Verbindung ist nicht
-an UI, API oder Move-Plan angeschlossen. Sie wurde mit gemeinsamen
-künstlichen Assets auf einer isolierten Immich-3.3.5-Instanz getestet.
+an einen Move-Plan angeschlossen. Sie wurde mit gemeinsamen künstlichen
+Assets auf einer isolierten Immich-3.3.5-Instanz getestet.
+
+Die Albumansicht bietet zusätzlich eine ausdrücklich gestartete, rein
+lesende Überschneidungsprüfung für das geöffnete und bis zu neun weitere
+über den persönlichen Immich-Key sichtbare Alben. Die Albumliste wird direkt
+und ohne Mapper-Albumregistrierung aus Immich gelesen. Die Admin-API prüft die
+aktuelle Immich-Version und liest alle ausgewählten Alben mit dem persönlichen Key.
+Die Auswahl ist auf insgesamt 100.000 Asset-Zuordnungen begrenzt; ein Asset
+in mehreren Alben zählt mehrfach. Die Bestands- und die
+Überschneidungsprüfung werden jeweils nach 120 Sekunden abgebrochen;
+je Immich-Anfrage gilt zusätzlich ein Zeitlimit von zehn Sekunden.
+Für diese Prüfung erhält jedes Album
+intern eine eigene künstliche Zielkennung, um gemeinsame Assets über den
+Konfliktbaustein zu gruppieren. Der Browser erhält nur die ausgewählten
+Albumkennungen und gruppierte Anzahlen, keine Asset-IDs oder Dateipfade.
+Änderungen an der Auswahl oder Fehler verwerfen das vorherige Ergebnis.
+Das Ergebnis zeigt mögliche Konfliktkandidaten, keine geprüften Zielkonflikte:
+Tatsächliche Zielordner und deren Identität werden hierbei nicht zugeordnet.
+Die Aufnahmen sind nicht atomar, weitere Alben bleiben unberücksichtigt und
+Rechte oder Filter können Ergebnisse einschränken. Zielentscheidung,
+manuelle Konfliktauflösung und Move-Vorschau bleiben offen; das Ergebnis ist
+keine Ausführungsfreigabe.
 
 Ein Lesebaustein ruft für Immich 3.3.5 mit dem übergebenen persönlichen Key die Albummetadaten
 und die paginierte Asset-Suche ab. Er prüft Kennungen, Seitenfolge,
@@ -1181,6 +1203,189 @@ ein Backend-Build ist Voraussetzung. Die Probe ändert ausschließlich die
 kurzlebige Testinstanz und bestätigt keine Vollständigkeit unter parallelen
 Änderungen.
 
+Ein weiterer interner Linux-Aufrufer kann einen einzelnen Quelldateinamen
+unter einer freigegebenen Wurzel öffnen und einen Fingerabdruck berechnen.
+Er verwendet die bestehende Wurzel-/Mount-Navigation, folgt beim Öffnen
+keinem abschließenden Symlink und fixiert zunächst den Dateiknoten mit
+Linux-`O_PATH`, ohne ein ersetztes Gerät oder eine FIFO lesend zu öffnen.
+Er verlangt eine reguläre Datei und prüft beim erneuten Öffnen die Identität.
+Datei- und
+Verzeichniswerte sowie Mountkennungen werden vor und nach dem Lesen
+verglichen; erkennbare Veränderungen führen zum Fehler. Eine Linux-Probe
+prüfte auch einen wiederholt gegen einen Symlink ausgetauschten
+Verzeichnisnamen; auf dem vorhandenen NFS-Testordner stimmte der
+Fingerabdruck einer künstlichen Datei mit dem direkt am geöffneten
+Dateideskriptor berechneten Wert überein. Dieser Aufrufer ist nicht an API,
+UI oder Move-Plan angeschlossen. Er beweist weder eine dauerhafte Pfadbindung
+noch unveränderte Daten bei parallelen Änderungen oder NFS-Caching. Er
+ist keine externe Schreibsperre oder Ausführungsfreigabe.
+
+Ein reiner interner Zuordnungsbaustein kann bis zu 1.000 kanonische
+Immich-Pfade anhand von höchstens 32 ausdrücklich übergebenen Präfixen auf
+freigegebene Wurzelkennungen, Unterordner und Dateinamen abbilden. Er lehnt
+fehlende oder überlappende Präfixe, offensichtlich überlappende Ziele
+innerhalb derselben Wurzel und ungültige Pfade ab. Unterschiedliche
+Wurzelkennungen oder Präfixe beweisen keine unterschiedlichen Dateisysteme.
+Eine ergänzende interne Prüfung meldet, wenn mehrere Assetkennungen genau
+denselben zugeordneten Wurzel-/Segment-/Dateinamen verwenden. Andere
+Schreibweisen, Hardlinks und NFS-Aliase können trotzdem dieselbe Datei meinen.
+Ein interner Verbund ordnet Originalpfade aus Asset-Metadaten deterministisch
+zu und meldet solche Pfadkollisionen; fehlende oder doppelte Assets führen
+zum Abbruch. Ein weiterer interner Leseschritt kombiniert dies mit der
+mehrfach überprüften Album- und Assetaufnahme einschließlich der
+Konfliktentscheidungen. Die Zuordnungen werden vor Beginn der Abfragen
+kopiert; leere Alben sind zulässig. Die Verbindung wurde mit künstlichen
+Antworten und einem hochgeladenen Testbild auf einer isolierten
+Immich-3.3.5-Instanz geprüft. Sie ist weder eine vollständige Vorschau noch
+an API oder UI angebunden und prüft nicht, ob die zugeordneten Dateien
+existieren. Eine synthetische NFS-Probe verbindet die separate
+Zeichenkettenzuordnung mit dem Dateifingerabdruck; die reale Übereinstimmung
+von Immich-Pfaden und Mapper-Mounts, Library-Importpfaden und Ausschlüssen
+ist damit nicht nachgewiesen. Es gibt noch keine Konfiguration, API oder UI
+für diese Zuordnung und keinen produktiven Move-Plan.
+
+Ein interner Evidenzsammler kann zugeordnete Originaldateien nach
+Wurzelnavigation sequentiell hashen. Der Aufrufer muss eine Gesamtgrenze für
+die gelesenen Dateibytes angeben; vor dem Lesen jeder Datei wird ihre Größe
+gegen das verbleibende Budget geprüft. Doppelte zugeordnete Quellpfade
+brechen vor der Dateiprüfung ab. Auch übereinstimmende beobachtete Geräte-/
+Inodekennungen verschiedener Quelldateien führen zum Abbruch; ein
+synthetischer Hardlink wurde lokal und auf NFS erkannt. Abweichende
+Kennungen schließen Aliase nicht aus, und wiederverwendete Inodes können
+Fehlalarme verursachen. Nach dem Hashen werden Album-Markierungen
+und Asset-Metadaten erneut gelesen; Fehler liefern kein Teilergebnis. Leere
+Dateien sind bei einem Budget von null zulässig. Tests decken Grenzwerte,
+Symlink-/FIFO-Austausch, geänderte Metadaten und eine künstliche NFS-Datei
+ab; auf der isolierten Immich-Instanz wurde ein hochgeladenes Testbild
+einschließlich seines SHA-256-Wertes geprüft. Diese Sammlung prüft noch
+keine Sidecars, Library-Zugehörigkeit oder reale Mount-Gleichheit. Sie ist
+nicht atomar, keine Dateisperre und weder über API noch UI erreichbar.
+Ein Abbruchsignal kann laufende blockierte Dateisystemoperationen nicht
+zuverlässig sofort unterbrechen.
+
+Ein weiterer interner Lesebaustein bildet für Immich 3.3.5 die Reihenfolge
+der Sidecar-Kandidaten nach: zuerst die ausdrücklich übergebene vorhandene
+Referenz, danach die bevorzugte und die Fallback-XMP-Schreibweise. Identische
+Namen werden zusammengeführt. Eine separate Probe kann die Kandidaten nach
+Pfadzuordnung auf belegte Namen untersuchen, ohne Symlinks zu folgen oder
+selbst einen Sidecar auszuwählen. Eine belegte Position kann auch ein
+defekter Symlink sein; ein fehlender Name ist nur eine Momentaufnahme.
+Die Referenz muss ausdrücklich übergeben werden; die Probe ist nicht an
+API, UI oder Move-Plan angeschlossen und
+beweist weder Sidecar-Eigentum noch Vollständigkeit.
+
+Ein interner Validierer kann übergebene `asset_file`-Sidecar-Zeilen nach
+Asset und Bearbeitungsstatus gruppieren und weist unbekannte, doppelte oder
+mehrdeutige Einträge ab. Ein ebenfalls interner PostgreSQL-Leser verwendet
+eine getrennt übergebene Rollen-/Passwortdateikonfiguration, `psql` ohne
+Shell und eine explizit lesende Read-Committed-Transaktion mit Zeit- und
+Ausgabegrenzen. Eine Null-Zeilen-Abfrage hält eine Tabellensperre, bevor
+ein frischer Snapshot den Objekttyp und deaktivierte Row-Level-Security
+prüft; aktivierte Row-Level-Security wird unabhängig von Rolle oder Policy
+abgelehnt. Die eigentliche Abfrage hat einen eigenen konsistenten
+Statement-Snapshot. Assetkennungen und SQL werden über die Standardeingabe
+übergeben, nicht als Prozessargumente. Er wurde ausschließlich gegen die
+isolierte Immich-3.3.5-Datenbank geprüft: Eine synthetische Testrolle las Original-
+und bearbeitete Referenzen; nach Entzug der Lesespalte `isEdited` oder bei
+aktivierter Row-Level-Security brach die Abfrage ab. Die Prüfung umfasst
+eine gleichzeitig abgeschlossene Schemaänderung während des Sperrwartens
+und eine Rolle mit `BYPASSRLS` und erlaubender Policy; eine View statt
+einer regulären Tabelle wird ebenfalls abgewiesen. Der gemeinsame
+Verbindungsbaustein wurde zusätzlich mit synthetischem verschlüsseltem
+Backup und Restore getestet.
+Der Leser ist nicht an API, UI oder Move-Plan angeschlossen. Er prüft
+weder die vollständigen DB-Rechte und das Schema noch die Sidecars anderer
+nicht übergebener Assets; bei leerer Assetliste wird keine DB-Abfrage
+ausgeführt. `psql`, Zugang und Schema sind in der Anwendung noch nicht
+bereitgestellt oder freigegeben.
+
+Eine weitere interne Kombination liest die PostgreSQL-Referenzen vor und
+nach der Kandidatenbeobachtung erneut und bricht bei erkennbaren Änderungen
+ab. Sie wurde mit einer synthetischen Datei und Testdaten in der isolierten
+Immich-Datenbank sowie mit simuliert geänderten Referenzen geprüft. Die
+beiden DB-Transaktionen und Dateisystembeobachtungen sind keine gemeinsame
+atomare Momentaufnahme; die beschriebene Row-Level-Security-Prüfung für
+`asset_file` ersetzt kein vollständiges Schema- oder Rechte-Gate. Sie ist
+keine Ausführungsfreigabe.
+
+Ein interner Verbund führt Album-/Assetaufnahme, Originaldatei-Fingerabdruck
+und Sidecar-Referenz-/Namensbeobachtung zusammen und prüft anschließend
+Album-Markierungen und Asset-Metadaten erneut. Der Verbund wurde mit
+künstlichen API-Antworten, Dateien und einer isolierten Immich-PostgreSQL-
+Datenbank geprüft; die API war dabei simuliert. Die ausdrücklich in der
+Datenbank referenzierten Original- und bearbeiteten Sidecars werden
+ebenfalls gehasht; für Originaldateien und Sidecars gilt dabei ein
+gemeinsames Lese-Budget. Nach dem Hashen werden die Sidecar-Referenzen
+nochmals gelesen. Maximal 1.000 Sidecar-Dateireferenzen werden unterstützt.
+Nicht referenzierte belegte Sidecar-Kandidaten werden nicht gehasht.
+Exakt gleiche zugeordnete Original-/Sidecar-Pfade und gleiche beobachtete
+Geräte-/Inodekennungen werden auch zwischen Original und Sidecar abgelehnt.
+Andere Aliasformen, insbesondere auf NFS, bleiben möglich; eine
+Inode-Wiederverwendung kann zudem einen Fehlalarm auslösen. DB-Assetdaten,
+Libraries, Zielkonflikte und Schema bleiben ungeprüft. Insbesondere sind die
+einzelnen API-, Datei- und DB-Lesevorgänge nicht atomar. Der Verbund ist
+keine Move-Vorschau oder Schreibfreigabe und nicht über API oder UI
+erreichbar. Die Erkennung eines Original-/Sidecar-Hardlinks wurde mit
+künstlichen Dateien sowohl unter Linux als auch auf dem freigegebenen
+NFS-Testpfad geprüft; dies belegt weder vollständige Alias-Erkennung noch
+die Dauerhaftigkeit des asynchronen Exports bei Stromausfall.
+
+Für übergebene Asset- und Referenzdaten kann eine interne Sammelprüfung
+außerdem Kandidaten für bis zu 1.000 Assets beobachten und exakt gleiche,
+von mehreren Assets beanspruchte Kandidatenpfade melden – sowohl belegte
+als auch fehlende. Unterschiedliche Beobachtungen desselben Kandidaten
+brechen ab. Ein synthetischer Linux-Test deckt einen gemeinsamen
+Fallback-Namen ab; auf NFS wurde zusätzlich eine gemeinsame, defekte
+Symlink-Referenz beobachtet. Andere Schreibweisen, Aliase und Änderungen
+zwischen den einzelnen Leseoperationen bleiben möglich; eine belegte
+Dateiposition ist keine verifizierte Sidecar-Datei.
+
+Ein weiterer interner Lesebaustein ruft Assetdetails über
+[`GET /assets/:id`](https://github.com/immich-app/immich/blob/v3.3.5/server/src/controllers/asset.controller.ts)
+mit dem persönlichen Schlüssel ab und validiert Kennung, Eigentümer,
+Originalpfad und -namen, Library-ID, Live-Photo-Video-ID, Änderungszeit und
+Papierkorb-/Offline-Status. Fehlende, fehlerhafte oder nicht zugängliche
+Einträge führen zum Abbruch ohne Teilergebnis; zulässig sind höchstens
+1.000 eindeutige Asset-IDs. Ein kombinierter interner Albumleser sammelt
+zunächst den Albumbestand, liest dessen Assetdetails zweimal und kontrolliert
+die Albummarkierung dazwischen sowie am Ende erneut. Ändern sich beobachtete
+Werte, wird die Aufnahme verworfen; bei mehr als 1.000 Assets bricht er vor
+der ersten Assetdetail-Anfrage ab. Der tatsächliche Versionscheck bleibt
+Aufgabe eines späteren Aufrufers.
+
+Die kombinierte Aufnahme wurde mit einem hochgeladenen künstlichen Bild,
+fehlendem Assetleserecht und einem Album mit 1.001 synthetischen
+Asset-Zeilen auf einer isolierten Immich-3.3.5-Instanz geprüft. Sie ist
+über eine Admin-API und eine ausdrücklich gestartete Detailprüfung in der
+Albumansicht erreichbar. Diese liefern dem Browser ausschließlich Album-ID
+und Anzahlen für erfasste Assets, Papierkorb, Offline-Status, Live-Photo-
+Video-Verweise und fehlende Library-ID; keine Asset-IDs oder Dateipfade.
+Fehler verwerfen die vorherige Anzeige. Die gesamte Detailprüfung wird nach
+120 Sekunden abgebrochen; pro Immich-Anfrage gilt zusätzlich ein Zeitlimit
+von zehn Sekunden. Die API prüft die tatsächliche
+Immich-Version; die Datenerfassung ist noch nicht an einen Move-Plan
+angeschlossen. Die API-Felder sind weder
+ein vollständiger Datenbankbestand noch eine atomare Momentaufnahme:
+Insbesondere Sidecar-Referenzen, `isExternal`, Live-Photo-Gegenstücke,
+Library-Importpfade und Ausschlüsse sowie Zugriff und Identität der Dateien
+bleiben ungeprüft. `originalPath` wird nur als Immich-Angabe gespeichert,
+nicht als sicherer oder direkt verwendbarer Mapper-Dateipfad interpretiert.
+Nachträgliche oder zwischen Prüfungen unbemerkte Änderungen bleiben möglich.
+Die Aufnahme ist keine Vorschau und keine Freigabe.
+
+Intern kann dieselbe Aufnahme für bis zu zehn Alben mit insgesamt höchstens
+1.000 verschiedenen Assets erstellt werden. Ein gemeinsames Asset wird in
+jeder der beiden Detailabfragen nur einmal gelesen; alle Albumzuordnungen
+bleiben erhalten und werden erneut geprüft. Ein weiterer interner Aufrufer
+verbindet diese Aufnahme mit der bestehenden Konfliktberechnung und
+überprüft Entscheidungen gegen den erneut eingelesenen Konfliktstand.
+Die Zielkennungen sind dabei weiterhin vom Aufrufer gelieferte Kennungen,
+keine validierten Verzeichnisse. Mehrere Alben mit gemeinsamem künstlichem
+Asset und die daraus abgeleiteten Konflikte wurden auf einer isolierten
+Immich-3.3.5-Instanz getestet. Diese Verbindung ist nicht an API, UI oder
+Move-Plan angeschlossen und löst weder Sidecar- noch Alias- oder
+Wiederherstellungsfragen.
+
 Ein weiterer reiner Baustein meldet identische Zielverzeichniskennungen und
 Dateinamen verschiedener geplanter Dateischritte deterministisch als
 Kollision, auch bei Sidecars desselben Assets. Er liest weder Dateien noch
@@ -1202,6 +1407,24 @@ Ein synthetischer Test auf dem vorhandenen NFS-Testmount verband diesen
 Abgleich mit `lstat`-Beobachtungen und erkannte dabei auch einen defekten
 Symlink als belegten Namen; der Testordner wurde entfernt. Der Test belegt
 keine Stabilität bei konkurrierenden Zugriffen oder nach Ausfällen.
+
+Ein interner Aufrufer verbindet jetzt beide Dateizielprüfungen mit der
+erneuten sicheren Navigation durch freigegebene Wurzeln. Er verlangt eine
+vollständige Zielverzeichnisauswahl, lehnt dieselbe Wurzel-/Segmentauswahl
+unter mehreren Zielkennungen ab und beobachtet jeden benötigten Namen.
+Unterschiedliche Auswahlen mit übereinstimmenden Geräte- und Inodewerten
+werden ebenfalls konservativ abgelehnt; diese Beobachtung kann bei
+Inode-Wiederverwendung auch einen Fehlalarm auslösen.
+Fehler oder unvollständige Eingaben liefern kein Teilergebnis. Die Prüfung
+ist auf 32 Zielverzeichnisse, 10.000 Dateischritte und 1.000 verschiedene
+Namen pro Verzeichnis begrenzt. Sie wurde mit künstlichen Daten unter Linux
+und auf dem vorhandenen NFS-Testordner einschließlich eines defekten
+Symlinks getestet. Sie ist nicht an API, UI oder Move-Plan angeschlossen.
+Abweichende Geräte- und Inodewerte beweisen nicht, dass die Verzeichnisse
+verschieden sind: Insbesondere NFS-Aliase, Groß-/Kleinschreibung und andere
+Dateisystemäquivalenzen sind nicht ausgeschlossen. Die Prüfungen mehrerer
+Verzeichnisse sind nicht atomar, reservieren keine Namen und belegen keine
+Pfadbindung, Schreibberechtigung oder Ausführungsfreigabe.
 
 Ein interner Linux-Baustein beobachtet Geräte-, Inode- und Mountkennung
 bereits geöffneter Verzeichnisse und verweigert während der Prüfung gelöste
@@ -1314,25 +1537,32 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    Referenzschema vergleichen. Übereinstimmende Migrationsnamen allein
    reichen nicht. Produktive Prüfungen nur mit gesonderter Freigabe und
    ohne Export von Fotos, Pfaden oder Zugangsdaten.
-2. Die vorhandenen reinen Konflikt- und Zielprüfungen in eine serverseitig
+2. Den internen Verbund aus Albumaufnahme, Quell- und referenzierten
+   Sidecar-Fingerabdrücken um bestätigte DB-Assetdaten, nicht referenzierte
+   Sidecar-Kandidaten, externe Libraries und deren Import-/Ausschlussregeln
+   ergänzen. Schema,
+   Rechte, Row-Level Security, Dateizugriff und tatsächliche Mount-Zuordnung
+   müssen fail-closed geprüft werden. Der aktuelle PostgreSQL-Leser allein
+   ist noch kein vollständiger Preflight.
+3. Die vorhandenen reinen Konflikt- und Zielprüfungen in eine serverseitig
    verifizierte, reproduzierbare Vorschau mit Albumzugehörigkeiten,
    Sidecars, Library-Zuordnung und UI-Auflösung überführen. Entscheidungen
    und Gesamtplan an einen überprüften Stand binden; keine Live-Ausführung
    aus einer unvollständigen Vorschau ableiten.
-3. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
+4. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen
    Unterbrechungsstellen prüfen. NFS-Caching, asynchroner Export und
    Alias-/No-Overwrite-Semantik bleiben gesonderte Risikopunkte.
-4. Die beschlossene manuelle Wartungsbestätigung für Lauf und erneute
+5. Die beschlossene manuelle Wartungsbestätigung für Lauf und erneute
    Recovery umsetzen; sie ist keine technische Sperre externer Zugriffe.
    Backup-Secrets, Socket-Mount, Rollen und getrennte Aufbewahrung gemäß
    den bereits dokumentierten Entscheidungen anbinden und vor dem
    produktiven Einsatz getrennt prüfen.
-5. Creator 2.0.3 mit `immichpy==9.2.4` in einer isolierten Immich-Instanz
+6. Creator 2.0.3 mit `immichpy==9.2.4` in einer isolierten Immich-Instanz
    validieren, Abhängigkeiten vollständig sperren und die CREATE-Vorschau
    unabhängig vom schreibenden Skript berechnen.
-6. Je Schritt gezielte Tests, Build und gegebenenfalls Linux-/
+7. Je Schritt gezielte Tests, Build und gegebenenfalls Linux-/
    NFS-Proben wiederholen. Die bereitgestellte Node-26-Laufzeit liegt im
    Sitzungsspeicher und ist keine dauerhafte Systeminstallation.
 

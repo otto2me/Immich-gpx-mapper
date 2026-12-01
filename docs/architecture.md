@@ -669,6 +669,10 @@ vollständige Verhalten sind damit noch nicht validiert. Beim Entwurf und
 Preflight müssen neben vorhandenen DB-Referenzen auch die von Immich
 unterstützten Dateinamensvarianten sowie mögliche Konflikte zwischen ihnen
 berücksichtigt werden. Unklare Sidecar-Zuordnungen blockieren den Move.
+Für Immich 3.3.5 prüft die Sidecar-Suche eine bereits gespeicherte,
+nicht bearbeitete `asset_file`-Referenz vor den Namensvarianten; diese
+Referenz kann auch außerhalb des Medienordners liegen. Eine bloße Suche
+nach XMP-Dateinamen kann sie daher nicht ersetzen.
 
 ### Abnahmekriterien
 

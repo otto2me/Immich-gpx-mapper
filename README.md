@@ -157,6 +157,24 @@ starten. Die Anzeige nennt nur die Anzahl der erfassten Assets; sie ist
 auf 100.000 Assets pro Album begrenzt. Sie ist keine atomare
 Momentaufnahme, keine Move-Vorschau und keine Freigabe: Dateipfade,
 Sidecars, Library-Zuordnung und Schreibrechte bleiben ungeprüft.
+Bestands- und Überschneidungsprüfung werden jeweils nach 120 Sekunden
+abgebrochen.
+Mit **Assetdetails prüfen** können für dieses Album bis zu 1.000 Assets
+zusätzlich zweimal gelesene Statusinformationen angezeigt werden: Anzahl
+der als Papierkorb oder offline markierten Assets, der Live-Photo-Video-
+Verweise und der Assets ohne Library-ID. Die Prüfung wird nach 120 Sekunden
+abgebrochen. Eine
+fehlende Library-ID allein ist kein Fehler; die Anzeige prüft weder die
+verknüpften Videos noch Sidecars oder Dateizugriff und ist ebenfalls keine
+Move-Vorschau oder Freigabe.
+
+Über **Gemeinsame Assets zwischen Alben prüfen** lassen sich zwei bis zehn
+sichtbare Alben auf Überschneidungen untersuchen. Die Anzeige gruppiert
+Anzahlen nach Albumkombinationen; insgesamt sind bis zu 100.000
+Asset-Zuordnungen prüfbar, wobei ein Asset in mehreren Alben mehrfach zählt.
+Dies sind mögliche Konfliktkandidaten, keine geprüften Zielkonflikte oder
+Move-Vorschau. Die Prüfung ist nicht atomar, berücksichtigt nur die Auswahl
+und kann durch Berechtigungen oder Filter eingeschränkt sein.
 
 Die Ordnerorganisation enthält einen **rein lesenden Ordnerbrowser**. Ohne
 explizite Freigaben zeigt er keine Bereiche. Für eine Testkonfiguration kann

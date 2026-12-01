@@ -110,6 +110,13 @@ if [ "${MAPPER_IMMICH_ALBUM_PROBE:-0}" = "1" ]; then
   tar -C "$backend_dir" -cf - \
     dist/immich-client.js dist/organization-album-snapshot.js \
     dist/organization-album-assignments.js dist/organization-conflicts.js \
+    dist/organization-asset-metadata.js dist/organization-album-assets.js \
+    dist/organization-album-sources.js dist/organization-asset-sources.js \
+    dist/organization-source-paths.js dist/organization-album-source-evidence.js \
+    dist/organization-source-fingerprints.js dist/organization-referenced-fingerprints.js dist/organization-folders.js \
+    dist/organization-capacity.js dist/organization-directory-identity.js \
+    dist/organization-linux-filesystem.js dist/organization-target-observation.js \
+    dist/organization-file-fingerprint.js dist/organization-file-snapshot.js \
     test/isolated-immich-album-snapshot.mjs |
     docker exec -i "$server" tar -C /data/album-probe -xf -
   docker exec "$server" node -e \
@@ -163,6 +170,81 @@ GRANT SELECT (id, "assetId", type, path) ON asset_file TO fixture_mover;
 GRANT UPDATE (path) ON asset_file TO fixture_mover;
 SQL
 
+if [ "${MAPPER_IMMICH_SIDECAR_PROBE:-0}" = "1" ]; then
+  docker exec -i "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich >/dev/null <<'SQL'
+GRANT SELECT ("isEdited") ON asset_file TO fixture_mover;
+INSERT INTO asset_file (id, "assetId", type, path, "isEdited")
+VALUES ('44444444-4444-4444-8444-444444444445', '33333333-3333-4333-8333-333333333333',
+        'sidecar', '/synthetic/edited.jpg.xmp', true);
+SQL
+  backend_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+  docker run --rm --network none --entrypoint tar "$server_image" \
+    -C /usr/local/bin -cf - node | docker exec -i "$database" tar -C /synthetic -xf -
+  docker exec "$database" mkdir /synthetic/sidecar-probe
+  tar -C "$backend_dir" -cf - \
+    dist/immich-client.js dist/organization-album-snapshot.js \
+    dist/organization-sidecar-references.js dist/organization-sidecar-candidates.js \
+    dist/organization-postgres-sidecars.js dist/organization-postgres-connection.js \
+    dist/organization-postgres-sidecar-analysis.js dist/organization-sidecar-analysis.js \
+    dist/organization-album-file-evidence.js dist/organization-album-source-evidence.js \
+    dist/organization-sidecar-fingerprints.js \
+    dist/organization-album-sources.js dist/organization-asset-sources.js \
+    dist/organization-album-assignments.js dist/organization-album-assets.js \
+    dist/organization-asset-metadata.js dist/organization-source-fingerprints.js dist/organization-referenced-fingerprints.js \
+    dist/organization-source-paths.js dist/organization-conflicts.js \
+    dist/organization-folders.js dist/organization-capacity.js \
+    dist/organization-directory-identity.js dist/organization-linux-filesystem.js \
+    dist/organization-target-observation.js dist/organization-file-fingerprint.js \
+    dist/organization-file-snapshot.js test/isolated-immich-sidecars.mjs |
+    docker exec -i "$database" tar -C /synthetic/sidecar-probe -xf -
+  docker exec "$database" /synthetic/node -e \
+    'require("node:fs").writeFileSync("/synthetic/sidecar-probe/package.json", "{\"type\":\"module\"}")'
+  timeout 30s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 \
+    "$database" /synthetic/node /synthetic/sidecar-probe/test/isolated-immich-sidecars.mjs
+  timeout 20s docker exec -e PGAPPNAME=mapper-fixture-rls-ddl "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'BEGIN; ALTER TABLE asset_file ENABLE ROW LEVEL SECURITY; SELECT pg_sleep(3); COMMIT;' >/dev/null &
+  ddl_pid=$!
+  for n in $(seq 1 50); do
+    lock_count=$(docker exec "$database" psql -U fixture -d immich -Atc \
+      "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'mapper-fixture-rls-ddl' AND l.relation = 'public.asset_file'::regclass AND l.mode = 'AccessExclusiveLock' AND l.granted;")
+    if [ "$lock_count" = "1" ]; then break; fi
+    if [ "$n" -eq 50 ]; then echo "Synthetische Schemaänderung hat keine Sperre erhalten" >&2; exit 1; fi
+    sleep 0.1
+  done
+  timeout 30s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 -e MAPPER_SIDECAR_RLS=1 \
+    "$database" /synthetic/node /synthetic/sidecar-probe/test/isolated-immich-sidecars.mjs &
+  reader_pid=$!
+  for n in $(seq 1 50); do
+    waiting=$(docker exec "$database" psql -U fixture -d immich -Atc \
+      "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE a.application_name = 'immich-gpx-mapper-sidecar-read' AND l.relation = 'public.asset_file'::regclass AND NOT l.granted;")
+    if [ "$waiting" = "1" ]; then break; fi
+    if [ "$n" -eq 50 ]; then echo "Synthetische Leseabfrage wartete nicht auf die Schemaänderung" >&2; exit 1; fi
+    sleep 0.1
+  done
+  wait "$ddl_pid"
+  wait "$reader_pid"
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'CREATE POLICY fixture_allow ON asset_file FOR SELECT USING (true); ALTER ROLE fixture_mover BYPASSRLS;' >/dev/null
+  timeout 30s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 -e MAPPER_SIDECAR_RLS=1 \
+    "$database" /synthetic/node /synthetic/sidecar-probe/test/isolated-immich-sidecars.mjs
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'ALTER ROLE fixture_mover NOBYPASSRLS; DROP POLICY fixture_allow ON asset_file;' >/dev/null
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'ALTER TABLE asset_file DISABLE ROW LEVEL SECURITY;' >/dev/null
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'ALTER TABLE asset_file RENAME TO fixture_asset_file; CREATE VIEW asset_file AS SELECT * FROM fixture_asset_file; GRANT SELECT (id) ON asset_file TO fixture_mover;' >/dev/null
+  timeout 30s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 -e MAPPER_SIDECAR_VIEW=1 \
+    "$database" /synthetic/node /synthetic/sidecar-probe/test/isolated-immich-sidecars.mjs
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'DROP VIEW asset_file; ALTER TABLE fixture_asset_file RENAME TO asset_file;' >/dev/null
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    'REVOKE SELECT ("isEdited") ON asset_file FROM fixture_mover;' >/dev/null
+  timeout 30s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 -e MAPPER_SIDECAR_DENIED=1 \
+    "$database" /synthetic/node /synthetic/sidecar-probe/test/isolated-immich-sidecars.mjs
+  docker exec "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich -c \
+    "DELETE FROM asset_file WHERE id = '44444444-4444-4444-8444-444444444445';" >/dev/null
+fi
+
 if [ "${MAPPER_IMMICH_ENCRYPTED_PROBE:-0}" = "1" ]; then
   docker exec -i "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich >/dev/null <<'SQL'
 CREATE ROLE fixture_backup LOGIN NOINHERIT;
@@ -190,7 +272,7 @@ SQL
     dist/organization-backup-authentication.js dist/organization-backup-encryption.js \
     dist/organization-backup-verification.js dist/organization-file-snapshot.js \
     dist/organization-operations.js dist/organization-database-evidence.js \
-    dist/organization-postgres-dump.js dist/organization-postgres-backup.js \
+    dist/organization-postgres-connection.js dist/organization-postgres-dump.js dist/organization-postgres-backup.js \
     test/isolated-postgres-encrypted.mjs |
     docker exec -i "$database" tar -C /synthetic/probe -xf -
   docker exec "$database" /synthetic/node -e \

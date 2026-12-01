@@ -1,6 +1,6 @@
 import type { AppConfig } from "./config.js";
 import {
-  collectOrganizationAlbumSnapshot, isOrganizationAlbumId, supportedOrganizationImmichVersion,
+  collectOrganizationAlbumSnapshot, isOrganizationUuid, supportedOrganizationImmichVersion,
   verifyOrganizationAlbumSnapshotMarker,
   type OrganizationAlbumSnapshot
 } from "./organization-album-snapshot.js";
@@ -10,6 +10,7 @@ import {
   type AssetAssignment,
   type ConflictDecision
 } from "./organization-conflicts.js";
+import { collectOrganizationMultiAlbumAssetInventory, type OrganizationMultiAlbumAssetInventory } from "./organization-album-assets.js";
 
 export type AlbumTargetSelection = { albumId: string; targetId: string };
 
@@ -64,21 +65,41 @@ export function analyzeAlbumSnapshots(
 
 export async function collectAlbumAssignmentAnalysis(
   config: AppConfig, apiKey: string, version: string,
-  selections: readonly AlbumTargetSelection[], decisions: readonly ConflictDecision[] = []
+  selections: readonly AlbumTargetSelection[], decisions: readonly ConflictDecision[] = [], signal?: AbortSignal
 ): Promise<AssignmentAnalysis> {
   const targets = selectedTargets(selections);
   const stableSelections = [...targets].map(([albumId, targetId]) => ({ albumId, targetId }));
-  if (!stableSelections.length || stableSelections.some(({ albumId }) => !isOrganizationAlbumId(albumId))) {
+  if (!stableSelections.length || stableSelections.some(({ albumId }) => !isOrganizationUuid(albumId))) {
     throw new Error("Ungültige Albumauswahl für die Immich-Abfrage");
   }
   if (version !== supportedOrganizationImmichVersion) throw new Error("Immich-Version für die Albumprüfung nicht unterstützt");
   if (!apiKey) throw new Error("Immich API ist nicht konfiguriert");
   const snapshots: OrganizationAlbumSnapshot[] = [];
+  let totalAssets = 0;
   for (const { albumId } of stableSelections) {
-    snapshots.push(await collectOrganizationAlbumSnapshot(config, apiKey, version, albumId));
+    const snapshot = await collectOrganizationAlbumSnapshot(config, apiKey, version, albumId, signal);
+    totalAssets += snapshot.assetIds.length;
+    if (totalAssets > 100_000) {
+      throw Object.assign(new Error("Ausgewählte Alben überschreiten zusammen die Prüfgrenze von 100000 Asset-Zuordnungen"), { statusCode: 422 });
+    }
+    snapshots.push(snapshot);
   }
   for (const snapshot of snapshots) {
-    await verifyOrganizationAlbumSnapshotMarker(config, apiKey, snapshot);
+    await verifyOrganizationAlbumSnapshotMarker(config, apiKey, snapshot, signal);
   }
+  signal?.throwIfAborted();
   return analyzeAlbumSnapshots(stableSelections, snapshots, decisions);
+}
+
+export async function collectAlbumAssignmentAnalysisWithMetadata(
+  config: AppConfig, apiKey: string, version: string, selections: readonly AlbumTargetSelection[],
+  decisions: readonly ConflictDecision[] = [], signal?: AbortSignal
+): Promise<OrganizationMultiAlbumAssetInventory & { analysis: AssignmentAnalysis }> {
+  const targets = selectedTargets(selections);
+  const stableSelections = [...targets].map(([albumId, targetId]) => ({ albumId, targetId }));
+  const stableDecisions = structuredClone(decisions);
+  const inventory = await collectOrganizationMultiAlbumAssetInventory(
+    config, apiKey, version, stableSelections.map(({ albumId }) => albumId), signal
+  );
+  return { ...inventory, analysis: analyzeAlbumSnapshots(stableSelections, inventory.albums, stableDecisions) };
 }

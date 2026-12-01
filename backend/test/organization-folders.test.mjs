@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { chmod, mkdtemp, mkdir, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { getOrganizationFolderCapacity, listOrganizationFolders, observeOrganizationFolderTargets, parseOrganizationRoots } from "../dist/organization-folders.js";
+import { fingerprintOrganizationFolderFile, getOrganizationFolderCapacity, listOrganizationFolders, observeOrganizationFolderTargets, parseOrganizationRoots } from "../dist/organization-folders.js";
 
 test("folder root configuration is explicit and rejects unsafe or ambiguous values", () => {
   assert.deepEqual(parseOrganizationRoots(undefined), []);
@@ -23,14 +25,20 @@ test("invalid inputs, unknown roots and unsupported platforms fail closed", asyn
     await assert.rejects(listOrganizationFolders(roots, "test", segments), { statusCode: 400 });
     await assert.rejects(getOrganizationFolderCapacity(roots, "test", segments), { statusCode: 400 });
     await assert.rejects(observeOrganizationFolderTargets(roots, "test", segments, ["file"]), { statusCode: 400 });
+    await assert.rejects(fingerprintOrganizationFolderFile(roots, "test", segments, "file"), { statusCode: 400 });
   }
   await assert.rejects(listOrganizationFolders(roots, "other", []), { statusCode: 404 });
   await assert.rejects(getOrganizationFolderCapacity(roots, "other", []), { statusCode: 404 });
   await assert.rejects(observeOrganizationFolderTargets(roots, "other", [], ["file"]), { statusCode: 404 });
+  await assert.rejects(fingerprintOrganizationFolderFile(roots, "other", [], "file"), { statusCode: 404 });
+  for (const name of ["", ".", "..", "a/b", "a\0b"]) {
+    await assert.rejects(fingerprintOrganizationFolderFile(roots, "test", [], name), { statusCode: 400 });
+  }
   if (process.platform !== "linux") {
     await assert.rejects(listOrganizationFolders(roots, "test", []), { statusCode: 503 });
     await assert.rejects(getOrganizationFolderCapacity(roots, "test", []), { statusCode: 503 });
     await assert.rejects(observeOrganizationFolderTargets(roots, "test", [], ["file"]), { statusCode: 503 });
+    await assert.rejects(fingerprintOrganizationFolderFile(roots, "test", [], "file"), { statusCode: 503 });
   }
 });
 
@@ -48,6 +56,7 @@ test("Linux folder browsing stays under root and refuses symlinks", { skip: proc
     await symlink(outside, join(root, "link"));
     await symlink("missing", join(root, "first", "broken"));
     await writeFile(join(root, "first", "occupied"), "synthetic");
+    await symlink("occupied", join(root, "first", "file-link"));
     const roots = [{ id: "test", label: "Test", path: root }];
     const list = await listOrganizationFolders(roots, "test", []);
     assert.deepEqual(list.entries, [{ name: "first", available: true, reason: null }]);
@@ -60,6 +69,16 @@ test("Linux folder browsing stays under root and refuses symlinks", { skip: proc
     assert.deepEqual(await observeOrganizationFolderTargets(roots, "test", ["first"], ["occupied", "broken", "missing"]), [
       { name: "occupied", state: "occupied" }, { name: "broken", state: "occupied" }, { name: "missing", state: "missing" }
     ]);
+    assert.deepEqual(await fingerprintOrganizationFolderFile(roots, "test", ["first"], "occupied"),
+      { kind: "file", size: 9, sha256: createHash("sha256").update("synthetic").digest("hex") });
+    execFileSync("mkfifo", [join(root, "first", "pipe")]);
+    for (const name of ["file-link", "broken", "missing", "nested", "pipe"]) {
+      await assert.rejects(fingerprintOrganizationFolderFile(roots, "test", ["first"], name), { statusCode: 503 });
+    }
+    const abort = new AbortController();
+    abort.abort();
+    await assert.rejects(fingerprintOrganizationFolderFile(roots, "test", ["first"], "occupied", abort.signal),
+      { statusCode: 503 });
     await assert.rejects(observeOrganizationFolderTargets(roots, "test", ["first"], ["../outside"]), { statusCode: 503 });
     await assert.rejects(observeOrganizationFolderTargets(roots, "test", ["link"], ["secret"]), { statusCode: 503 });
     await assert.rejects(getOrganizationFolderCapacity(roots, "test", ["link"]), { statusCode: 503 });
@@ -97,6 +116,10 @@ test("Linux folder browsing reports unreadable directories", {
     await assert.rejects(listOrganizationFolders(roots, "test", ["blocked"]), { statusCode: 503 });
     await assert.rejects(getOrganizationFolderCapacity(roots, "test", ["blocked"]), { statusCode: 503 });
     await assert.rejects(observeOrganizationFolderTargets(roots, "test", ["blocked"], ["test"]), { statusCode: 503 });
+    await chmod(blocked, 0o700);
+    await writeFile(join(blocked, "file"), "synthetic");
+    await chmod(join(blocked, "file"), 0);
+    await assert.rejects(fingerprintOrganizationFolderFile(roots, "test", ["blocked"], "file"), { statusCode: 503 });
   } finally {
     await chmod(blocked, 0o700);
     await rm(root, { recursive: true, force: true });
@@ -126,6 +149,8 @@ test("Linux folder browsing does not follow a directory replaced by a symlink", 
     await mkdir(entry);
     await mkdir(join(entry, "safe"));
     await mkdir(join(outside, "secret"));
+    await writeFile(join(entry, "photo"), "safe synthetic");
+    await writeFile(join(outside, "photo"), "outside synthetic");
     const roots = [{ id: "test", label: "Test", path: root }];
     const swap = async () => {
       for (let i = 0; i < 100; i++) {
@@ -152,6 +177,48 @@ test("Linux folder browsing does not follow a directory replaced by a symlink", 
         try {
           const result = await observeOrganizationFolderTargets(roots, "test", ["changing"], ["secret"]);
           assert.deepEqual(result, [{ name: "secret", state: "missing" }]);
+        } catch (error) {
+          if (error.statusCode !== 503) throw error;
+        }
+        try {
+          const result = await fingerprintOrganizationFolderFile(roots, "test", ["changing"], "photo");
+          assert.equal(result.sha256, createHash("sha256").update("safe synthetic").digest("hex"));
+        } catch (error) {
+          if (error.statusCode !== 503) throw error;
+        }
+      }
+    };
+    await Promise.all([swap(), inspect()]);
+  } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+test("Linux source fingerprint does not follow a file replaced by a symlink or FIFO", {
+  skip: process.platform !== "linux"
+}, async () => {
+  const base = await mkdtemp(join(tmpdir(), "mapper-source-race-"));
+  const root = join(base, "root");
+  const outside = join(base, "outside");
+  const source = join(root, "photo");
+  const parked = join(root, "parked");
+  try {
+    await mkdir(root);
+    await writeFile(source, "safe synthetic");
+    await writeFile(outside, "outside synthetic");
+    const roots = [{ id: "test", label: "Test", path: root }];
+    const swap = async () => {
+      for (let i = 0; i < 80; i++) {
+        await rename(source, parked);
+        if (i % 2 === 0) await symlink(outside, source);
+        else execFileSync("mkfifo", [source]);
+        await unlink(source);
+        await rename(parked, source);
+      }
+    };
+    const inspect = async () => {
+      for (let i = 0; i < 160; i++) {
+        try {
+          const result = await fingerprintOrganizationFolderFile(roots, "test", [], "photo");
+          assert.equal(result.sha256, createHash("sha256").update("safe synthetic").digest("hex"));
         } catch (error) {
           if (error.statusCode !== 503) throw error;
         }

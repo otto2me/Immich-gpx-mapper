@@ -104,6 +104,19 @@ test("rejects unsupported file sizes before reading", async () => {
   assert.equal(reads, 0);
 });
 
+test("enforces the read budget before reading file content", async () => {
+  let reads = 0;
+  const handle = {
+    stat: async () => ({ isFile: () => true, size: 3n }),
+    read: async () => { reads++; throw new Error("unexpected read"); }
+  };
+  await assert.rejects(fingerprintOrganizationFile(handle, undefined, 2), { statusCode: 422 });
+  for (const limit of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(fingerprintOrganizationFile(handle, undefined, limit), /Lesegrenze/);
+  }
+  assert.equal(reads, 0);
+});
+
 test("handles short reads and detects a zero-length file changed during inspection", async () => {
   const root = await mkdtemp(join(tmpdir(), "mapper-file-fingerprint-"));
   const path = join(root, "fixture");
