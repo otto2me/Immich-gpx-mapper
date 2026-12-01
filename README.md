@@ -151,6 +151,33 @@ Wartungssperre oder Freigabe. Album-Moves, die Erstellung von Alben aus Ordnern 
 Immich-Backups sind noch nicht verfügbar. Die bestehende Mapper-ZIP-Sicherung
 enthält weder die Immich-Datenbank noch Immich-Originalfotos.
 
+Über **Albumbestand lesen** kann ein Administrator für das geöffnete Album
+mit seinem persönlichen Immich-Key eine rein lesende Bestandsprüfung
+starten. Die Anzeige nennt nur die Anzahl der erfassten Assets; sie ist
+auf 100.000 Assets pro Album begrenzt. Sie ist keine atomare
+Momentaufnahme, keine Move-Vorschau und keine Freigabe: Dateipfade,
+Sidecars, Library-Zuordnung und Schreibrechte bleiben ungeprüft.
+
+Die Ordnerorganisation enthält einen **rein lesenden Ordnerbrowser**. Ohne
+explizite Freigaben zeigt er keine Bereiche. Für eine Testkonfiguration kann
+der Betreiber `ORGANIZATION_ROOTS` als JSON-Array serverseitig setzen, zum
+Beispiel `[{"id":"fotos","label":"Fotos","path":"/freigaben/fotos"}]`.
+Die Pfade beziehen sich auf das Dateisystem **im Mapper-Container**; die
+Ordner müssen dort gesondert zugänglich sein. Nur vertrauenswürdig
+konfigurierte Wurzeln und deren Vorfahren verwenden: Vorfahren der
+konfigurierten Wurzel können symbolische Links enthalten und werden vom
+Betriebssystem aufgelöst. Änderungen an der Konfiguration erfordern einen
+Neustart des Containers.
+
+Der Browser benötigt Linux sowie `/proc/self/fd` und `/proc/self/fdinfo`.
+Innerhalb einer Wurzel folgt er keinen symbolischen Links und überschreitet
+keine untergeordneten Mount-Grenzen. Verzeichnisse mit
+mehr als 1000 Einträgen werden ausdrücklich abgelehnt. Die Auswahl ist nur
+vorläufig und wird weder gespeichert noch für einen Move verwendet. Sie prüft
+weder Library-Zuordnung, freie Kapazität noch tatsächliche Schreibbarkeit;
+Vorschau, Schreibtest und Übertragung bleiben deaktiviert. Ohne zusätzliche
+Freigabe kein produktives Volume einbinden oder Deployment durchführen.
+
 - **Teilen verfügbar:** blendet die Linkverwaltung ein/aus. Ausgeschaltet
    funktionieren auch vorhandene Freigabelinks nicht; nach erneutem Aktivieren
    funktionieren weiterhin gültige, nicht widerrufene Links wieder. Der normale

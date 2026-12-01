@@ -696,7 +696,7 @@
     {#if albumView === "report"}
       {#key `${selectedAlbum.id}:${canEditAlbum}:${albumDataVersion}`}<ReportEditor album={selectedAlbum} {tours} canEdit={canEditAlbum} {sharingEnabled} onOpenTour={openReportTour} bind:dirty={reportDirty} bind:saving={reportSaving} />{/key}
     {:else if albumView === "organization" && authenticated && user?.role === "admin"}
-      <AlbumOrganization />
+      {#key selectedAlbum.id}<AlbumOrganization albumId={selectedAlbum.id} />{/key}
     {:else}
     <nav class="tour-navigation" aria-label="Touren im Album">
       <div class="tour-tabs" role="tablist" tabindex="-1" aria-label="Tagesauswahl" onkeydown={onTourTabKeydown}>

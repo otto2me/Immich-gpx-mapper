@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 const keyLength = 32;
 const backupMagic = Buffer.from("IMGMAPB1");
+const immichBackupMagic = Buffer.from("IMGDBB01");
 
 export async function loadEncryptionKey(dataDir: string) {
   await mkdir(dataDir, { recursive: true });
@@ -60,22 +61,38 @@ export function verifyPassword(password: string, stored: string) {
   return timingSafeEqual(actual, expected);
 }
 
-export function createBackupCipher(passphrase: string) {
+function backupCipher(passphrase: string, magic: Buffer) {
   const salt = randomBytes(16);
   const derived = scryptSync(passphrase, salt, keyLength, { maxmem: 128 * 1024 * 1024 });
   const iv = randomBytes(12);
   return {
-    header: Buffer.concat([backupMagic, salt, iv]),
+    header: Buffer.concat([magic, salt, iv]),
     cipher: createCipheriv("aes-256-gcm", derived, iv)
   };
 }
 
-export function createBackupDecipher(header: Buffer, passphrase: string) {
-  if (header.length !== 36 || !header.subarray(0, 8).equals(backupMagic)) {
+function backupDecipher(header: Buffer, passphrase: string, magic: Buffer) {
+  if (header.length !== 36 || !header.subarray(0, 8).equals(magic)) {
     throw new Error("Sicherung ist nicht gültig verschlüsselt");
   }
   const salt = header.subarray(8, 24);
   const iv = header.subarray(24, 36);
   const derived = scryptSync(passphrase, salt, keyLength, { maxmem: 128 * 1024 * 1024 });
   return createDecipheriv("aes-256-gcm", derived, iv);
+}
+
+export function createBackupCipher(passphrase: string) {
+  return backupCipher(passphrase, backupMagic);
+}
+
+export function createBackupDecipher(header: Buffer, passphrase: string) {
+  return backupDecipher(header, passphrase, backupMagic);
+}
+
+export function createImmichBackupCipher(passphrase: string) {
+  return backupCipher(passphrase, immichBackupMagic);
+}
+
+export function createImmichBackupDecipher(header: Buffer, passphrase: string) {
+  return backupDecipher(header, passphrase, immichBackupMagic);
 }

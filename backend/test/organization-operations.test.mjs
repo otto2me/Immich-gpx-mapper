@@ -24,8 +24,11 @@ test("operation reservation persists across reopen and excludes other connection
     const recovery = first.requireRecovery(reserved.id);
     assert.equal(recovery.state, "recovery_required");
     assert.throws(() => second.reserve("move", "admin-2"), /UNIQUE/);
-    assert.throws(() => second.requireRecovery(reserved.id), /Zustandswechsel/);
-    assert.equal(second.finish(reserved.id, "rolled_back").state, "rolled_back");
+    assert.deepEqual(second.requireRecovery(reserved.id), recovery);
+    const rolledBack = second.finish(reserved.id, "rolled_back");
+    assert.equal(rolledBack.state, "rolled_back");
+    assert.deepEqual(first.finish(reserved.id, "rolled_back"), rolledBack);
+    assert.throws(() => first.requireRecovery(reserved.id), /Zustandswechsel/);
     assert.equal(first.unresolved(), null);
     assert.equal(first.get(reserved.id).state, "rolled_back");
     assert.throws(() => first.finish(reserved.id, "completed"), /Zustandswechsel/);

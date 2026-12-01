@@ -11,6 +11,7 @@ export function testConfig(dataDir, values = {}) {
     backupPassphrase: "TestBackupPassphrase-2026",
     immichApiUrl: values.immichApiUrl ?? "http://immich.test",
     immichWebUrl: null,
+    organizationRoots: values.organizationRoots ?? [],
     port: 3000
   };
 }

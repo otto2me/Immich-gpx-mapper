@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import dotenv from "dotenv";
+import { parseOrganizationRoots, type OrganizationRoot } from "./organization-folders.js";
 
 const envFile = [
   resolve(process.cwd(), ".env"),
@@ -24,6 +25,7 @@ export type AppConfig = {
   backupDir: string;
   configFile: string;
   port: number;
+  organizationRoots: OrganizationRoot[];
 };
 
 function readFileConfig(configFile: string): FileConfig {
@@ -104,6 +106,7 @@ export function loadConfig(): AppConfig {
     dataDir,
     backupDir: process.env.BACKUP_DIR ?? resolve(dataDir, "backups"),
     configFile,
-    port
+    port,
+    organizationRoots: parseOrganizationRoots(process.env.ORGANIZATION_ROOTS)
   };
 }

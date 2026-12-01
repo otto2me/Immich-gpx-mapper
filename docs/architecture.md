@@ -583,9 +583,18 @@ konkurrierende Mapper-Schreibvorgänge sowie einen zweiten Mover-/Creator-Lauf.
 Vor dem Start muss die UI außerdem die erforderliche Wartungsphase für
 Immich-Schreibzugriffe und External-Library-Scans beziehungsweise
 Synchronisationen anzeigen und bestätigen lassen. Das Schloss kann externe
-Immich-Prozesse nicht kontrollieren; solange diese nicht angehalten sind,
-darf der Lauf nicht gestartet werden. Ein Abbruch stoppt an einer sicheren
-Asset-Grenze und lässt Journal und Wiederanlaufstatus bestehen.
+Immich-Prozesse nicht kontrollieren. Für den Heimbetrieb hat der Betreiber
+manuelle Wartung mit ausdrücklicher Bestätigung gewählt: Die UI muss auf
+Immich-Jobs, Scans, Drittprogramme, Geräte, Freigaben, geplante Backups,
+Synchronisationen und automatische Neustarts hinweisen. Der Betreiber muss
+externe Änderungen vor dem Lauf unterbinden und bis zum Abschluss oder einer
+abgeschlossenen Recovery verhindern. Bestätigung und Mapper-Schloss sind kein
+technischer Nachweis; gleichzeitige Änderungen können Datenbank und Dateien
+inkonsistent machen. Nach Unterbrechung oder Neustart ist die Wartung vor
+weiteren Recovery-Aktionen erneut ausdrücklich zu bestätigen, niemals blind
+fortzusetzen. Ein Abbruch stoppt an einer sicheren Asset-Grenze und lässt
+Journal und Wiederanlaufstatus bestehen. Diese Entscheidung allein gibt
+keinen produktiven Lauf frei.
 
 Vor dem Lauf entstehen ein PostgreSQL-Pre-Flight-Backup und ein
 Integritätsnachweis für das Move-Journal. Eine Datenbankwiederherstellung

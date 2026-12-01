@@ -5,6 +5,9 @@ import type { Tour } from "./database.js";
 import { selectTour, tourPhotoFilter } from "./tour-selection.js";
 import { getImmichApiKey, getSession } from "./auth.js";
 import { albumRow, canReadAlbum, ensureAlbum, reportShareFromRequest, requireAlbumRead } from "./access.js";
+import { immichFetch } from "./immich-client.js";
+
+export { immichFetch } from "./immich-client.js";
 
 export type ImmichAlbum = {
   id: string;
@@ -21,27 +24,6 @@ export type ImmichAsset = {
   originalFileName?: string;
   fileCreatedAt?: string;
 };
-
-export async function immichFetch(config: AppConfig, path: string, apiKey: string, init: RequestInit = {}) {
-  if (!apiKey) {
-    const error = new Error("Immich API ist nicht konfiguriert");
-    Object.assign(error, { statusCode: 503 });
-    throw error;
-  }
-
-  const headers = new Headers(init.headers);
-  headers.set("x-api-key", apiKey);
-  const response = await fetch(
-    `${config.immichApiUrl.replace(/\/+$/, "")}/api/${path}`,
-    { ...init, headers }
-  );
-  if (!response.ok) {
-    const error = new Error(`Immich API antwortet mit HTTP ${response.status}`);
-    Object.assign(error, { statusCode: 502 });
-    throw error;
-  }
-  return response;
-}
 
 export async function registerImmichRoutes(
   app: FastifyInstance,

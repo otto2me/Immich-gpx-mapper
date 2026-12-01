@@ -70,7 +70,8 @@ network_created=1
 docker run -d --rm --name "$database" --label mapper.probe="$suffix" \
   --network "$network" --network-alias db --cpus=1 --memory=768m \
   --tmpfs /var/lib/postgresql/data:rw,size=768m \
-  --tmpfs /synthetic:rw,size=32m \
+  --tmpfs /var/run/postgresql:rw,size=4m \
+  --tmpfs /synthetic:rw,exec,size=256m \
   -e POSTGRES_USER=fixture -e POSTGRES_PASSWORD=fixture-only-password \
   -e POSTGRES_DB=immich "$database_image" >/dev/null
 database_created=1
@@ -102,6 +103,42 @@ for n in $(seq 1 120); do
   if [ "$n" -eq 120 ]; then echo "Testmigrationen nicht vollständig" >&2; exit 1; fi
   sleep 2
 done
+
+if [ "${MAPPER_IMMICH_ALBUM_PROBE:-0}" = "1" ]; then
+  backend_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+  docker exec "$server" mkdir /data/album-probe
+  tar -C "$backend_dir" -cf - \
+    dist/immich-client.js dist/organization-album-snapshot.js \
+    dist/organization-album-assignments.js dist/organization-conflicts.js \
+    test/isolated-immich-album-snapshot.mjs |
+    docker exec -i "$server" tar -C /data/album-probe -xf -
+  docker exec "$server" node -e \
+    'require("node:fs").writeFileSync("/data/album-probe/package.json", "{\"type\":\"module\"}")'
+  timeout 180s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 -e MAPPER_ALBUM_PROBE_PHASE=setup \
+    "$server" node /data/album-probe/test/isolated-immich-album-snapshot.mjs
+  ids=$(docker exec "$server" node -e \
+    'const s=JSON.parse(require("node:fs").readFileSync("/data/album-probe/synthetic-state.json")); console.log(s.userId, s.albumId)')
+  set -- $ids
+  [ "$#" -eq 2 ]
+  for id in "$1" "$2"; do
+    printf '%s\n' "$id" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+  done
+  docker exec -i "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich \
+    -v "owner_id=$1" -v "album_id=$2" >/dev/null <<'SQL'
+WITH inserted AS (
+  INSERT INTO asset (id, "ownerId", type, "originalPath", "fileCreatedAt", "fileModifiedAt", checksum, "originalFileName", "localDateTime", "checksumAlgorithm")
+  SELECT gen_random_uuid(), :'owner_id'::uuid, 'IMAGE', '/synthetic/multipage-' || n,
+    now(), now(), decode(lpad(to_hex(n), 40, '0'), 'hex'), 'synthetic-' || n || '.jpg', now(), 'sha1'
+  FROM generate_series(1, 1000) AS n
+  RETURNING id
+)
+INSERT INTO album_asset ("albumId", "assetId")
+SELECT :'album_id'::uuid, id FROM inserted;
+SQL
+  timeout 180s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 -e MAPPER_ALBUM_PROBE_PHASE=verify \
+    "$server" node /data/album-probe/test/isolated-immich-album-snapshot.mjs
+fi
+
 docker stop "$server" >/dev/null
 
 docker exec -i "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich >/dev/null <<'SQL'
@@ -126,6 +163,59 @@ GRANT SELECT (id, "assetId", type, path) ON asset_file TO fixture_mover;
 GRANT UPDATE (path) ON asset_file TO fixture_mover;
 SQL
 
+if [ "${MAPPER_IMMICH_ENCRYPTED_PROBE:-0}" = "1" ]; then
+  docker exec -i "$database" psql -v ON_ERROR_STOP=1 -U fixture -d immich >/dev/null <<'SQL'
+CREATE ROLE fixture_backup LOGIN NOINHERIT;
+REVOKE CONNECT, TEMPORARY ON DATABASE immich FROM PUBLIC;
+GRANT CONNECT ON DATABASE immich TO fixture_backup;
+DO $$
+DECLARE s record;
+BEGIN
+  FOR s IN SELECT nspname FROM pg_namespace
+    WHERE nspname NOT LIKE 'pg\_%' ESCAPE '\' AND nspname <> 'information_schema'
+  LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO fixture_backup', s.nspname);
+    EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO fixture_backup', s.nspname);
+    EXECUTE format('GRANT SELECT ON ALL SEQUENCES IN SCHEMA %I TO fixture_backup', s.nspname);
+  END LOOP;
+END $$;
+SQL
+  backend_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+  docker run --rm --network none --entrypoint tar "$server_image" \
+    -C /usr/local/bin -cf - node | docker exec -i "$database" tar -C /synthetic -xf -
+  docker exec "$database" mkdir /synthetic/probe
+  tar -C "$backend_dir" -cf - \
+    dist/crypto.js dist/organization-backup-directory.js \
+    dist/organization-linux-filesystem.js dist/organization-backup-storage.js \
+    dist/organization-backup-authentication.js dist/organization-backup-encryption.js \
+    dist/organization-backup-verification.js dist/organization-file-snapshot.js \
+    dist/organization-operations.js dist/organization-database-evidence.js \
+    dist/organization-postgres-dump.js dist/organization-postgres-backup.js \
+    test/isolated-postgres-encrypted.mjs |
+    docker exec -i "$database" tar -C /synthetic/probe -xf -
+  docker exec "$database" /synthetic/node -e \
+    'require("node:fs").writeFileSync("/synthetic/probe/package.json", "{\"type\":\"module\"}")'
+  timeout 180s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 \
+    "$database" /synthetic/node /synthetic/probe/test/isolated-postgres-encrypted.mjs
+fi
+
+if [ "${MAPPER_IMMICH_JOURNAL_PROBE:-0}" = "1" ]; then
+  backend_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+  docker run --rm --network none --entrypoint tar "$server_image" \
+    -C /usr/local/bin -cf - node | docker exec -i "$database" tar -C /synthetic -xf -
+  docker exec "$database" mkdir /synthetic/journal-probe
+  tar -C "$backend_dir" -cf - \
+    dist/organization-operations.js dist/organization-database-evidence.js \
+    dist/organization-file-evidence.js dist/organization-file-fingerprint.js \
+    dist/organization-file-snapshot.js dist/organization-recovery-evidence.js \
+    test/isolated-postgres-journal.mjs |
+    docker exec -i "$database" tar -C /synthetic/journal-probe -xf -
+  docker exec "$database" /synthetic/node -e \
+    'require("node:fs").writeFileSync("/synthetic/journal-probe/package.json", "{\"type\":\"module\"}")'
+  timeout 180s docker exec -e MAPPER_ISOLATED_PROBE=1 -e MAPPER_SYNTHETIC_IMMICH=1 \
+    "$database" /synthetic/node /synthetic/journal-probe/test/isolated-postgres-journal.mjs
+fi
+
 docker exec "$database" pg_dump -U fixture -Fc --no-owner --no-acl -f /tmp/mapper-probe.dump immich
 docker exec "$database" pg_restore --list /tmp/mapper-probe.dump >/dev/null
 
@@ -145,6 +235,68 @@ run_mover() {
   docker exec -e PGPASSWORD=fixture-only-mover-password "$database" \
     psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -U fixture_mover -d immich -Atc "$1"
 }
+
+docker exec -i -e PGPASSWORD=fixture-only-mover-password -e PGAPPNAME=mapper_synthetic_abort \
+  "$database" sh -s <<'SH'
+set -eu
+pid=
+cleanup_client() {
+  if [ -n "$pid" ]; then
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+}
+trap cleanup_client EXIT HUP INT TERM
+psql -X -h 127.0.0.1 -v ON_ERROR_STOP=1 -U fixture_mover -d immich \
+  >/synthetic/abort-client.log 2>&1 <<'SQL' &
+BEGIN;
+UPDATE asset SET "originalPath" = '/synthetic/interrupted.jpg', "libraryId" = '55555555-5555-4555-8555-555555555553'
+  WHERE id = '33333333-3333-4333-8333-333333333333';
+UPDATE asset_file SET path = '/synthetic/interrupted.jpg.xmp'
+  WHERE id = '44444444-4444-4444-8444-444444444444';
+SELECT pg_sleep(20);
+COMMIT;
+SQL
+pid=$!
+ready=0
+for n in $(seq 1 60); do
+  if ! kill -0 "$pid" 2>/dev/null; then
+    echo "Synthetischer PostgreSQL-Testclient vorzeitig beendet" >&2
+    cat /synthetic/abort-client.log >&2
+    exit 1
+  fi
+  count=$(PGPASSWORD= PGAPPNAME=mapper_probe_monitor psql -X -U fixture -d immich -Atc \
+    "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'mapper_synthetic_abort' AND state = 'active' AND wait_event = 'PgSleep'")
+  if [ "$count" = 1 ]; then ready=1; break; fi
+  sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+  echo "Synthetische Transaktion erreichte den Abbruchpunkt nicht" >&2
+  exit 1
+fi
+kill -KILL "$pid"
+if wait "$pid" 2>/dev/null; then
+  echo "Synthetischer Client wurde nicht abgebrochen" >&2
+  exit 1
+fi
+pid=
+closed=0
+for n in $(seq 1 60); do
+  count=$(PGPASSWORD= PGAPPNAME=mapper_probe_monitor psql -X -U fixture -d immich -Atc \
+    "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'mapper_synthetic_abort'")
+  if [ "$count" = 0 ]; then closed=1; break; fi
+  sleep 1
+done
+if [ "$closed" -ne 1 ]; then
+  echo "Synthetische PostgreSQL-Sitzung wurde nicht beendet" >&2
+  exit 1
+fi
+trap - EXIT HUP INT TERM
+SH
+paths=$(run_mover 'SELECT "originalPath" FROM asset WHERE id = '\''33333333-3333-4333-8333-333333333333'\'' UNION ALL SELECT path FROM asset_file WHERE id = '\''44444444-4444-4444-8444-444444444444'\'';')
+[ "$paths" = "$(printf '/synthetic/photo.jpg\n/synthetic/photo.jpg.xmp')" ]
+target_library=$(run_mover 'SELECT "libraryId" FROM asset WHERE id = '\''33333333-3333-4333-8333-333333333333'\'';')
+[ "$target_library" = '55555555-5555-4555-8555-555555555551' ]
 
 run_mover 'BEGIN; UPDATE asset SET "originalPath" = '\''/synthetic/new/photo.jpg'\'', "libraryId" = '\''55555555-5555-4555-8555-555555555553'\'' WHERE id = '\''33333333-3333-4333-8333-333333333333'\''; UPDATE asset_file SET path = '\''/synthetic/new/photo.jpg.xmp'\'' WHERE id = '\''44444444-4444-4444-8444-444444444444'\''; COMMIT;' >/dev/null
 paths=$(run_mover 'SELECT "originalPath" FROM asset WHERE id = '\''33333333-3333-4333-8333-333333333333'\'' UNION ALL SELECT path FROM asset_file WHERE id = '\''44444444-4444-4444-8444-444444444444'\'';')
@@ -206,4 +358,4 @@ restored_library=$(docker exec "$database" psql -U fixture -d restored -Atc 'SEL
 [ "$restored_migrations" = "101" ]
 [ "$restored_paths" = "$(printf '/synthetic/photo.jpg\n/synthetic/photo.jpg.xmp')" ]
 [ "$restored_library" = '55555555-5555-4555-8555-555555555551' ]
-echo "OK: Testrolle, Transaktionsrollback, synthetische Dateien und Datenbank-Restore."
+echo "OK: Testrolle, Transaktionsrollback einschliesslich Client-SIGKILL, synthetische Dateien und Datenbank-Restore."

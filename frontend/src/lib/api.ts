@@ -115,6 +115,79 @@ export type AlbumOrganizationStatus = {
   missingReadPermissions: string[];
 };
 export type PostgresToolStatus = { available: boolean; version: string | null };
+export type FolderRoot = { id: string; label: string };
+export type FolderListing = {
+  rootId: string;
+  segments: string[];
+  entries: Array<{ name: string; available: boolean; reason: "unreadable" | "mount" | null }>;
+};
+export type FolderCapacity = { rootId: string; segments: string[]; availableBytes: string };
+
+export function parseOrganizationAlbumInventory(value: unknown, albumId: string): { albumId: string; assetCount: number } {
+  if (!value || typeof value !== "object" || !("albumId" in value) || value.albumId !== albumId ||
+      !("assetCount" in value) || typeof value.assetCount !== "number" ||
+      !Number.isSafeInteger(value.assetCount) || value.assetCount < 0 || value.assetCount > 100_000) {
+    throw new Error("Ungültige Antwort zur Albumprüfung");
+  }
+  return { albumId, assetCount: value.assetCount };
+}
+
+function folderSegment(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value !== "." && value !== ".." &&
+    !value.includes("/") && !value.includes("\0");
+}
+
+export function parseFolderRoots(value: unknown): FolderRoot[] {
+  if (!value || typeof value !== "object" || !("roots" in value) || !Array.isArray(value.roots) ||
+      value.roots.length > 32) throw new Error("Ungültige Antwort zu Ordnerfreigaben");
+  const ids = new Set<string>();
+  return value.roots.map((root: unknown) => {
+    if (!root || typeof root !== "object" || !("id" in root) || !("label" in root) ||
+        typeof root.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(root.id) || ids.has(root.id) ||
+        typeof root.label !== "string" || !root.label.trim() || root.label.length > 128) {
+      throw new Error("Ungültige Antwort zu Ordnerfreigaben");
+    }
+    ids.add(root.id);
+    return { id: root.id, label: root.label };
+  });
+}
+
+export function parseFolderListing(value: unknown, rootId: string, segments: string[]): FolderListing {
+  if (!value || typeof value !== "object" || !("rootId" in value) || value.rootId !== rootId ||
+      !("segments" in value) || !Array.isArray(value.segments) || value.segments.length !== segments.length ||
+      !value.segments.every((segment: unknown, index: number) => folderSegment(segment) && segment === segments[index]) ||
+      !("entries" in value) || !Array.isArray(value.entries) || value.entries.length > 1000) {
+    throw new Error("Ungültige Antwort des Ordnerbrowsers");
+  }
+  const names = new Set<string>();
+  const entries: FolderListing["entries"] = value.entries.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object" || !("name" in entry) || !folderSegment(entry.name) || names.has(entry.name) ||
+        !("available" in entry) || !("reason" in entry) ||
+        !(entry.available === true && entry.reason === null ||
+          entry.available === false && (entry.reason === "unreadable" || entry.reason === "mount"))) {
+      throw new Error("Ungültige Antwort des Ordnerbrowsers");
+    }
+    names.add(entry.name);
+    if (entry.available === true) return { name: entry.name, available: true, reason: null };
+    if (entry.reason === "unreadable" || entry.reason === "mount") {
+      return { name: entry.name, available: false, reason: entry.reason };
+    }
+    throw new Error("Ungültige Antwort des Ordnerbrowsers");
+  });
+  return { rootId, segments: [...segments], entries };
+}
+
+export function parseFolderCapacity(value: unknown, rootId: string, segments: string[]): FolderCapacity {
+  if (!value || typeof value !== "object" || !("rootId" in value) || value.rootId !== rootId ||
+      !("segments" in value) || !Array.isArray(value.segments) || value.segments.length !== segments.length ||
+      !value.segments.every((segment: unknown, index: number) => folderSegment(segment) && segment === segments[index]) ||
+      !("availableBytes" in value) || typeof value.availableBytes !== "string" ||
+      !/^(0|[1-9][0-9]{0,79})$/.test(value.availableBytes)) {
+    throw new Error("Ungültige Antwort zur Ordnerkapazität");
+  }
+  return { rootId, segments: [...segments], availableBytes: value.availableBytes };
+}
+
 export function parsePostgresTools(value: unknown): { dump: PostgresToolStatus; restore: PostgresToolStatus } {
   function parseTool(tool: unknown): PostgresToolStatus {
     if (!tool || typeof tool !== "object" || !("available" in tool) || !("version" in tool) ||
@@ -137,12 +210,23 @@ export type UnresolvedOrganizationOperation = {
   createdAt: string;
   updatedAt: string;
 };
-export function parseOrganizationOperationResponse(value: unknown): { operation: UnresolvedOrganizationOperation | null } {
-  if (!value || typeof value !== "object" || !("operation" in value)) {
+export type OrganizationBackupAttemptStatus = {
+  state: "intent" | "recorded" | "failed";
+  failureCode: string | null;
+};
+export function parseOrganizationOperationResponse(value: unknown): {
+  operation: UnresolvedOrganizationOperation | null;
+  backupAttempt: OrganizationBackupAttemptStatus | null;
+} {
+  if (!value || typeof value !== "object" || !("operation" in value) || !("backupAttempt" in value)) {
     throw new Error("Ungültige Antwort des Operationsregisters");
   }
   const operation = value.operation;
-  if (operation === null) return { operation: null };
+  const backupAttempt = value.backupAttempt;
+  if (operation === null) {
+    if (backupAttempt !== null) throw new Error("Ungültige Antwort des Operationsregisters");
+    return { operation: null, backupAttempt: null };
+  }
   if (!operation || typeof operation !== "object" ||
       !("id" in operation) || typeof operation.id !== "string" || !operation.id ||
       !("kind" in operation) || (operation.kind !== "move" && operation.kind !== "creator") ||
@@ -152,10 +236,23 @@ export function parseOrganizationOperationResponse(value: unknown): { operation:
       !("updatedAt" in operation) || typeof operation.updatedAt !== "string" || !operation.updatedAt) {
     throw new Error("Ungültige Antwort des Operationsregisters");
   }
+  let parsedAttempt: OrganizationBackupAttemptStatus | null = null;
+  if (backupAttempt !== null) {
+    if (!backupAttempt || typeof backupAttempt !== "object" || operation.kind !== "move" ||
+        !("state" in backupAttempt) || !("failureCode" in backupAttempt)) {
+      throw new Error("Ungültige Antwort des Operationsregisters");
+    }
+    if (backupAttempt.state === "failed" && operation.state === "recovery_required" &&
+        typeof backupAttempt.failureCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(backupAttempt.failureCode)) {
+      parsedAttempt = { state: "failed", failureCode: backupAttempt.failureCode };
+    } else if ((backupAttempt.state === "intent" || backupAttempt.state === "recorded") && backupAttempt.failureCode === null) {
+      parsedAttempt = { state: backupAttempt.state, failureCode: null };
+    } else throw new Error("Ungültige Antwort des Operationsregisters");
+  }
   return { operation: {
     id: operation.id, kind: operation.kind, initiatorId: operation.initiatorId,
     state: operation.state, createdAt: operation.createdAt, updatedAt: operation.updatedAt
-  } };
+  }, backupAttempt: parsedAttempt };
 }
 export type BackupStatus = { directory: string; operation: "backup" | "restore" | null; dirty: boolean; lastBackupAt: string | null; lastBackupName: string | null; lastError: string | null };
 export type RestoreResult = { restored: boolean; safetyBackup: string; restartRequired: boolean; warning?: string };
@@ -225,8 +322,20 @@ export function tourResource(albumId: string, suffix = "", tourId?: string | nul
 export const api = {
   publicConfig: () => request<{ immichWebUrl: string | null; sharingEnabled: boolean; komootDefault: "embed" | "local" }>("/api/config"),
   albumOrganizationStatus: () => request<AlbumOrganizationStatus>("/api/admin/album-organization/status"),
+  organizationAlbumInventory: async (albumId: string) => parseOrganizationAlbumInventory(
+    await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/inventory`), albumId
+  ),
   postgresTools: async () => parsePostgresTools(await request<unknown>("/api/admin/album-organization/postgres-tools")),
   albumOrganizationOperation: async () => parseOrganizationOperationResponse(await request<unknown>("/api/admin/album-organization/operation")),
+  organizationFolderRoots: async () => parseFolderRoots(await request<unknown>("/api/admin/album-organization/folder-roots")),
+  organizationFolders: async (rootId: string, segments: string[]) => {
+    const query = new URLSearchParams({ rootId, segments: JSON.stringify(segments) });
+    return parseFolderListing(await request<unknown>(`/api/admin/album-organization/folders?${query}`), rootId, segments);
+  },
+  organizationFolderCapacity: async (rootId: string, segments: string[]) => {
+    const query = new URLSearchParams({ rootId, segments: JSON.stringify(segments) });
+    return parseFolderCapacity(await request<unknown>(`/api/admin/album-organization/folder-capacity?${query}`), rootId, segments);
+  },
   settings: () => request<{ settings: AppSettings; backup: BackupStatus }>("/api/settings"),
   saveSettings: (settings: AppSettings) => request<{ settings: AppSettings; backup: BackupStatus }>("/api/settings", { method: "PUT", body: JSON.stringify(settings) }),
   backups: () => request<{ items: BackupInfo[]; status: BackupStatus }>("/api/backups"),

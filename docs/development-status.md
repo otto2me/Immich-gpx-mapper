@@ -54,6 +54,52 @@ stehen in [Umsetzungsplan: Alben und Ordner verwalten](album-folder-implementati
 Die Funktionen zum Verschieben, Erstellen und Wiederherstellen von Immich-
 Alben sind noch nicht implementiert.
 
+Die interne Konfliktberechnung verlangt für eine Entscheidung inzwischen
+den vollständigen angezeigten Stand der Ziel- und Albumzuordnungen. Werden
+bei einer erneuten Berechnung andere Zuordnungen geliefert, wird die
+Entscheidung abgelehnt. Ein weiterer isolierter Abgleich meldet belegte
+geplante Dateiziele und verweigert unvollständige Beobachtungen. Beide
+Bausteine sind noch nicht an eine Vorschau oder Ausführung angeschlossen
+und garantieren weder aktuelle Daten noch unveränderte Zielpfade.
+Ein interner Abgleich leitet die Konflikte außerdem aus je einer übergebenen
+Bestandsaufnahme pro ausgewähltem Album ab; fehlende oder doppelte Aufnahmen
+werden abgewiesen. Ein gemeinsames künstliches Asset zweier Alben wurde mit
+einer isolierten Immich-Testinstanz geprüft. Die Herkunft und Aktualität
+der Aufnahmen sowie Albumzuordnungen außerhalb der Auswahl muss der spätere
+Aufrufer gesondert absichern.
+Ein weiterer Lesebaustein sammelt für Immich 3.3.5 Album-Asset-IDs
+über den persönlichen Key und prüft Seitenfolge, Dubletten, Anzahl und
+erneute Albummetadaten. Die Albumansicht bietet Administratoren eine
+explizit gestartete, rein lesende Bestandsprüfung; die Admin-API gibt nur
+Albumkennung und Anzahl zurück. Die Prüfung ist auf 100.000 Assets pro
+Album begrenzt und erzeugt keine atomare Aufnahme oder Move-Vorschau.
+Neben simulierten mehrseitigen Antworten wurden ein leeres und ein mit einem
+künstlichen Bild befülltes Album sowie fehlendes Albumleserecht in einer
+isolierten Immich-Testinstanz geprüft. Ein weiterer Lauf prüfte 1.001
+synthetische Asset-Zeilen über mehrere echte API-Seiten; für 1.000 davon
+gab es keine Bilddateien.
+
+Ein interner Datei-Fingerabdruckbaustein prüft bereits geöffnete reguläre
+Dateien stückweise und erkennt während der Prüfung feststellbare Änderungen.
+Er kann Beobachtungen für die bestehende Recovery-Klassifikation liefern,
+öffnet aber keine Pfade und beweist weder deren unveränderte Zuordnung noch
+eine externe Schreibsperre. Der Metadatenvergleich erkennt insbesondere bei
+grober Zeitstempelauflösung nicht zwangsläufig jede parallele Änderung. Er
+ist nicht an produktive Aktionen angebunden.
+
+Im Ordnerbrowser kann ein Administrator für die vorläufige Auswahl nun den
+verfügbaren Dateisystem-Speicherplatz rein lesend abfragen. Die API validiert
+die freigegebene Wurzel und öffnet den Ordner erneut ohne Symlink- oder
+Mount-Ausbruch. Die Anzeige ist keine Reservierung oder Schreibfreigabe;
+Quotas, Schreibrechte und der erforderliche Platz werden nicht geprüft.
+Tests mit künstlichen Daten decken insbesondere Administratorzugriff,
+ungültige Pfade, Symlinks, Mount-Grenzen und die Anzeige ab.
+Ein weiterer interner Linux-Baustein prüft einzelne Dateizielnamen relativ zu
+einem bereits geöffneten Verzeichnis. Existierende Einträge einschließlich
+defekter Symlinks werden als belegt erkannt; Lesefehler führen nicht zu einer
+„frei“-Meldung. Die Prüfung ist noch nicht mit der Vorschau verbunden und
+ersetzt weder eine externe Schreibsperre noch eine spätere erneute Prüfung.
+
 Die erste Repository-/Upstream-Bestandsaufnahme vom 30.11.2026 ist im
 Umsetzungsplan festgehalten. Wiederverwendbar sind bestehende Admin-
 Berechtigungsprüfungen, persönliche Immich-Keys und Fastify-Testmuster.
@@ -106,6 +152,201 @@ Der Einstieg wurde aus den Einstellungen in das geöffnete Album verlegt.
 Mit künstlichen Daten wurden Albumansicht, Direktlink, Browser-Zurück,
 Abmeldung und Nicht-Admin-Ansicht sowie das Layout bei 390 Pixeln geprüft.
 
+Die Albumansicht bietet einen rein lesenden Ordnerbrowser für explizit über
+`ORGANIZATION_ROOTS` konfigurierte Wurzeln. Standardmäßig gibt es keine
+Freigaben. Die Admin-API zeigt keine konfigurierten Serverpfade; Navigation
+unter Linux verwendet Verzeichnisdeskriptoren und überschreitet keine
+untergeordneten Mount-Grenzen. Die Auswahl ist flüchtig und weder eine
+Vorschau noch eine Freigabe zur Ausführung. Schreibbarkeit, Kapazität und
+Library-Zuordnung werden noch nicht geprüft. Die Konfigurations- und
+Betriebsgrenzen sind in der README beschrieben.
+
+Mit künstlichen Daten wurden die mobile Ansicht, Tastaturnavigation, Auswahl,
+Rücknavigation und eine gesperrte Mount-Grenze im Browser geprüft. In einem
+netzwerkisolierten Linux-Container wurden unter anderem Symlink-Wechsel,
+Mount-Grenzen und fehlende Leserechte ohne produktive Mounts getestet.
+Nach einem Lesefehler bleibt der zuletzt angezeigte Ordner navigierbar; die
+maximale Navigationstiefe von 64 Segmenten wird in der Oberfläche angezeigt.
+Beide Fälle wurden mit künstlichen API-Antworten im Browser geprüft.
+Der lokale Build und Typecheck bestanden; von 101 Tests liefen 96 erfolgreich,
+fünf Linux-spezifische Tests wurden unter Windows übersprungen und im
+isolierten Linux-Container zusätzlich erfolgreich ausgeführt.
+
+Ein interner, rein berechnender Baustein erkennt identische geplante
+Dateiziele einschließlich Sidecars. Er ist nicht an die Oberfläche oder
+Ausführung angeschlossen und ersetzt keine Prüfung bestehender Dateien,
+kanonischer Pfade oder Dateisystemeigenschaften.
+
+Ein Move-Registereintrag kann vor seinen Journal-Schritten eine dauerhafte
+Backup-Absicht und danach eine eindeutige Referenz mit Archiv-ID, Größe und
+SHA-256 aufnehmen. Solange die Absicht offen oder fehlgeschlagen ist, sind
+weitere Schritte gesperrt; Fehler und Recovery-Zustand werden atomar
+gespeichert. Vorgänge mit Backup-Versuch können mangels Abschluss- und
+Bereinigungsprüfung noch nicht abgeschlossen werden. Identische Wiederholungen
+sind idempotent; spätere oder widersprüchliche Zuordnungen werden abgewiesen.
+Die Werte sind bislang ungeprüfte Angaben eines internen Aufrufers. Es werden
+weder Backups erstellt noch wiederhergestellt; die Referenz ist keine
+Freigabe und wird für Vorgänge ohne Backup-Versuch noch nicht erzwungen.
+Die Admin-Status-API liest Operations- und Backupstatus in einem konsistenten
+Register-Snapshot. Die Albumansicht und der Importbereich in den Einstellungen
+zeigen offene, fehlgeschlagene oder lediglich registrierte Backup-Versuche
+an, ohne eine Wiederherstellbarkeit zu behaupten. Diese drei Meldungen und
+die gesperrten Sicherungs-/Importaktionen wurden mit künstlichen Antworten
+im Browser geprüft.
+
+Der Betreiber hat für künftige Immich-Datenbankbackups einen eigenen
+Unterordner des vorhandenen Mapper-Sicherungsordners und die bestehende
+Backup-Passphrase gewählt. Die Sicherungen und ihre Aufbewahrungsregeln
+bleiben von Mapper-ZIPs getrennt. Produktives Backup oder Deployment wurde
+dadurch nicht freigegeben.
+
+Ein isolierter Linux-Ablauf streamt synthetische Daten verschlüsselt in ein
+bereits geöffnetes Verzeichnis, synchronisiert und veröffentlicht das
+Ergebnis ohne Überschreiben und registriert nach Authentisierung eine
+Journalreferenz. Quellabschluss, Sync- und Journalfehler sowie Prozessenden
+werden mit künstlichen Daten im netzwerkisolierten Container getestet.
+Der Ablauf ist nicht mit `pg_dump`, einem konfigurierten Backup-Verzeichnis,
+UI oder Restore verbunden. Insbesondere sind Quellprozess-Erfolg,
+NAS-Dateisystemsemantik und Wiederherstellbarkeit noch nachzuweisen. Ein
+separater Verzeichnisbaustein prüft Eigentümer, restriktive Rechte,
+Symlink- und Mount-Grenzen des vorgesehenen Unterordners; die
+Backup-Wurzel und ihre Vorfahren bleiben vertrauenswürdige Konfiguration.
+Ein separater `pg_dump`-Prozessbaustein verwendet keine Shell, keine
+Passwörter in Argumenten und nur explizite libpq-Umgebungswerte. Tests mit
+synthetischen Prozessen prüfen unter anderem einen fehlerhaften Exit nach
+erfolgreicher Datenlieferung und die erzwungene Beendigung. Ein isolierter
+PostgreSQL-16-Test (`backend/test/isolated-postgres-encrypted.sh`) hat einen
+echten Dump über einen internen Orchestrierungsbaustein verschlüsselt
+abgelegt, authentifiziert und in eine
+zweite synthetische Datenbank zurückgesichert. Dieselbe Probe lief auch mit
+einem frisch migrierten synthetischen Immich-3.3.5-Schema und prüfte nach
+Restore Migrationsanzahl sowie Asset-, Library- und Sidecarreferenzen.
+Ein künstliches Original und Sidecar wurden dabei verschoben und nach dem
+Restore in eine zweite Testdatenbank manuell zurückgeführt und geprüft.
+Das ist keine implementierte journalgesteuerte Recovery.
+Ein ergänzender Test im migrierten synthetischen Immich-Schema beendete
+den PostgreSQL-Testclient nach mehreren Updates vor dem Commit mit
+`SIGKILL`. Nach dem Ende der Serversitzung waren die ursprünglichen Asset-,
+Library- und Sidecarwerte unverändert. Dieser Test prüfte weder einen Abbruch
+während oder nach dem Commit noch die Koordination mit dem Mapper-Journal.
+Separat wurde der Testprozess nach dem journalisierten Umbenennen einer
+künstlichen tmpfs-Datei und der Datenbankabsicht, nach einem erfolgreich
+beantworteten synthetischen Commit und nach Journalbestätigung mit `SIGKILL`
+beendet. Das erneut geöffnete tmpfs-Journal, die Dateievidenz und drei
+PostgreSQL-Werte wurden verglichen; der Operationsabschluss blieb gesperrt.
+Die Sidecar-Datei wurde dabei nur als Datenbankwert simuliert. Ein verlorenes
+Commit-Ergebnis, ein NFS-Ausfall oder eine automatische Recovery wird damit
+nicht nachgewiesen.
+Ein interner Diagnosebaustein kann gelieferte Datei- und
+Datenbankbeobachtungen den Schritten eines Journals zuordnen und in dessen
+Reihenfolge klassifizieren. Fehlende oder widersprüchlich zugeordnete
+Beobachtungen werden abgelehnt. Er führt keine Recovery aus und beurteilt
+keinen Gesamtzustand; spätere Schritte können Einzelbefunde beeinflussen.
+Der Dump lief dort mit einer separaten künstlichen Backup-Leserolle ohne
+Superuser- und Tabellenschreibrechte; der Restore nutzte eine getrennte
+privilegierte Testidentität. Ein künstliches PostgreSQL-Large-Object wurde
+ohne Leserecht ausdrücklich abgewiesen: Der Backupablauf registrierte keinen
+fertigen Dump und markierte Recovery. Mit einem synthetischen Leserecht
+wurde das Objekt anschließend gesichert und separat wiederhergestellt.
+Dies ist kein Nachweis vollständiger
+Datenbankgleichheit, minimaler Rechte für andere Datenbestände oder
+Versionen, einer produktiven Recovery oder der Dateiwiederherstellung. Der reale
+Dump-Aufruf ist noch nicht mit dem produktiven Ablauf, der Konfiguration
+oder der Benutzeroberfläche verdrahtet. Eine fehlgeschlagene
+Prozessbereinigung markiert den Vorgang für Recovery, auch wenn bereits
+eine Backupreferenz registriert wurde.
+Die externe Immich-Wartung soll laut Betreiberentscheidung manuell erfolgen,
+nicht über eine automatische Docker-Steuerung des Mappers. Für den
+Heimbetrieb wurde ein deutlicher Hinweis mit ausdrücklicher Bestätigung
+gewählt; nach Unterbrechung oder Neustart ist vor Recovery-Aktionen eine
+erneute Bestätigung vorgesehen. Dies ist kein technischer Nachweis einer
+externen Schreib-/Scan-Sperre; gleichzeitige Änderungen können Dateien und
+Datenbank inkonsistent machen. Die Bestätigung und die übrigen Sicherheits-
+und Recovery-Voraussetzungen sind noch nicht vollständig implementiert.
+Produktive Schreib- und Restore-Aktionen bleiben deshalb gesperrt.
+Die integrierte Immich-Machine-Learning-Komponente für Gesichtserkennung
+und ihre Jobs müssen im manuellen Wartungsablauf mit berücksichtigt werden;
+weitere direkte Datenbankzugriffe sind dadurch nicht ausgeschlossen.
+Die vom Betreiber gezeigten weiteren Dienste Deduper, Places und Power Tools
+und ihre Abhängigkeiten sind ebenfalls zu berücksichtigen. Ihre tatsächlichen
+Zugriffswege und mögliche weitere Clients sind noch nicht geklärt; Namen
+allein belegen keinen direkten Datenbankzugriff. Eine freigegebene
+Metadatenaufnahme zeigte alle neun gezeigten Container im selben Docker-Netz
+und jeweils mindestens einen schreibbaren Mount; dies belegt weder tatsächliche
+DB-Zugriffe noch Schreibzugriffe auf Immich-Dateien. Die Prüfung enthielt
+keine persönlichen Dateipfade oder Zugangsdaten. Eine freigegebene lesende
+Momentaufnahme der PostgreSQL-Verbindungen zeigte zwölf inaktive Client-
+Verbindungen vom Immich-Server und keine weiteren Client-Verbindungen. Sie
+belegt weder das künftige Verhalten der weiteren Dienste noch eine
+dauerhafte Wartungssperre.
+Als weitere mögliche Zugriffsquellen wurden auch NAS-Dateifreigaben und
+Backup-/Synchronisierungsprogramme genannt; deren tatsächlicher Zugriff
+auf die Fotoordner ist noch zu klären. Die Auswahl enthielt zugleich „keine
+weiteren Zugriffe“ und kann daher nicht als vollständige Bestandsaufnahme
+gewertet werden.
+Der Betreiber gab für das Synology-NAS an, dass bekannte Geräte und
+Programme nur manuell angehalten werden können. Eine unabhängig überprüfbare
+dauerhafte externe Schreibsperre wird dadurch nicht nachgewiesen; der
+Betreiber hat das manuelle Modell mit entsprechendem Risikohinweis gewählt.
+Produktive Moves, dafür vorgesehene integrierte Backups und Restores bleiben
+bis zur Erfüllung der übrigen Voraussetzungen gesperrt.
+Das bisher verwendete SSH-Ziel meldete bei einer anschließend freigegebenen
+Metadatenprüfung allerdings Debian und `systemd`; die erwarteten
+Synology-Werkzeuge waren dort nicht sichtbar. Die Beziehung zwischen diesem
+Docker-Host und dem genannten Synology-NAS wurde vom Betreiber geklärt:
+Immich läuft in Docker auf einem Proxmox-Server, die Bilder liegen auf dem
+Synology-NAS. Der Betreiber nennt NFS als Dateisystemeinbindung; Version,
+Mount-Optionen sowie Betriebs- und Recovery-Semantik sind noch nicht geprüft.
+Ein ausdrücklich freigegebener, separater NFS-Testbereich meldete NFS 4.1.
+Ein vom künstlichen Testcontainer unter Mapper-Identität mit `0700`
+erstellter Unterordner erschien mit `0777` und anderem Eigentümer; der Test
+brach vor Erstellung von Dateien ab. Der Betreiber stellte klar, dass der
+bereits eingebundene Testordner verwendet werden soll; seine gezeigte NFS-
+Regel nennt eine Zuordnung aller Benutzer zu einem Admin-Konto sowie
+asynchronen Betrieb. Eine weitere Probe mit ausschließlich künstlichen,
+nicht vertraulichen Dateien bestand auf diesem Mount: exklusive Anlage,
+Kollisionsabwehr, Hardlink und Sync im Normalbetrieb. Die beiden eigens
+erzeugten Testunterordner wurden entfernt. Die Prüfung belegt weder private
+Zugriffskontrolle noch Stromausfallsicherheit oder Recovery.
+Auf demselben NFS-Testmount wurden mit künstlichen Dateien zusätzlich
+Zielnamen- und Datei-Evidenz sowie das Wiederöffnen eines lokalen
+tmpfs-Journals nach gezielten abrupten Kindprozessenden geprüft. Das
+Journal blieb bei nicht eindeutig bestätigten Schritten offen. Die Tests
+belegen keine automatische Recovery und simulieren keinen Host- oder
+NAS-Ausfall und keine unterbrochene NFS-Verbindung.
+Die nachträglich gezeigte Synology-Testfreigabe ist eine andere Freigabe als
+der bisher verwendete Testordner und auf dem Docker-Host noch nicht als
+NFS-Mount sichtbar. Ihre NFS-Regel zeigt „Keine Zuordnung“ und aktivierten
+asynchronen Betrieb; sie ist für den Test nicht erforderlich. Ein
+Normalbetriebs-`fsync` allein belegt keine Beständigkeit nach Stromausfall.
+Die Prüfung war keine vollständige Dienst- oder Aufgabeninventur und erlaubt
+keine Rückschlüsse auf Synology-Dienste.
+Eine ausdrücklich freigegebene Metadatenprüfung ergab: Mapper und PostgreSQL
+teilen sich ein Docker-Netz und die konfigurierte UID/GID; ein gemeinsamer
+PostgreSQL-Socket-Mount ist derzeit nicht eingerichtet. Ein separater
+synthetischer Test demonstrierte einen Dump über einen lesend
+eingebundenen Socket ohne Netzwerk, auch mit den unprivilegierten UID/GID
+der Zielkonfiguration. Der Betreiber hat einen dedizierten Unix-Socket als
+zukünftigen Verbindungsweg gewählt. Mounts, Backup-Leserolle und
+Passwortdatei sind produktiv noch nicht eingerichtet; Produktionsrechte und
+Passwortauthentisierung bleiben ungeprüft.
+Die aktuelle vollständige Windows-Testsuite umfasst 135 Tests: 109 bestanden,
+26 plattformspezifische Fälle wurden übersprungen. Die zusätzlichen
+Linux-Tests für den überwachten Prozess und seine Bereinigung bestanden im
+isolierten Container; der Projekt-Build, Frontend-Typecheck und
+`git diff --check` waren erfolgreich.
+
+Für bereits geöffnete Dateien gibt es zusätzlich einen isolierten,
+stückweisen Größen- und SHA-256-Vergleich, der erkannte Änderungen während
+des Lesens und Abbrüche ablehnt. Tests verwenden synthetische Dateien.
+Pfadschutz, Archivformat und Wiederherstellbarkeit prüft er nicht; ein
+Lesezugriff kann die Zugriffszeit ändern. Auch diese Prüfung ist noch nicht
+an Backup-Erstellung oder Restore angeschlossen. Die Integritätstests
+bestanden zusätzlich im netzwerkisolierten Linux-Container. Synthetische
+Prozessabbrüche nach Absicht, Teil- und vollständigem Schreiben sowie
+Referenzregistrierung zeigen die jeweiligen offenen Register- und
+Dateizustände; sie beweisen keine Stromausfallsicherheit oder Wiederherstellung.
+
 Ein isolierter Baustein für ein dauerhaftes Operationsregister verwendet eine
 separate SQLite-Datei in `DATA_DIR` und lässt höchstens einen ungelösten Move-
 oder Creator-Eintrag zu. Tests prüfen getrennte Verbindungen, abruptes
@@ -115,7 +356,7 @@ zeigen ungelöste Einträge auch bei nicht erreichbarem Immich. Ein als laufend
 registrierter Vorgang wird nicht automatisch als aktiv oder abgebrochen
 interpretiert. Die Warnung und die gleichzeitige Immich-Fehlermeldung wurden
 mit künstlichen Daten bei 390 Pixeln im Browser geprüft. Der Baustein enthält
-kein Asset-Journal. Ein ungelöster Eintrag blockiert reguläre Mapper-
+noch kein vollständiges Move-Journal. Ein ungelöster Eintrag blockiert reguläre Mapper-
 Schreibanfragen, neue Mapper-Sicherungen sowie Album- und Thumbnail-GET-/HEAD-
 Anfragen mit internen Metadatenänderungen; die Einstellungen bleiben für die
 Statusanzeige erreichbar. Laufende Album-Metadatenabfragen verhindern
@@ -138,6 +379,49 @@ Dies ist noch keine vollständige Wartungssperre: Mehrprozessbetrieb und
 Immich-Schreibprozesse sind nicht koordiniert. Datenbank- und Datei-
 Wiederherstellung, Wartung und Sicherung des Registers bleiben offen; es gibt
 weiterhin keine freigegebenen Immich-Schreibaktionen.
+
+Ein isolierter Dateischritt-Journalbaustein speichert pro Move-Operation
+Asset- und Album-IDs, Dateityp, Pfade, Library-IDs, Größe und SHA-256 sowie
+Absicht und ausdrücklich gemeldetes Ergebnis. Ein ungeklärter Schritt
+überlebt Prozessende; sobald Dateischritte existieren, bleibt der
+Operationsabschluss auch bei bestätigten Schritten gesperrt, bis eine
+vollständige Abschlussprüfung implementiert ist. Identische
+Wiederholungen sind idempotent, widersprüchliche werden abgewiesen. Das
+Journal kann einen strukturierten Fehlercode atomar mit dem Wechsel in den
+Recovery-Zustand speichern; ein injizierter
+Fehler beim Zustandswechsel prüft den Rollback beider Änderungen. Tests
+beenden einen Prozess vor und nach der Journalabsicht, nach einem Rename
+einer künstlichen Datei und nach Bestätigung. Sie prüfen den Zustand nach
+Neustart, implementieren aber keine automatische Wiederherstellung.
+Das Register prüft die tatsächlichen Dateien
+nicht und ist nicht an eine Move-
+oder Recovery-Engine angeschlossen. Backup-Verknüpfung,
+detaillierte Fehlerdiagnose und Nachweis eines vollständigen Rollbacks bleiben offen.
+
+Ein isolierter Berechnungsbaustein ordnet gelieferte Datei-Beobachtungen
+anhand der im Journal gespeicherten Größe und SHA-256 ein. Mehrdeutige,
+abweichende oder fehlende Beobachtungen führen zu keiner automatischen
+Entscheidung. Tests decken alle Kombinationen der Beobachtungstypen und ein
+Rename mit künstlichen Dateien ab. Der Baustein liest selbst keine Dateien,
+prüft weder Pfadfreigaben noch spätere Schritte und verändert keinen
+Journalzustand; er ist nicht an API, UI oder Recovery angeschlossen.
+
+Ein weiterer isolierter Baustein ordnet gelieferte Datenbankfeldwerte als
+Vorher-, Nachher-, gemischten, abweichenden oder nicht verfügbaren Zustand
+ein und lehnt unvollständige oder widersprüchliche Eingaben ab. Er liest
+keine Datenbank und belegt weder einen Commit noch einen Restore.
+Ein neuer interner DB-Journalbaustein speichert geplante Feldänderungen
+atomar und verhindert parallele ungeklärte Datei- und Datenbankschritte.
+Eine synthetische, separate SQLite-Datenbank testet Prozessabbrüche vor und
+nach Commit; ein Commit ohne Journalbestätigung bleibt ungeklärt. Der
+Abschluss bleibt bei vorhandenen Datei- oder DB-Schritten immer gesperrt.
+Die Auflösung beruht ausschließlich auf Angaben des internen Aufrufers und
+ist kein Commitnachweis. Neue Datei- und DB-Absichten werden mit einer
+gemeinsamen Reihenfolge atomar gespeichert. Alte Schritte ohne diese
+Reihenfolge bleiben einzeln lesbar, sperren aber weitere Absichten; eine
+Reihenfolge wird nicht geraten. Die Reihenfolge enthält keine Historie
+der Bestätigungen oder tatsächlichen externen Änderungen. Echte PostgreSQL-
+Prüfungen, Backup-Verknüpfung und Recovery-Engine fehlen weiterhin.
 
 Für die spätere Vorschau existiert ein isolierter, deterministischer
 Berechnungsbaustein für Asset-Zielkonflikte mit expliziter Ziel- oder

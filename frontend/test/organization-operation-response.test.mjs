@@ -4,13 +4,25 @@ import { parseOrganizationOperationResponse, parsePostgresTools } from "../src/l
 
 test("operation status rejects malformed or ambiguous responses", () => {
   const operation = { id: "op", kind: "move", initiatorId: "admin", state: "running", createdAt: "today", updatedAt: "today" };
-  assert.deepEqual(parseOrganizationOperationResponse({ operation: null }), { operation: null });
-  assert.deepEqual(parseOrganizationOperationResponse({ operation }), { operation });
+  assert.deepEqual(parseOrganizationOperationResponse({ operation: null, backupAttempt: null }), { operation: null, backupAttempt: null });
+  assert.deepEqual(parseOrganizationOperationResponse({ operation, backupAttempt: null }), { operation, backupAttempt: null });
+  for (const backupAttempt of [{ state: "intent", failureCode: null }, { state: "recorded", failureCode: null }]) {
+    assert.deepEqual(parseOrganizationOperationResponse({ operation, backupAttempt }), { operation, backupAttempt });
+  }
+  const recovery = { ...operation, state: "recovery_required" };
+  const failed = { state: "failed", failureCode: "DUMP_FAILED" };
+  assert.deepEqual(parseOrganizationOperationResponse({ operation: recovery, backupAttempt: failed }), { operation: recovery, backupAttempt: failed });
   for (const response of [
-    null, {}, { operation: false }, { operation: "" }, { operation: {} },
-    { operation: { ...operation, state: "completed" } },
-    { operation: { ...operation, kind: "other" } },
-    { operation: { ...operation, id: "" } }
+    null, {}, { operation: null }, { operation: false, backupAttempt: null }, { operation: "", backupAttempt: null }, { operation: {}, backupAttempt: null },
+    { operation: { ...operation, state: "completed" }, backupAttempt: null },
+    { operation: { ...operation, kind: "other" }, backupAttempt: null },
+    { operation: { ...operation, id: "" }, backupAttempt: null },
+    { operation: null, backupAttempt: failed },
+    { operation: { ...operation, kind: "creator" }, backupAttempt: failed },
+    { operation, backupAttempt: failed },
+    { operation: recovery, backupAttempt: { state: "failed", failureCode: "bad code" } },
+    { operation, backupAttempt: { state: "intent", failureCode: "ERROR" } },
+    { operation, backupAttempt: { state: "unknown", failureCode: null } }
   ]) {
     assert.throws(() => parseOrganizationOperationResponse(response), /Ungültige Antwort/);
   }

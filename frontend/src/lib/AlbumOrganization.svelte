@@ -1,16 +1,41 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type AlbumOrganizationStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
+  import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
+  import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
 
+  let { albumId }: { albumId: string } = $props();
   let loading = $state(true);
   let error = $state("");
   let status = $state<AlbumOrganizationStatus | null>(null);
   let operationLoading = $state(true);
   let operationError = $state("");
   let operation = $state<UnresolvedOrganizationOperation | null>(null);
+  let backupAttempt = $state<OrganizationBackupAttemptStatus | null>(null);
   let toolsLoading = $state(true);
   let toolsError = $state("");
   let tools = $state<{ dump: PostgresToolStatus; restore: PostgresToolStatus } | null>(null);
+  let roots = $state<FolderRoot[] | null>(null);
+  let folderLoading = $state(false);
+  let folderError = $state("");
+  let listing = $state<FolderListing | null>(null);
+  let selected = $state<{ rootId: string; segments: string[] } | null>(null);
+  let capacityLoading = $state(false);
+  let capacityError = $state("");
+  let capacityBytes = $state<string | null>(null);
+  let inventoryLoading = $state(false);
+  let inventoryError = $state("");
+  let inventoryCount = $state<number | null>(null);
+
+  async function checkAlbumInventory() {
+    inventoryLoading = true;
+    inventoryError = "";
+    inventoryCount = null;
+    try {
+      inventoryCount = (await api.organizationAlbumInventory(albumId)).assetCount;
+    } catch (reason) {
+      inventoryError = reason instanceof Error ? reason.message : "Albumbestand konnte nicht geprüft werden";
+    } finally { inventoryLoading = false; }
+  }
 
   async function loadImmichStatus() {
     loading = true;
@@ -29,8 +54,11 @@
     operationLoading = true;
     operationError = "";
     operation = null;
+    backupAttempt = null;
     try {
-      operation = (await api.albumOrganizationOperation()).operation;
+      const result = await api.albumOrganizationOperation();
+      operation = result.operation;
+      backupAttempt = result.backupAttempt;
     } catch (reason) {
       operationError = reason instanceof Error ? reason.message : "Operationsstatus konnte nicht geladen werden";
     } finally {
@@ -55,12 +83,64 @@
     await Promise.all([loadImmichStatus(), loadOperation(), loadTools()]);
   }
 
-  onMount(() => { void load(); });
+  async function loadRoots() {
+    folderLoading = true;
+    folderError = "";
+    roots = null;
+    listing = null;
+    selected = null;
+    capacityError = "";
+    capacityBytes = null;
+    try { roots = await api.organizationFolderRoots(); }
+    catch (reason) { folderError = reason instanceof Error ? reason.message : "Ordnerfreigaben konnten nicht geladen werden"; }
+    finally { folderLoading = false; }
+  }
+
+  async function browse(rootId: string, segments: string[]) {
+    folderLoading = true;
+    folderError = "";
+    listing = null;
+    selected = null;
+    capacityError = "";
+    capacityBytes = null;
+    try { listing = await api.organizationFolders(rootId, segments); }
+    catch (reason) {
+      folderError = reason instanceof Error ? reason.message : "Ordner konnte nicht gelesen werden";
+    } finally { folderLoading = false; }
+  }
+
+  function chooseFolder() {
+    if (listing) {
+      selected = { rootId: listing.rootId, segments: [...listing.segments] };
+      capacityError = "";
+      capacityBytes = null;
+    }
+  }
+
+  async function checkCapacity() {
+    if (!selected) return;
+    capacityLoading = true;
+    capacityError = "";
+    capacityBytes = null;
+    try {
+      const result = await api.organizationFolderCapacity(selected.rootId, selected.segments);
+      capacityBytes = result.availableBytes;
+    } catch (reason) {
+      capacityError = reason instanceof Error ? reason.message : "Kapazität konnte nicht geprüft werden";
+    } finally { capacityLoading = false; }
+  }
+
+  onMount(() => { void load(); void loadRoots(); });
 </script>
 
 <section class="organization" aria-labelledby="organization-title">
   <h2 id="organization-title">Alben organisieren</h2>
-  <p>Die Ordnerverwaltung wird vorbereitet. Der angezeigte Status gilt für die Immich-Verbindung, nicht nur für dieses Album. Es können hier noch keine Änderungen an Immich oder Dateien vorgenommen werden.</p>
+  <p>Die Ordnerverwaltung wird vorbereitet. Der Verbindungsstatus gilt für die Immich-Instanz; die Bestandsprüfung unten betrifft dieses Album. Es können hier noch keine Änderungen an Immich oder Dateien vorgenommen werden.</p>
+  <div class="operation-warning">
+    <strong>Vorgesehene manuelle Wartung</strong>
+    <p>Vor einem späteren Verschieben oder Wiederherstellen müssen Immich-Schreibzugriffe und -Jobs, Scans sowie andere Programme und Geräte mit Schreibzugriff angehalten werden. Auch geplante Backups, Synchronisationen und automatische Neustarts berücksichtigen. Bis zur abgeschlossenen Wiederherstellung keine betroffenen Dateien bearbeiten.</p>
+    <p>Der Mapper kann diese externen Zugriffe nicht sperren oder ihre Abwesenheit sicher nachweisen. Gleichzeitige Änderungen können Datenbank und Dateien in einen widersprüchlichen Zustand bringen. Eine ausdrückliche Bestätigung wird vor einer späteren Ausführung erforderlich sein; aktuell ist keine Ausführung verfügbar.</p>
+  </div>
   {#if operationLoading}
     <p role="status">Operationsregister wird geladen ...</p>
   {:else if operationError}
@@ -71,6 +151,7 @@
       <p>{operation.kind === "move" ? "Album-Move" : "Ordner zu Alben"} · ID: {operation.id}</p>
       <p>{operation.state === "recovery_required" ? "Wiederherstellung erforderlich." : "Als laufend registriert; ob der Vorgang noch aktiv ist, wurde nicht geprüft."}</p>
       <p>Eintrag erstellt: {operation.createdAt} · Zuletzt geändert: {operation.updatedAt}</p>
+      {#if backupAttempt}<OrganizationBackupStatus attempt={backupAttempt} />{/if}
       <p>Keine automatische Wiederaufnahme oder Rücksetzung verfügbar. Den Eintrag und die zugehörigen Daten nicht manuell löschen. Der Status ist auch in den Einstellungen unter „Sicherung importieren“ sichtbar.</p>
     </div>
   {:else}
@@ -104,6 +185,63 @@
     </p>
   {/if}
   <button type="button" disabled={loading || operationLoading || toolsLoading} onclick={load}>Status erneut prüfen</button>
+  <section class="folders" aria-labelledby="inventory-title">
+    <h3 id="inventory-title">Albumbestand prüfen</h3>
+    <p>Der Mapper liest die Asset-Zuordnungen dieses Albums mit deinem persönlichen Immich-API-Key. Es werden keine Dateien oder Datenbankeinträge verändert.</p>
+    <button type="button" disabled={inventoryLoading} onclick={checkAlbumInventory}>Albumbestand lesen</button>
+    {#if inventoryLoading}<p role="status">Albumbestand wird gelesen ...</p>{/if}
+    {#if inventoryError}<p class="error" role="alert">Albumbestand konnte nicht geprüft werden: {inventoryError}</p>{/if}
+    {#if inventoryCount !== null}
+      <p role="status">Bei dieser Prüfung erfasste Assets: {inventoryCount.toLocaleString("de-DE")}.</p>
+      <p>Die Prüfung ist keine atomare Momentaufnahme und kann gleichzeitige Änderungen übersehen. Immich-Filter oder fehlende Rechte können den erfassten Bestand einschränken. Dateipfade, Sidecars, Library-Zuordnung und Schreibrechte sind nicht geprüft; dies ist weder eine Move-Vorschau noch eine Freigabe.</p>
+    {/if}
+  </section>
+  <section class="folders" aria-labelledby="folder-title">
+    <h3 id="folder-title">Zielordner ansehen</h3>
+    <p>Nur freigegebene Ordner werden angezeigt. Die Auswahl ist vorläufig und wird nicht gespeichert; Vorschau, Schreibprüfung und Verschieben sind noch nicht verfügbar.</p>
+    {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
+    {#if folderLoading}<p role="status">Ordner werden geladen ...</p>{/if}
+    {#if roots && roots.length === 0}<p>Es sind keine Ordner freigegeben.</p>{/if}
+    {#if roots && roots.length > 0}
+      <p>Freigegebene Bereiche:</p>
+      <ul class="folder-list">
+        {#each roots as root (root.id)}
+          <li><button type="button" disabled={folderLoading || capacityLoading} onclick={() => browse(root.id, [])}>{root.label}</button></li>
+        {/each}
+      </ul>
+    {/if}
+    {#if listing}
+      <p class="folder-path">Aktueller Ordner: <strong>{roots?.find((root) => root.id === listing?.rootId)?.label ?? listing.rootId}{#each listing.segments as segment} / {segment}{/each}</strong></p>
+      <button type="button" disabled={folderLoading || capacityLoading || listing.segments.length === 0} onclick={() => listing && browse(listing.rootId, listing.segments.slice(0, -1))}>Übergeordneter Ordner</button>
+      {#if listing.entries.length === 0}
+        <p>Keine Unterordner verfügbar.</p>
+      {:else}
+        {#if listing.segments.length >= 64}<p>Die maximale Navigationstiefe ist erreicht.</p>{/if}
+        <ul class="folder-list">
+          {#each listing.entries as entry (entry.name)}
+            <li>
+              <button type="button" disabled={folderLoading || capacityLoading || !entry.available || listing.segments.length >= 64} onclick={() => listing && browse(listing.rootId, [...listing.segments, entry.name])}>{entry.name}</button>
+              {#if entry.reason === "unreadable"}<span> Nicht lesbar</span>{/if}
+              {#if entry.reason === "mount"}<span> Mount-Grenze</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <button type="button" disabled={folderLoading || capacityLoading} onclick={chooseFolder}>Diesen Ordner vorläufig auswählen</button>
+    {/if}
+    {#if selected}
+      <p role="status">Ordner vorläufig ausgewählt. Vor einer späteren Verwendung sind erneute Prüfungen erforderlich.</p>
+      <button type="button" disabled={folderLoading || capacityLoading} onclick={checkCapacity}>Verfügbaren Speicherplatz ansehen</button>
+      {#if capacityLoading}<p role="status">Speicherplatz wird geprüft ...</p>{/if}
+      {#if capacityError}<p class="error" role="alert">{capacityError}</p>{/if}
+      {#if capacityBytes !== null}
+        <p role="status">Laut Dateisystem verfügbar: {BigInt(capacityBytes).toLocaleString("de-DE")} Byte.
+          Momentaufnahme ohne Reservierung; Quotas, Schreibrechte und tatsächlicher Speicherbedarf sind nicht geprüft.
+          Diese Angabe ist keine Freigabe zum Verschieben.</p>
+      {/if}
+    {/if}
+    <p><button type="button" disabled={folderLoading || capacityLoading} onclick={loadRoots}>Freigaben erneut laden</button></p>
+  </section>
   <ul>
     <li><strong>Alben verschieben:</strong> Noch nicht verfügbar.</li>
     <li><strong>Ordner zu Alben:</strong> Noch nicht verfügbar.</li>
@@ -120,4 +258,7 @@
   .error { color: #a02727; }
   .operation-warning { padding: .8rem 1rem; border: 1px solid #b66b22; border-radius: .5rem; background: #fff7e8; overflow-wrap: anywhere; }
   .operation-warning p { margin: .5rem 0 0; }
+  .folders { margin-top: 1.5rem; border-top: 1px solid #d5dfd1; }
+  .folder-path, .folder-list, .folders p { overflow-wrap: anywhere; }
+  .folder-list li { margin: .4rem 0; }
 </style>
