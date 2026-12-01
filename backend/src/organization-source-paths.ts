@@ -85,6 +85,7 @@ export function findOrganizationSourcePathCollisions(
         !source.location.segments.every(validSegment) || !validSegment(source.location.name)) {
       throw new Error("Ungültige Quelldateizuordnung");
     }
+
     const { rootId, segments, name } = source.location;
     const directoryId = JSON.stringify([rootId, segments]);
     directories.set(directoryId, { rootId, segments: [...segments] });
@@ -95,4 +96,31 @@ export function findOrganizationSourcePathCollisions(
     if (!directory) throw new Error("Quellverzeichnis fehlt");
     return { ...directory, name: collision.name, assetIds: collision.files.map((file) => file.assetId) };
   });
+}
+
+export function resolveOrganizationTargetPaths(
+  roots: readonly OrganizationRoot[], mappings: readonly OrganizationSourceMapping[],
+  locations: readonly OrganizationSourceLocation[]
+): string[] {
+  resolveOrganizationSourcePaths(roots, mappings, []);
+  if (!Array.isArray(locations) || locations.length > 1000) {
+    throw new Error("Ungültige oder zu große Zieldateiauswahl");
+  }
+  const paths = locations.map((location) => {
+    if (!location || !validRootId(location.rootId) || !Array.isArray(location.segments) ||
+        location.segments.length > 64 || !location.segments.every(validSegment) || !validSegment(location.name)) {
+      throw new Error("Ungültige Zieldateizuordnung");
+    }
+    const mapping = mappings.find((item) =>
+      item.rootId === location.rootId && containsSegments(item.segments, location.segments));
+    if (!mapping) throw new Error("Für den Zieldateipfad fehlt eine eindeutige Immich-Zuordnung");
+    return `${mapping.immichPrefix}/${[...location.segments.slice(mapping.segments.length), location.name].join("/")}`;
+  });
+  const resolved = resolveOrganizationSourcePaths(roots, mappings, paths);
+  if (resolved.some((location, index) => location.rootId !== locations[index].rootId ||
+      location.name !== locations[index].name ||
+      JSON.stringify(location.segments) !== JSON.stringify(locations[index].segments))) {
+    throw new Error("Immich-Zieldateipfad stimmt nicht mit der Ordnerauswahl überein");
+  }
+  return paths;
 }

@@ -195,6 +195,18 @@ angelegt sein. `ORGANIZATION_SOURCE_MAPPINGS` muss zusätzlich auf den
 tatsächlichen synthetischen `originalPath`-Präfix der Immich-Testassets zeigen;
 der passende Präfix ist hier nicht geraten oder vorbefüllt.
 
+Die technische read-only Evidenzprüfung unterstützt auch externe
+NAS-Bibliotheken. Dafür muss die zugehörige Bibliothek vorhanden und nicht
+gelöscht sein, denselben Eigentümer wie das Asset haben und den kanonischen
+Originalpfad innerhalb eines ihrer gültigen Importpfade enthalten.
+Zusätzlich bleibt eine eindeutige, freigegebene Quellpfadzuordnung erforderlich;
+unbekannte Pfade werden nicht automatisch eingebunden. Offline-, Papierkorb-
+und andere unsichere Zustände bleiben blockiert. Die Prüfung kontrolliert
+Bibliotheksdaten vor und nach dem Lesen auf Änderungen. Sie ist keine
+Move-Freigabe: Ziel-Library, Importpfade und Ausschlussmuster am Ziel sowie
+die Koordination späterer Scans müssen vor einer Ausführung separat geprüft
+werden. Ein erfolgreiches Quell-Fingerprinting erlaubt keinen Scan oder Move.
+
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig
 50 GB, einstellbar von 1 bis 200 GB. Das Limit umfasst Originale und Sidecars
 zusammen; die spätere Vorschau muss bei Überschreitung vollständig abbrechen.

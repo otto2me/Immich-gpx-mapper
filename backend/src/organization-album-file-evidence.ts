@@ -46,7 +46,9 @@ export async function collectOrganizationAlbumFileEvidence(
   if (inventory.assets.some((asset) => !matchesDatabaseAsset(asset, databaseAssets.get(asset.id)))) {
     throw Object.assign(new Error("Immich-API- und PostgreSQL-Assetdaten stimmen nicht überein"), { statusCode: 409 });
   }
-  const eligibility = analyzeOrganizationAssetEligibility(databaseSnapshot.assets, eligibilityDecisions);
+  const eligibility = analyzeOrganizationAssetEligibility(
+    databaseSnapshot.assets, eligibilityDecisions, databaseSnapshot.libraries
+  );
   const eligibleAssetIds = new Set(eligibility.eligibleAssetIds);
   const eligibleAssets = inventory.assets.filter((asset) => eligibleAssetIds.has(asset.id));
   const sourceAnalysis = mapOrganizationAssetSources(stableRoots, stableMappings, eligibleAssets);

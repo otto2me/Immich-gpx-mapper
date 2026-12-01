@@ -234,11 +234,14 @@ Dateien.
 **Ziel:** Einen sicheren, sichtbar integrierten Funktionsbereich bereitstellen,
 noch ohne Datei- oder Immich-Schreiboperationen.
 
-1. Im geöffneten Album neben Reisebericht und Touren einen Admin-Bereich
-   „Ordnerorganisation“ als Einstieg für „Alben organisieren“ vorsehen mit
-   den Ansichten „Alben verschieben“, „Ordner zu Alben“ und „Backups und
-   Wiederherstellung“. Navigation und responsive Layout folgen den bestehenden
-   Svelte-Komponenten.
+1. Zwei fachlich getrennte Einstiege innerhalb des bestehenden Mappers
+   vorsehen: „Alben verschieben“ im geöffneten Album neben Reisebericht und
+   Touren unter „Ordnerorganisation“; „Ordner zu Alben“ als eigenständigen,
+   nur für Administratoren sichtbaren Einstieg direkt auf dem Hauptbildschirm
+   (Albumübersicht). Der Creator wird dort ohne vorausgewählte Album-ID
+   geöffnet und konfiguriert, nicht als Unteransicht eines Albums.
+   Gemeinsame Backup-/Recovery- und Betriebsstatusfunktionen wiederverwenden.
+   Navigation und responsive Layout folgen den bestehenden Svelte-Komponenten.
 2. Den Bereich in der UI nur Administratoren anbieten. Jede neue Fastify-Route
    prüft die Admin-Rolle serverseitig; ausgeblendete UI-Elemente gelten nicht
    als Zugriffsschutz.
@@ -252,7 +255,11 @@ noch ohne Datei- oder Immich-Schreiboperationen.
    Vorgang meldet, statt ihn zu vergessen.
 
 **Abnahme:** Admin und Nicht-Admin gegen UI und direkte API getestet;
-gleichzeitige Jobs und Neustart während aktivem Job zeigen einen eindeutigen,
+„Ordner zu Alben“ ist vom Hauptbildschirm ohne geöffnetes Album erreichbar,
+hat einen eigenen navigierbaren Zustand und eine Rückkehr zur Albumübersicht;
+Nicht-Administratoren sehen den Einstieg nicht und können die zugehörigen
+Ansichten und APIs auch über direkte Adressen nicht nutzen.
+Gleichzeitige Jobs und Neustart während aktivem Job zeigen einen eindeutigen,
 nicht erfolgreichen Status. Noch keine produktive Mutation.
 
 **Teilstand:** Die Admin-Ansicht im geöffneten Album zeigt die
@@ -1346,13 +1353,27 @@ gemeinsam und zum selben Ziel verschoben werden. Ist das Gegenstück nicht im
 Plan, wird das Bild standardmäßig blockiert. Ein Paar kann nur vollständig
 übersprungen werden; das automatische Hinzufügen des Gegenstücks und ein
 Move nur des Bildes sind ausgeschlossen. Die reine Prüf-/Entscheidungslogik
-ist intern implementiert und getestet: fehlende/inkonsistente Daten, externe,
+ist intern implementiert und getestet: fehlende/inkonsistente Daten,
 offline, gelöschte oder unbekannte Status/Typen werden begründet blockiert;
 Skip-Entscheidungen sind an die aktuelle Ursachenliste gebunden. Ein Paar
 muss gemeinsam übersprungen oder zum selben Ziel verschoben werden. Die
 Eignungsprüfung läuft im internen Evidenzfluss vor dem Fingerprinting;
 blockierte oder übersprungene Assets und deren Sidecars werden dabei nicht
 geöffnet. Die Regeln sind noch nicht mit Vorschau, UI oder Move verbunden.
+
+Betreiberentscheidung vom 01.12.2026: Externe NAS-Bibliotheken gehören zum
+Funktionsumfang; ihre Assets dürfen nicht allein wegen `isExternal`
+ausgeschlossen werden. Für die read-only Quellevidenz werden sie jetzt nur
+bei vorhandener, nicht gelöschter Library mit identischem Eigentümer und
+kanonischem Originalpfad innerhalb ihrer gültigen Importpfade zugelassen.
+Die freigegebene Quellpfadzuordnung, sichere Dateizugriffe, Status- und
+Live-Photo-Prüfungen sowie erneute API-/DB-Snapshotkontrollen bleiben Pflicht.
+Fehlende Library, Eigentümerkonflikt und Pfade außerhalb der Importpfade
+werden gesondert begründet blockiert. Das ersetzt keine Zielprüfung:
+Spätere externe Moves müssen Quell- und Ziel-Library, Eigentümer,
+Importpfade und Ausschlussmuster berücksichtigen und verhindern, dass ein
+Scan Assets löscht, erneut importiert oder dupliziert. Noch keine
+Move-Ausführung oder pauschale externe Schreibfreigabe implementieren.
 
 Eine weitere interne Kombination liest die PostgreSQL-Referenzen vor und
 nach der Kandidatenbeobachtung erneut und bricht bei erkennbaren Änderungen
@@ -1542,7 +1563,13 @@ integrieren.
 1. Erst nach Phase 0 und bestandener Abnahme des Admin-/Job-Frameworks
    ausführen; Upstream-Revision und Python-Abhängigkeiten fest pinnen und
    reproduzierbar in den vorhandenen Container integrieren.
-2. Formularparameter typisieren und validieren; Kommando/Argumente ohne
+2. Einen eigenständigen Bereich „Ordner zu Alben“ vom Hauptbildschirm aus
+   anbieten, nur für Administratoren und ohne Albumkontext. Quellordner,
+   Filter, Albumbenennung und Profile werden dort konfiguriert;
+   Vorprüfung, Vorschau, Bestätigung, Fortschritt und Ergebnis gehören zu
+   diesem Bereich. Ein Platzhalter in der Album-Ordnerorganisation ist kein
+   Ersatz für diesen Einstieg. Formularparameter typisieren und validieren;
+   Kommando/Argumente ohne
    Shell-Interpolation aufrufen. Secrets ausschließlich zur Laufzeit über
    serverseitige Umgebung/Dateideskriptoren zuführen und Logs redigieren.
 3. Den echten Upstream-Dry-Run nur verwenden, wenn seine Nicht-Schreibwirkung
@@ -1610,8 +1637,9 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    Dieser Account darf nicht für den Mapper verwendet werden;
    `default_transaction_read_only` ersetzt keine Least-Privilege-Rechte. Der
    Schema-Preflight weist Superuser, BYPASSRLS, Tabellen-/Spaltenschreibrechte
-   und DDL-Rechte nun fail-closed ab. Eine dedizierte SELECT-only-Rolle muss
-   erst eingerichtet und geprüft werden. Der Admin-Endpunkt und die Albumansicht verwenden
+   und DDL-Rechte nun fail-closed ab. Die dedizierte SELECT-only-Rolle
+   `immich_gpx_reader` wurde eingerichtet und getrennt read-only geprüft.
+   Der Admin-Endpunkt und die Albumansicht verwenden
    die Verbindung nun für eine begrenzte technische Datei-/Datenbankprüfung;
    eine produktive App-Verbindung wurde nicht ausgeführt; nur die
    ausdrücklich freigegebene Schema-/Rechtemetadatenabfrage lief getrennt.
@@ -1621,9 +1649,40 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    sieht ihn mit `RW=false`, und sein Benutzer `1026:100` kann das Verzeichnis
    lesen. Der isolierte PostgreSQL-/Sidecar-Test lief danach erfolgreich und
    wurde bereinigt. Produktive Datenbank- oder Dateizugriffe fanden nicht
-   statt. PostgreSQL-Verbindungsvariablen, Passwortdatei und Quellpfad-
-   zuordnungen sind im laufenden Stack für den Evidenzendpunkt noch
-   einzurichten.
+   statt. PostgreSQL-Verbindungsvariablen und Passwortdatei sind inzwischen
+   eingerichtet und geprüft. Am 01.12.2026 wurde außerdem das lokale Image
+   `immich-gpx-mapper:local-check` mit PostgreSQL-16.16-Clientwerkzeugen
+   erfolgreich gebaut, aber nicht veröffentlicht oder im Mapper deployed.
+   Mit gesonderter Betreiberfreigabe wurde der Testordner im Immich-Server
+   read-only als `/external/dockertest` eingebunden, eine ausschließlich
+   synthetische externe Bibliothek gescannt und ein Testalbum angelegt.
+   Der bestätigte Originalpfad lautet
+   `/external/dockertest/album-folder-synthetic-001.png`.
+   Scan und Albumanlage erzeugten synthetische Immich-Datenbankeinträge;
+   produktive Medien blieben unverändert. IDs und Prüfbefunde stehen im
+   Entwicklungsstatus.    Die Quellpfadzuordnung
+   `[{"immichPrefix":"/external/dockertest","rootId":"dockertest","segments":[]}]`
+   und das aktualisierte lokale Image wurden danach mit ausdrücklicher
+   Freigabe im bestehenden Mapper-Stack bereitgestellt (ohne Registry-
+   Veröffentlichung). Healthcheck, Clientwerkzeuge und read-only Mount
+   sind geprüft. Die read-only Evidenzprüfung am synthetischen Testalbum
+   erreicht API und PostgreSQL erfolgreich, blockiert aber erwartungsgemäß
+   dessen externes Asset (`external_asset`, `ready=false`). Kein Original
+   und kein Sidecar wurde gehasht. Der Test bestätigt damit ausschließlich
+   den Sperrpfad; die externe Testbibliothek eignet sich nicht für einen
+   positiven Fingerprinting-Test unter den damaligen Regeln. Der Betreiber
+   hat anschließend externe NAS-Bibliotheken ausdrücklich als gewünschten
+   Funktionsumfang bestätigt. Die oben beschriebenen Library-/Quellpfad-
+   Prüfungen ersetzen nun die pauschale Extern-Sperre im read-only
+   Evidenzfluss. Nach 18 erfolgreichen gezielten Linux-Tests und
+   erfolgreichem Frontend-/Backend-Build wurde das lokale Image
+   `immich-gpx-mapper:external-evidence-20261201` bereitgestellt.
+   Der erneute synthetische Live-Test über Endpunkt und Desktop-UI
+   ergab `ready=true`: 1 geeignetes Asset, 1 gehashtes Original
+   (147104 Bytes), 0 blockiert, 0 referenzierte Sidecars.
+   Keine Moves oder Restores; eine erfolgreiche Quellprüfung ersetzt
+   weiterhin keine Prüfung von Ziel-Library, Import-/Ausschlussregeln,
+   Konflikten oder Scan-Koordination.
    In den globalen Admin-Einstellungen ist außerdem das spätere
    Preview-Leselimit (50 GB Standard, 1–200 GB) ergänzt; alte gespeicherte
    Einstellungen bleiben kompatibel und der technische Prüf-Endpunkt wendet
@@ -1633,6 +1692,16 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    Sidecars, Library-Zuordnung und UI-Auflösung überführen. Entscheidungen
    und Gesamtplan an einen überprüften Stand binden; keine Live-Ausführung
    aus einer unvollständigen Vorschau ableiten.
+   Als weitere Grundlage ist die Rückrichtung der konfigurierten
+   Quellpfadzuordnung implementiert: Zielauswahl aus Root/Segmenten/Dateiname
+   in einen eindeutigen Immich-Zielpfad übersetzen und durch Rückauflösung
+   verifizieren. Ein interner Verbund kombiniert die Pfade mit den
+   vorhandenen geplanten/belegten Zielkollisionen und sicheren
+   Dateisystembeobachtungen (höchstens 1000 Zieldateien einschließlich
+   Sidecars). Backend-Build und 21 gezielte Linux-Tests als Nicht-Root
+   bestanden; noch nicht über API/UI erreichbar oder deployed.
+   Erst danach Ziel-Library, Eigentümer, Importpfade und Ausschlussmuster
+   verifizieren; Pfadauflösung und freie Namen allein reichen nicht aus.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen

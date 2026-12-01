@@ -6,13 +6,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { collectOrganizationAlbumFileEvidence } from "../dist/organization-album-file-evidence.js";
 
-test("combines original and sidecar observations and rechecks metadata afterwards", {
+for (const external of [false, true]) {
+test(`combines ${external ? "external" : "internal"} original and sidecar observations and rechecks metadata afterwards`, {
   skip: process.platform !== "linux"
 }, async () => {
   const album = "11111111-1111-4111-8111-111111111111";
   const asset = "22222222-2222-4222-8222-222222222222";
   const owner = "33333333-3333-4333-8333-333333333333";
   const sidecar = "44444444-4444-4444-8444-444444444444";
+  const libraryId = external ? "55555555-5555-4555-8555-555555555555" : null;
   const root = await mkdtemp(join(tmpdir(), "mapper-album-file-"));
   const originalFetch = globalThis.fetch;
   const roots = [{ id: "fixture", label: "Fixture", path: root }];
@@ -33,7 +35,7 @@ test("combines original and sidecar observations and rechecks metadata afterward
     metadataReads++;
     return Response.json({ id: asset, ownerId: owner,
       originalPath: changeMetadata && metadataReads > 3 ? "/immich/changed.jpg" : "/immich/photo.jpg",
-      originalFileName: "photo.jpg", libraryId: null, livePhotoVideoId: null,
+      originalFileName: "photo.jpg", libraryId, livePhotoVideoId: null,
       updatedAt: "2026-01-01T10:00:00Z", isTrashed: false, isOffline: false });
   };
   const read = async () => {
@@ -43,11 +45,12 @@ test("combines original and sidecar observations and rechecks metadata afterward
   const assetSnapshot = async () => ({
     assets: [{
       id: asset, ownerId: owner, type: "IMAGE", originalPath: "/immich/photo.jpg",
-      checksum: "00", checksumAlgorithm: "sha1", libraryId: null, isExternal: false,
+      checksum: "00", checksumAlgorithm: "sha1", libraryId, isExternal: external,
       deletedAt: null, isOffline: false, status: "active", livePhotoVideoId: null,
       isEdited: false, updatedAt: "2026-01-01T10:00:00Z"
     }],
-    libraries: []
+    libraries: external ? [{ id: libraryId, ownerId: owner, importPaths: ["/immich"],
+      exclusionPatterns: [], deletedAt: null }] : []
   });
   try {
     await writeFile(join(root, "photo.jpg"), "synthetic");
@@ -68,6 +71,30 @@ test("combines original and sidecar observations and rechecks metadata afterward
       assetId: asset, sidecarId: sidecar, isEdited: false, size: 17,
       sha256: createHash("sha256").update("synthetic sidecar").digest("hex")
     }]);
+    if (external) {
+      const blocked = await collectOrganizationAlbumFileEvidence(
+        config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, async () => [],
+        async () => ({ ...(await assetSnapshot()), libraries: [] })
+      );
+      assert.equal(blocked.eligibility.ready, false);
+      assert.deepEqual(blocked.eligibility.assets[0].reasons, ["external_library_unavailable"]);
+      assert.deepEqual(blocked.fingerprints, []);
+      assert.deepEqual(blocked.sidecarFingerprints, []);
+      await assert.rejects(collectOrganizationAlbumFileEvidence(
+        config, postgres, "key", "3.3.5", selections, roots,
+        [{ immichPrefix: "/not-mapped", rootId: "fixture", segments: [] }],
+        26, [], undefined, read, assetSnapshot
+      ), /Zuordnung/);
+      let snapshotReads = 0;
+      await assert.rejects(collectOrganizationAlbumFileEvidence(
+        config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, read,
+        async () => {
+          const current = await assetSnapshot();
+          if (++snapshotReads === 2) current.libraries[0].importPaths = ["/changed"];
+          return current;
+        }
+      ), { statusCode: 409 });
+    }
     await assert.rejects(collectOrganizationAlbumFileEvidence(
       config, postgres, "key", "3.3.5", selections, roots, mappings, 25, [], undefined, read, assetSnapshot
     ), { statusCode: 422 });
@@ -120,6 +147,7 @@ test("combines original and sidecar observations and rechecks metadata afterward
     await rm(root, { recursive: true, force: true });
   }
 });
+}
 
 test("reports an offline asset before attempting to fingerprint its unavailable original", async () => {
   const album = "11111111-1111-4111-8111-111111111111";

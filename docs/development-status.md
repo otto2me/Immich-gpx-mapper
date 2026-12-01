@@ -54,6 +54,31 @@ stehen in [Umsetzungsplan: Alben und Ordner verwalten](album-folder-implementati
 Die Funktionen zum Verschieben, Erstellen und Wiederherstellen von Immich-
 Alben sind noch nicht implementiert.
 
+UI-Planungsentscheidung vom 01.12.2026: „Ordner zu Alben“ wird als
+eigenständiges Thema direkt vom Hauptbildschirm (Albumübersicht) für
+angemeldete Administratoren erreichbar. Quellordner, Filter,
+Albumbenennung, Profile und der Vorschau-/Laufablauf werden dort ohne
+geöffnetes Album konfiguriert. Die Albumansicht „Ordnerorganisation“
+bleibt für „Alben verschieben“; ihr bisheriger Creator-Platzhalter ist
+kein Ersatz für den separaten Einstieg. Admin-Prüfungen gelten auch für
+direkte Navigation und API-Zugriffe. Architektur und Umsetzungsplan sind
+angepasst; der neue Hauptbildschirm-Einstieg ist noch nicht implementiert.
+
+Nächster read-only Zielprüfungsbaustein: Aus freigegebener Root,
+Unterordnersegmenten und Dateiname wird über die bestehenden
+Quellpfadzuordnungen der passende Immich-Zielpfad abgeleitet und durch
+Rückauflösung gegen die Auswahl geprüft. Unbekannte oder überlappende
+Zuordnungen, Traversal und Überschreitungen der Pfad-/Auswahlgrenzen
+werden vor Dateisystemzugriffen abgewiesen. Der neue interne Verbund
+verbindet bis zu 1000 Original-/Sidecar-Zieldateien mit der bestehenden
+Kollisions-, Symlink-, Mount- und Verzeichnisidentitätsprüfung und hält
+seine Eingaben während asynchroner Prüfungen als Kopie fest.
+Backend-Build und 21 gezielte Linux-Tests als Nicht-Root erfolgreich,
+einschließlich unlesbarer Zielverzeichnisse. Noch kein API-/UI-Vorschaufluss
+und kein Deployment dieses Bausteins. Ziel-Library, Eigentümer,
+Importpfade und Ausschlussmuster sind anschließend gesondert zu prüfen;
+ein auflösbarer, unbelegter Zielpfad ist keine Move-Freigabe.
+
 Die interne Konfliktberechnung verlangt für eine Entscheidung inzwischen
 den vollständigen angezeigten Stand der Ziel- und Albumzuordnungen. Werden
 bei einer erneuten Berechnung andere Zuordnungen geliefert, wird die
@@ -229,13 +254,80 @@ erfolgreich authentifiziert: benötigte Spalten-SELECTs auf `asset_file`,
 `asset` und `library` sind vorhanden; Superuser-, Schreib-, BYPASSRLS-,
 DDL-Rechte und Rollenmitgliedschaften fehlen. Die Verbindung las nur
 Rollen-/Rechtemetadaten.
-`ORGANIZATION_ROOTS` ist gesetzt; `ORGANIZATION_SOURCE_MAPPINGS` fehlt und
-der synthetische Testordner ist derzeit leer. Daher ist die Datei-/DB-Evidenz
-noch nicht lauffähig; ein synthetisches Immich-Testasset mit bekanntem
-Originalpfad muss erst bereitgestellt werden. Das laufende Mapper-Image
-enthält außerdem kein `psql`; `postgresql16-client` wurde dem lokalen
-Dockerfile hinzugefügt, muss aber erst in ein neues Image gebaut und
-bereitgestellt werden. Kein Deployment wurde vorgenommen.
+`ORGANIZATION_ROOTS` ist gesetzt; `ORGANIZATION_SOURCE_MAPPINGS` fehlt noch.
+Am 01.12.2026 wurde das lokale Image `immich-gpx-mapper:local-check`
+erfolgreich gebaut; `psql`, `pg_dump` und `pg_restore` wurden darin mit
+Version 16.16 ausgeführt. Dieses Image wurde weder veröffentlicht noch im
+laufenden Mapper bereitgestellt; dessen PostgreSQL-Client fehlt weiterhin.
+Nach ausdrücklicher Betreiberfreigabe wurde im bestehenden Portainer-Stack
+ausschließlich der Immich-Server-Mount
+`/mnt/nas/Daten/temp/dockertest:/external/dockertest:ro` ergänzt und der
+Stack ohne Image-Pull aktualisiert. Mount `RW=false`, Lesbarkeit als
+`1026:100` und Immich-Ping wurden danach geprüft.
+Das selbst erzeugte, unpersönliche Testbild
+`album-folder-synthetic-001.png` (256 x 256 Pixel, 147104 Bytes) liegt im
+Testordner; sein SHA-256 blieb nach dem Import unverändert:
+`e4dba30bcf0125b18cc55780e7a8be679797dc1da57403e4b843aa02aae30fa4`.
+Die separate Bibliothek `GPX Mapper – Synthetischer Test`
+(`8386e730-5412-40f2-b96f-2c87b394068e`) enthält ausschließlich den
+Importpfad `/external/dockertest`; nur diese Bibliothek wurde gescannt.
+Das Testalbum `GPX Mapper - Synthetischer Album-Ordner-Test`
+(`e4cf173e-1b05-4460-8ca6-b0ec9eeb6249`) enthält verifiziert genau das
+Asset `51cfd20a-84cf-49ca-9cde-5ca56a18f711` mit
+`originalPath=/external/dockertest/album-folder-synthetic-001.png`.
+Damit ist die Zuordnung bestätigt:
+`[{"immichPrefix":"/external/dockertest","rootId":"dockertest","segments":[]}]`.
+Scan und Albumanlage erzeugten ausdrücklich freigegebene synthetische
+Immich-Datenbankeinträge. Keine produktiven Medien wurden verschoben oder
+bearbeitet. Nach weiterer ausdrücklicher Deployment-Freigabe wurde das
+lokal gebaute Image per SSH auf den Docker-Host übertragen und im bestehenden
+Portainer-Mapper-Stack als
+`immich-gpx-mapper:evidence-20261201-ae8552e` eingetragen; zugleich wurde die
+bestätigte Quellpfadzuordnung gesetzt. Kein Git-Push und keine
+Registry-Veröffentlichung. Das bisherige Image bleibt unter
+`immich-gpx-mapper:rollback-before-evidence-20261201` erhalten.
+Der Mapper wurde ohne Image-Pull aktualisiert: Healthcheck HTTP 200,
+Restart-Zähler 0, Client 16.16 und Test-Mount weiterhin `RW=false`.
+Die übertragenen Dateisystem-Layer stimmen mit dem lokalen Image überein;
+die temporären Image-Archive wurden lokal und auf dem Host entfernt.
+Die technische Evidenzprüfung wurde mit dem persönlichen API-Key über
+Endpunkt und Desktop-UI am synthetischen Testalbum ausgeführt: HTTP 200,
+Immich 3.3.5, Schema-/Rechteprüfung für `asset_file`, `asset`, `library`
+erfolgreich. Ergebnis: 1 Asset, 0 geeignet, 1 blockiert, Ursache
+`external_asset` (UI: „Externe Datei“), `ready=false`, `partial=false`.
+Die bestehende Schutzregel blockiert externe Bibliotheks-Assets vor dem
+Fingerprinting; deshalb wurden 0 Originale und 0 Sidecars gehasht.
+Dies bestätigt den Sperrpfad, aber keinen erfolgreichen Dateiinhaltsabgleich.
+Die externe Testbibliothek war unter der bisherigen pauschalen Sperre für
+einen positiven Dateievidenztest ungeeignet. Der Betreiber hat daraufhin
+ausdrücklich bestätigt, dass seine externen NAS-Bibliotheken zum
+Funktionsumfang gehören. Die read-only Eignungsprüfung wurde deshalb
+gezielt erweitert: externe Assets benötigen eine vorhandene, nicht
+gelöschte Library mit passendem Eigentümer und kanonischem Originalpfad
+innerhalb ihrer gültigen Importpfade. Fehlende Library,
+Eigentümerkonflikte und Pfade außerhalb der Importpfade werden weiterhin
+begründet blockiert. Freigegebene Quellpfadzuordnung, sichere Dateizugriffe,
+Status-/Live-Photo-Prüfungen und Snapshot-Nachprüfungen bleiben erhalten.
+UI-Erklärungen, Ursachenlabels und Betreiberanleitung sind angepasst.
+Build von Frontend und Backend sowie 18 gezielte Linux-Tests bestanden,
+einschließlich interner/externer Originale und Sidecars, fehlender Library,
+Pfadgrenzen, ungültiger Importpfade, Eigentümerkonflikten, Leselimit,
+Dateialiasen und Änderungen während der Prüfung.
+Das aktualisierte lokale Image
+`immich-gpx-mapper:external-evidence-20261201` wurde ohne Image-Pull im
+bestehenden Mapper-Stack bereitgestellt; vorherige Image-Tags bleiben als
+Rückfallversionen erhalten. Healthcheck HTTP 200, Restart-Zähler 0 und
+read-only Test-Mount wurden erneut geprüft. Temporäre Transferarchive
+wurden auf beiden Rechnern entfernt.
+Nach erneuter Benutzeranmeldung lief die Prüfung über Endpunkt und
+Desktop-UI erfolgreich: HTTP 200, Immich 3.3.5,
+`schemaChecked=asset_file, asset, library`, `ready=true`, `partial=false`,
+1 geeignetes Asset, 0 blockiert, 1 gehashtes Original mit 147104 Bytes,
+0 referenzierte Sidecars. Ein Sidecar-Live-Test ist damit nicht abgedeckt.
+Die technische Quellevidenz ist keine Zielkonflikt- oder Move-Vorschau.
+Ziel-Library, Importpfade und Ausschlussmuster am Ziel sowie spätere
+Scan-Koordination bleiben vor jeglicher Ausführung zu implementieren.
+Keine Moves, Restores oder direkten Immich-DB-Schreibvorgänge ausgeführt.
 Das globale Admin-Setting für die spätere Vorschau-Lesegrenze ist ergänzt:
 50 GB Standard, 1–200 GB wählbar; alte gespeicherte Einstellungen erhalten
 beim Lesen den Standard. Der Grenzwert wird von der technischen

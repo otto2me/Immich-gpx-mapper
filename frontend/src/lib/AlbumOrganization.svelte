@@ -64,7 +64,9 @@
 
   function eligibilityReason(reason: string) {
     const labels: Record<string, string> = {
-      external_asset: "Externe Datei",
+      external_library_unavailable: "Externe Bibliothek fehlt oder ist gelöscht",
+      external_library_owner_mismatch: "Eigentümer von Datei und externer Bibliothek stimmen nicht überein",
+      external_source_outside_library: "Quelldatei liegt nicht in einem gültigen Importpfad der externen Bibliothek",
       offline_asset: "Datei offline",
       trashed_asset: "Im Papierkorb",
       deleted_asset: "Gelöscht",
@@ -249,6 +251,7 @@
       <p>Die Angaben sind nicht atomar und können durch Immich-Filter oder Rechte eingeschränkt sein; eine fehlende Library-ID allein ist kein Fehler. Verknüpfte Videos, Sidecars, Dateizugriff und Library-Zuordnung sind nicht geprüft. Die Anzeige ist keine Move-Vorschau oder Freigabe.</p>
     {/if}
     <p>Zusätzliche technische Vorprüfung: Immich-Metadaten, begrenzter PostgreSQL-Schema-/Asset-Snapshot, konfigurierte Quelldateien und referenzierte Sidecars werden lesend abgeglichen. Die Prüfung hält das globale, von Administratoren einstellbare Datenlimit ein und bricht nach 120 Sekunden ab.</p>
+    <p>Externe NAS-Bibliotheken werden lesend unterstützt, wenn Bibliothek und Datei denselben Eigentümer haben, die Bibliothek nicht gelöscht ist und der Quellpfad innerhalb ihrer gültigen Importpfade sowie einer freigegebenen Quellpfadzuordnung liegt. Zielpfade, Ausschlussmuster und spätere Scans sind damit noch nicht für einen Move geprüft.</p>
     <button type="button" disabled={evidenceLoading || operationLoading || !!operation || status?.keyVerification !== "verified" || status.missingReadPermissions.length > 0} onclick={checkFileEvidence}>Datei- und Datenbankevidenz prüfen</button>
     {#if evidenceLoading}<p role="status">Dateien und Datenbank werden lesend geprüft ...</p>{/if}
     {#if evidenceError}<p class="error" role="alert">Datei- und Datenbankprüfung fehlgeschlagen: {evidenceError}</p>{/if}

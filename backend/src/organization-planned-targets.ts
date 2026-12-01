@@ -4,12 +4,37 @@ import {
 } from "./organization-conflicts.js";
 import { inspectOrganizationFolderTargets, type OrganizationRoot } from "./organization-folders.js";
 import { compareOrganizationDirectoryIdentities, type OrganizationDirectoryIdentity } from "./organization-directory-identity.js";
+import { resolveOrganizationTargetPaths, type OrganizationSourceMapping } from "./organization-source-paths.js";
 
 export type PlannedTargetDirectory = { targetDirectoryId: string; rootId: string; segments: string[] };
 export type PlannedTargetInspection = {
   plannedCollisions: FileTargetCollision[];
   occupiedTargets: FileTargetCollision[];
 };
+
+export async function inspectMappedPlannedOrganizationFileTargets(
+  roots: readonly OrganizationRoot[], mappings: readonly OrganizationSourceMapping[],
+  directories: readonly PlannedTargetDirectory[], files: readonly PlannedFileTarget[]
+): Promise<PlannedTargetInspection & { paths: Array<{ stepId: string; immichPath: string }> }> {
+  if (!Array.isArray(files) || files.length === 0 || files.length > 1000 ||
+      !Array.isArray(directories) || directories.length === 0 || directories.length > 32) {
+    throw new Error("Ungültige oder zu große zugeordnete Dateizielauswahl");
+  }
+  const stableRoots = structuredClone(roots);
+  const stableMappings = structuredClone(mappings);
+  const stableDirectories = structuredClone(directories);
+  const stableFiles = structuredClone(files);
+  const locations = stableFiles.map((file) => {
+    const matches = stableDirectories.filter((directory) =>
+      directory && file && directory.targetDirectoryId === file.targetDirectoryId);
+    if (matches.length !== 1) throw new Error("Zielverzeichnisauswahl ist unvollständig oder mehrdeutig");
+    return { rootId: matches[0].rootId, segments: matches[0].segments, name: file.name };
+  });
+  const paths = resolveOrganizationTargetPaths(stableRoots, stableMappings, locations)
+    .map((immichPath, index) => ({ stepId: stableFiles[index].stepId, immichPath }));
+  const inspection = await inspectPlannedOrganizationFileTargets(stableRoots, stableDirectories, stableFiles);
+  return { ...inspection, paths };
+}
 
 export async function inspectPlannedOrganizationFileTargets(
   roots: readonly OrganizationRoot[], directories: readonly PlannedTargetDirectory[],

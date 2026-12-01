@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findOrganizationSourcePathCollisions, resolveOrganizationSourcePaths } from "../dist/organization-source-paths.js";
+import {
+  findOrganizationSourcePathCollisions, resolveOrganizationSourcePaths, resolveOrganizationTargetPaths
+} from "../dist/organization-source-paths.js";
 
 const roots = [
   { id: "nas", label: "NAS", path: "/mapped" },
@@ -10,6 +12,27 @@ const mappings = [
   { immichPrefix: "/immich/photos", rootId: "nas", segments: ["library"] },
   { immichPrefix: "/immich/photos2", rootId: "nas", segments: ["second"] }
 ];
+
+test("reverses approved locations into exact Immich target paths without host-path leakage", () => {
+  const paths = ["/immich/photos/photo.jpg", "/immich/photos/sub dir/ü.jpg", "/immich/photos2/other.jpg"];
+  const locations = resolveOrganizationSourcePaths(roots, mappings, paths);
+  assert.deepEqual(resolveOrganizationTargetPaths(roots, mappings, locations), paths);
+  assert.deepEqual(resolveOrganizationTargetPaths(roots, [...mappings].reverse(), locations), paths);
+  assert.deepEqual(resolveOrganizationTargetPaths(roots, mappings, []), []);
+  const location = locations[0];
+  for (const invalid of [
+    null, { ...location, rootId: "unknown" }, { ...location, rootId: "other" },
+    { ...location, segments: [] }, { ...location, segments: ["library-sibling"] },
+    { ...location, segments: ["library", ".."] }, { ...location, segments: ["library/child"] },
+    { ...location, name: "../photo.jpg" }, { ...location, name: "" }, { ...location, name: "." },
+    { ...location, name: "x\0" }, { ...location, segments: Array(65).fill("a") }
+  ]) assert.throws(() => resolveOrganizationTargetPaths(roots, mappings, [invalid]));
+  assert.throws(() => resolveOrganizationTargetPaths(roots, [], []));
+  assert.throws(() => resolveOrganizationTargetPaths(roots, [mappings[0], mappings[0]], [location]));
+  assert.throws(() => resolveOrganizationTargetPaths(roots, mappings, Array(1001).fill(location)));
+  assert.equal(resolveOrganizationTargetPaths(roots, mappings,
+    [{ ...location, segments: ["library", ...Array(63).fill("a")] }]).length, 1);
+});
 
 test("maps exact canonical prefix boundaries and preserves file names", () => {
   assert.deepEqual(resolveOrganizationSourcePaths(roots, mappings, [

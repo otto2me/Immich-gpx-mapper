@@ -1,8 +1,11 @@
 import { isOrganizationUuid } from "./organization-album-snapshot.js";
-import type { OrganizationDatabaseAsset } from "./organization-postgres-assets.js";
+import type { OrganizationDatabaseAsset, OrganizationDatabaseLibrary } from "./organization-postgres-assets.js";
+import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 
 export type OrganizationAssetBlocker =
-  | "external_asset"
+  | "external_library_unavailable"
+  | "external_library_owner_mismatch"
+  | "external_source_outside_library"
   | "offline_asset"
   | "trashed_asset"
   | "deleted_asset"
@@ -45,9 +48,15 @@ function addReason(reasons: Map<string, Set<OrganizationAssetBlocker>>, assetId:
 }
 
 export function analyzeOrganizationAssetEligibility(
-  assets: readonly OrganizationDatabaseAsset[], decisions: readonly OrganizationAssetSkipDecision[] = []
+  assets: readonly OrganizationDatabaseAsset[], decisions: readonly OrganizationAssetSkipDecision[] = [],
+  libraries: readonly OrganizationDatabaseLibrary[] = []
 ): OrganizationAssetEligibility {
-  if (!Array.isArray(assets) || assets.length > 1000 || !Array.isArray(decisions)) {
+  if (!Array.isArray(assets) || assets.length > 1000 || !Array.isArray(decisions) || !Array.isArray(libraries) ||
+      libraries.length > 1000) {
+    throw new Error("Ungültige Asset-Eignungsprüfung");
+  }
+  const stableLibraries: readonly OrganizationDatabaseLibrary[] = libraries;
+  if (new Set(stableLibraries.map((library) => library.id)).size !== stableLibraries.length) {
     throw new Error("Ungültige Asset-Eignungsprüfung");
   }
   const byId = new Map<string, OrganizationDatabaseAsset>();
@@ -58,7 +67,19 @@ export function analyzeOrganizationAssetEligibility(
     }
     byId.set(asset.id, asset);
     const current = new Set<OrganizationAssetBlocker>();
-    if (asset.isExternal) current.add("external_asset");
+    if (asset.isExternal) {
+      const library = stableLibraries.find((item) => item.id === asset.libraryId);
+      if (!library || library.deletedAt !== null) current.add("external_library_unavailable");
+      else {
+        if (library.ownerId !== asset.ownerId) current.add("external_library_owner_mismatch");
+        if (!isCanonicalOrganizationAbsolutePath(asset.originalPath) ||
+            library.importPaths.length === 0 ||
+            !library.importPaths.every(isCanonicalOrganizationAbsolutePath) ||
+            !library.importPaths.some((path) => asset.originalPath.startsWith(`${path}/`))) {
+          current.add("external_source_outside_library");
+        }
+      }
+    }
     if (asset.isOffline) current.add("offline_asset");
     if (asset.status === "trashed") current.add("trashed_asset");
     else if (asset.status === "deleted") current.add("deleted_asset");

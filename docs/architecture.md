@@ -518,11 +518,19 @@ Zugriff auf den Docker-Socket ist nicht vorgesehen.
 ### Oberfläche und Berechtigungen
 
 Die Funktionen werden als klar abgegrenzter Bereich „Alben organisieren“ in
-die bestehende Oberfläche eingebettet. Der Einstieg für Administratoren liegt
-im geöffneten Album neben Reisebericht und Touren. Der Verbindungsstatus ist
-instanzweit und nicht auf das geöffnete Album beschränkt. Darin führen
-getrennte Ansichten durch
-„Alben verschieben“, „Ordner zu Alben“ und „Backups und Wiederherstellung“.
+die bestehende Oberfläche eingebettet. „Alben verschieben“ bleibt im
+geöffneten Album neben Reisebericht und Touren unter „Ordnerorganisation“
+erreichbar. „Ordner zu Alben“ wird gemäß Betreiberentscheidung vom
+01.12.2026 als eigenständiger Admin-Bereich direkt vom Hauptbildschirm
+(Albumübersicht) aus geöffnet und dort konfiguriert. Dafür muss kein Album
+geöffnet oder ausgewählt sein; die Konfiguration hängt nicht am aktuell
+angezeigten Album. Ein Hinweis oder Querverweis in der Albumansicht darf
+den eigenständigen Einstieg nicht ersetzen.
+Der Creator-Bereich erhält eigene Eingaben für Quellordner, Filter,
+Albumbenennung und validierte Profile sowie seine eigene Vorprüfung,
+Vorschau und Laufanzeige. „Backups und Wiederherstellung“ bleiben als
+gemeinsame Admin-Funktion erreichbar. Der Verbindungsstatus ist instanzweit
+und nicht auf ein geöffnetes Album beschränkt.
 Vorhandene Navigation, Formulare, Statusmeldungen und Bestätigungsdialoge
 werden weiterverwendet; ein neues Login oder ein zweites Rollenmodell wird
 nicht eingeführt.

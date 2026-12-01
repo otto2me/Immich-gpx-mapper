@@ -8,6 +8,8 @@ const imageId = "11111111-1111-4111-8111-111111111111";
 const videoId = "22222222-2222-4222-8222-222222222222";
 const extraId = "33333333-3333-4333-8333-333333333333";
 const ownerId = "44444444-4444-4444-8444-444444444444";
+const libraryId = "55555555-5555-4555-8555-555555555555";
+const library = { id: libraryId, ownerId, importPaths: ["/synthetic"], exclusionPatterns: [], deletedAt: null };
 const common = {
   ownerId, type: "IMAGE", originalPath: "/synthetic/photo.jpg", checksum: "00",
   checksumAlgorithm: "sha1", libraryId: null, isExternal: false, deletedAt: null,
@@ -24,7 +26,7 @@ test("blocks unsafe assets by default and permits only explicit, reason-bound sk
   assert.equal(blocked.partial, false);
   assert.deepEqual(blocked.blockedAssetIds, [extraId]);
   const reasons = blocked.assets.find((asset) => asset.assetId === extraId).reasons;
-  assert.deepEqual(reasons, ["external_asset"]);
+  assert.deepEqual(reasons, ["external_library_unavailable"]);
   const skipped = analyzeOrganizationAssetEligibility([commonAsset(), external], [
     { assetId: extraId, action: "skip", expectedReasons: reasons }
   ]);
@@ -35,6 +37,33 @@ test("blocks unsafe assets by default and permits only explicit, reason-bound sk
   assert.throws(() => analyzeOrganizationAssetEligibility([commonAsset(), external], [
     { assetId: extraId, action: "skip", expectedReasons: ["offline_asset"] }
   ]), /passt nicht mehr/);
+});
+
+test("accepts active external assets only inside a live library owned by the asset owner", () => {
+  const asset = { ...commonAsset(), isExternal: true, libraryId };
+  const accepted = analyzeOrganizationAssetEligibility([asset], [], [library]);
+  assert.equal(accepted.ready, true);
+  assert.deepEqual(accepted.eligibleAssetIds, [imageId]);
+  const cases = [
+    [{ ...asset, libraryId: null }, library, "external_library_unavailable"],
+    [asset, { ...library, deletedAt: "2026-01-01T00:00:00Z" }, "external_library_unavailable"],
+    [asset, { ...library, ownerId: extraId }, "external_library_owner_mismatch"],
+    [asset, { ...library, importPaths: [] }, "external_source_outside_library"],
+    [asset, { ...library, importPaths: ["/synthetic-other"] }, "external_source_outside_library"],
+    [asset, { ...library, importPaths: ["/synthetic/"] }, "external_source_outside_library"],
+    [asset, { ...library, importPaths: ["/synthetic", "/invalid/../path"] }, "external_source_outside_library"],
+    [{ ...asset, originalPath: "/synthetic/../outside.jpg" }, library, "external_source_outside_library"],
+    [{ ...asset, originalPath: "/synthetic-sibling/photo.jpg" }, library, "external_source_outside_library"],
+    [{ ...asset, originalPath: "/synthetic" }, library, "external_source_outside_library"],
+    [{ ...asset, isOffline: true }, library, "offline_asset"],
+    [{ ...asset, status: "trashed" }, library, "trashed_asset"]
+  ];
+  for (const [candidate, candidateLibrary, reason] of cases) {
+    const result = analyzeOrganizationAssetEligibility([candidate], [], [candidateLibrary]);
+    assert.equal(result.ready, false);
+    assert.ok(result.assets[0].reasons.includes(reason), reason);
+  }
+  assert.throws(() => analyzeOrganizationAssetEligibility([asset], [], [library, library]), /Ungültige/);
 });
 
 test("blocks deleted, offline, unknown-state, unknown-type and incomplete live-photo assets", () => {

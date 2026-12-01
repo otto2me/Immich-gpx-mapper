@@ -3,11 +3,60 @@ import { chmod, mkdtemp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { inspectPlannedOrganizationFileTargets } from "../dist/organization-planned-targets.js";
+import {
+  inspectMappedPlannedOrganizationFileTargets, inspectPlannedOrganizationFileTargets
+} from "../dist/organization-planned-targets.js";
 
 const file = { stepId: "step-1", assetId: "asset-1", targetDirectoryId: "target", name: "photo.jpg" };
 const selection = { targetDirectoryId: "target", rootId: "root", segments: [] };
 const roots = [{ id: "root", label: "Fixture", path: "/nonexistent-fixture" }];
+
+test("rejects unmapped and ambiguous target selections before filesystem access", async () => {
+  const mappings = [{ immichPrefix: "/external/test", rootId: "root", segments: ["allowed"] }];
+  for (const directories of [[selection], [{ ...selection, segments: ["allowed-sibling"] }],
+    [{ ...selection, rootId: "unknown" }]]) {
+    await assert.rejects(inspectMappedPlannedOrganizationFileTargets(roots, mappings, directories, [file]),
+      /Immich-Zuordnung/);
+  }
+  await assert.rejects(inspectMappedPlannedOrganizationFileTargets(
+    roots, mappings, [selection, selection], [file]
+  ), /mehrdeutig/);
+  await assert.rejects(inspectMappedPlannedOrganizationFileTargets(roots, mappings, [], [file]), /Dateizielauswahl/);
+  await assert.rejects(inspectMappedPlannedOrganizationFileTargets(roots, mappings,
+    [{ ...selection, segments: ["allowed"] }], Array(1001).fill(file)));
+});
+
+test("combines approved Immich target paths with collision observations without writing files", {
+  skip: process.platform !== "linux"
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-mapped-targets-"));
+  try {
+    await mkdir(join(root, "allowed"));
+    await writeFile(join(root, "allowed", "photo.jpg"), "synthetic");
+    const configuredRoots = [{ id: "root", label: "Fixture", path: root }];
+    const mappings = [{ immichPrefix: "/external/test", rootId: "root", segments: ["allowed"] }];
+    const directories = [{ ...selection, segments: ["allowed"] }];
+    const files = [file, { ...file, stepId: "step-2", name: "photo.jpg.xmp" }];
+    const before = await readdir(join(root, "allowed"));
+    const inspection = await inspectMappedPlannedOrganizationFileTargets(
+      configuredRoots, mappings, directories, files
+    );
+    assert.deepEqual(inspection.paths, [
+      { stepId: "step-1", immichPath: "/external/test/photo.jpg" },
+      { stepId: "step-2", immichPath: "/external/test/photo.jpg.xmp" }
+    ]);
+    assert.deepEqual(inspection.plannedCollisions, []);
+    assert.deepEqual(inspection.occupiedTargets, [{
+      targetDirectoryId: "target", name: "photo.jpg", files: [{ stepId: "step-1", assetId: "asset-1" }]
+    }]);
+    assert.deepEqual(await readdir(join(root, "allowed")), before);
+    await symlink(join(root, "allowed"), join(root, "alias"));
+    await assert.rejects(inspectMappedPlannedOrganizationFileTargets(
+      configuredRoots, [{ ...mappings[0], segments: [] }],
+      [{ ...selection, segments: ["alias"] }], [file]
+    ), { statusCode: 503 });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test("validates complete plans and target selections before filesystem access", async () => {
   for (const [directories, files] of [
