@@ -122,11 +122,17 @@ test("restores encrypted complete plan snapshots, rejects corruption and accepts
       const key = await loadEncryptionKey(dataDir);
       database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
       const { inspection, folder } = previewFixture();
+      inspection.evidence.fingerprints[0].identity = { fileId: "a".repeat(64), parentId: "c".repeat(64) };
+      inspection.evidence.sidecarFingerprints[0].identity = { fileId: "b".repeat(64), parentId: "c".repeat(64) };
       const preview = buildOrganizationMovePreview(inspection, folder);
       const second = structuredClone(preview);
       second.albumId = "20000000-0000-4000-8000-000000000009";
       const comparison = buildOrganizationPreviewComparison([preview, second]);
+      assert.equal(comparison.filesystemChecked, true);
       const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []);
+      assert.equal(resolution.capacity.fileBackupBytes, "26");
+      assert.equal(resolution.capacity.filesystems.length, 1);
+      assert.equal(resolution.capacity.sufficient, true);
       const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
       const saved = await manager.create();
       database.prepare("UPDATE organization_plans SET payload = 'corrupt'").run();

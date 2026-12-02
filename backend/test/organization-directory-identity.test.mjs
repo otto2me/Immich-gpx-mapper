@@ -3,7 +3,28 @@ import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { compareOrganizationDirectoryIdentities, inspectOrganizationDirectoryIdentity } from "../dist/organization-directory-identity.js";
+import { compareOrganizationDirectoryIdentities, inspectOrganizationDirectoryIdentity, organizationFilesystemIdentityId, organizationFilesystemDeviceId } from "../dist/organization-directory-identity.js";
+
+test("opaque device IDs group exact device numbers independently of directories and mounts", () => {
+  const device = 9007199254740993n;
+  assert.match(organizationFilesystemDeviceId(device), /^[0-9a-f]{64}$/);
+  assert.equal(organizationFilesystemDeviceId(device), organizationFilesystemDeviceId(device));
+  assert.notEqual(organizationFilesystemDeviceId(device), organizationFilesystemDeviceId(device + 1n));
+  assert.notEqual(organizationFilesystemDeviceId(device), organizationFilesystemIdentityId({ device, inode: 0n }));
+  for (const invalid of [-1n, 1, null, "1"]) assert.throws(() => organizationFilesystemDeviceId(invalid), /Ungültige/);
+});
+
+test("opaque filesystem IDs bind device and inode without mount spelling or numeric precision loss", () => {
+  const identity = { device: 9007199254740993n, inode: 9007199254740995n, mountId: "10" };
+  const id = organizationFilesystemIdentityId(identity);
+  assert.match(id, /^[0-9a-f]{64}$/);
+  assert.equal(organizationFilesystemIdentityId({ ...identity, mountId: "11" }), id);
+  assert.notEqual(organizationFilesystemIdentityId({ ...identity, device: identity.device + 1n }), id);
+  assert.notEqual(organizationFilesystemIdentityId({ ...identity, inode: identity.inode + 1n }), id);
+  for (const invalid of [null, {}, { ...identity, device: -1n }, { ...identity, inode: -1n }, { device: 1, inode: 2n }]) {
+    assert.throws(() => organizationFilesystemIdentityId(invalid), /Ungültige/);
+  }
+});
 
 test("directory identity comparison distinguishes matching observations from unknown aliasing", () => {
   const identity = { device: 1n, inode: 2n, mountId: "10" };

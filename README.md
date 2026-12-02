@@ -309,8 +309,37 @@ Entwürfe gehören zum bestehenden verschlüsselten Mapper-Backup und werden
 vor Restore validiert. Ältere Backups ohne Entwurfstabelle bleiben importierbar,
 haben danach aber keine Gesamtentwürfe. Frühere Mapper-Versionen akzeptieren
 die neue Backup-Tabelle nicht.
-Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität und eine
-ausführbare Gesamtplanung samt Wartungs-/Recovery-Gates fehlen weiterhin.
+Neu berechnete Vorschauen enthalten zusätzlich beobachtete Datei- und
+Verzeichnisidentitäten für Originale, Sidecars und Zielordner. Vergleich und
+Gesamtentwurf-Speicherung verweigern unterschiedliche Original-/Sidecar-
+Referenzen derselben physischen Quelle, unterschiedlich benannte Ziele mit
+gleicher Verzeichnisidentität und Quell/Ziel-Überlappungen über Alias-Pfade.
+Auch lokal übersprungene Assets werden geprüft; es erfolgt keine automatische
+Zusammenführung. Bei einem solchen Fehler Quell-/Zielzuordnungen manuell
+klären und die Einzelvorschauen neu berechnen.
+Alte Vorschauen und Entwürfe ohne Identitäten bleiben lesbar und werden
+ausdrücklich als ungeprüft markiert; für einen neuen Vergleich müssen sie
+neu berechnet werden. Getrennte NFS-Exporte können trotz verschiedener
+Gerätekennungen dieselben Dateien bezeichnen: die Prüfung erkennt
+beobachtete Aliase, beweist aber keinen vollständigen Alias-Ausschluss.
+Nach erneuter Prüfung globaler Entscheidungen wird der konservative
+Kopierbedarf der aktiven, aufgelösten Originale und Sidecars pro beobachteter
+Ziel-Gerätekennung summiert. Gemeinsame Assets zählen einmal; lokale Skips
+sind keine globalen Skips. Pro Gerätekennung gilt die kleinste verfügbare
+Kapazität der Zielbeobachtungen. Einzeln ausreichende Albumziele können
+zusammen zu wenig Platz haben. Alte Vorschauen ohne Gerätekennung bleiben
+lesbar, haben aber keinen Gesamtkapazitätsnachweis und müssen neu berechnet werden.
+Die UI nennt separat den Datei-Backup-Grundbedarf für je eine vollständige
+Kopie der aktiven Originale und Sidecars. Datenbank-Dump, Mapper-Sicherung,
+Journal, Archiv-/Verschlüsselungs-Overhead und Aufbewahrung kommen hinzu;
+Backupziel und dessen Kapazität sind nicht geprüft. Bei gemeinsamem
+Speicherpool addieren sich Ziel- und Backupbedarf.
+Getrennte NFS-Gerätekennungen können denselben Speicherpool verbergen.
+Quotas, Schreibrechte, Overhead und Reserven sind nicht nachgewiesen;
+die Beobachtung reserviert keinen Platz. Ungelöste und global übersprungene
+Assets sind nicht im aktiven Bedarf enthalten. Vollständige Speicherpool-/
+Backupplanung und eine ausführbare Gesamtplanung samt Wartungs-/Recovery-Gates
+fehlen weiterhin.
 Auch null Konflikte und null Dateiblocker sind keine Move-Freigabe.
 
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig

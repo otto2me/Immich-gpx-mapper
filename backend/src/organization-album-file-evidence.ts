@@ -53,7 +53,7 @@ export async function collectOrganizationAlbumFileEvidence(
   const eligibleAssets = inventory.assets.filter((asset) => eligibleAssetIds.has(asset.id));
   const sourceAnalysis = mapOrganizationAssetSources(stableRoots, stableMappings, eligibleAssets);
   const eligibleSources = sourceAnalysis.sources;
-  const fingerprints = await fingerprintOrganizationAssetSources(stableRoots, eligibleSources, maxBytes, signal, identities);
+  const fingerprints = await fingerprintOrganizationAssetSources(stableRoots, eligibleSources, maxBytes, signal, identities, true);
   for (const album of inventory.albums) await verifyOrganizationAlbumSnapshotMarker(config, apiKey, album, signal);
   const inventoryIds = inventory.assets.map((asset) => asset.id);
   const recheckedAssets = inventoryIds.length
@@ -82,7 +82,7 @@ export async function collectOrganizationAlbumFileEvidence(
   }
   const remaining = maxBytes - source.fingerprints.reduce((total, file) => total + file.size, 0);
   const sidecarFingerprints = await fingerprintOrganizationSidecarReferences(
-    version, stableRoots, stableMappings, references, remaining, signal, identities
+    version, stableRoots, stableMappings, references, remaining, signal, identities, true
   );
   const rechecked = normalizeOrganizationSidecarReferences(
     version, await readSidecars(stablePostgres, version, [...eligibleAssetIds].sort(), signal)

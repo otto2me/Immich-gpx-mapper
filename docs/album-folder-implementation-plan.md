@@ -1837,8 +1837,46 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    sind neu; alte Kennungen wurden nicht ungeprüft übernommen.
    Originalhash unverändert, Ziel leer, Health HTTP 200, Restart-Zähler 0,
    Test-Mount read-only. Kein Move, Scan, PostgreSQL-Schreiben oder Restore.
-   Danach Dateisystem-Alias-/Quellidentitätsprüfung zwischen Alben,
-   Gesamtkapazität/Backupbedarf und Quellen-Skip-Workflow in die
+   Der folgende lokale Sicherheitsbaustein ergänzt beobachtete
+   Datei-/Verzeichnisidentitäten für Originale, Sidecars und Zielordner.
+   Wiederverwendung vorhandener gepinnter Deskriptoren, keine zusätzlichen
+   Datei-Lesedurchläufe. Vergleich und Speichern verweigern beobachtete
+   Quell-/Zielaliase und widersprüchliche gemeinsame Pfadidentitäten mit 409,
+   auch bei lokalen Skips. Keine automatische Alias-Zusammenführung:
+   Zuordnungen manuell klären, Einzelvorschauen neu berechnen.
+   Alte Vorschauen/Entwürfe bleiben lesbar und restorefähig, werden ohne
+   Identitäten aber als ungeprüft angezeigt; echte Neuberechnung ändert
+   den Snapshot. NFS-Exporte mit verschiedenen Gerätekennungen bleiben
+   eine nicht durch diese Beobachtung ausgeschlossene Aliasquelle.
+   Dieser Sicherheitsbaustein ist noch nicht deployed; laufendes Image bleibt
+   `immich-gpx-mapper:overall-drafts-20261202-111615`. Keine produktiven
+   Mounts ändern und keine Aliasdateien auf der Zielinstallation anlegen.
+   Lokal ebenfalls ergänzt: snapshotgebundene opaque Ziel-Gerätekennung
+   und optionale globale `capacity`-Ausgabe für aktive, aufgelöste
+   Originale/Sidecars. Pro beobachtetem Gerät deduplizierten Bedarf
+   summieren, kleinste verfügbare Zielbeobachtung verwenden; andere Geräte
+   kompensieren keinen Fehlbetrag. Dateiblocker sparen keinen Bedarf,
+   lokale Skips sind keine globalen Skips, ungelöste Assets fehlen im
+   aktiven Teilbedarf. Separater Datei-Backup-Grundbedarf für je eine
+   vollständige zusätzliche Kopie; DB-Dump, Mapper-Sicherung, Journal,
+   Overhead und Aufbewahrung nicht enthalten. Backupziel nicht geprüft.
+   Gleicher Speicherpool bedeutet addierten Ziel-/Backupbedarf.
+   Fehlende Gerätekennungen alter Vorschauen/Entwürfe bleiben lesbar,
+   aber ohne Kapazitätsnachweis. UI zeigt gespeicherte Werte nur als alte
+   Momentaufnahme. Noch kein Deployment; Nutzer hat lokales Weiterarbeiten
+   gewählt. Isolierte Browserprobe: kombinierter Fehlbetrag trotz einzeln
+   ausreichender Ziele, Backuphinweis, Speichern/Reload/explizite Übernahme,
+   Legacywarnung und Alias-409 ohne veraltete Zusammenfassung bestanden;
+   390-Pixel-Ansicht ohne Überlauf. Nur synthetische injizierte HTTP-Daten,
+   keine Live-Dateien oder Mounts; temporäre Fixture/Server entfernt.
+   Abschlussvalidierung: Frontend-/Backend-Build bestanden; 57 gezielte
+   Linux-Tests (56 bestanden, 1 erwarteter Plattform-Skip), dazu
+   3 Windows-Digest-/Guard-Tests bestanden. Strikter Frontend-API-Check
+   nur mit bekannter `value.counts`-Diagnose. Grenzen, große Summen,
+   Recheck-Frische, Parser, Legacy, verschlüsselte Entwürfe und
+   Backup/Restore einschließlich Gerätekennung geprüft.
+   Danach Export-/Mount-/Speicherpool-Zuordnung, vollständigen Backupziel-/
+   Kapazitätsnachweis und Quellen-Skip-Workflow in die
    reproduzierbare Gesamtvorschau überführen. Kein Live-Start
    aus einem gespeicherten Gesamtentwurf.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie

@@ -168,6 +168,7 @@ export async function inspectOrganizationFolderFile(
 ): Promise<{
   fingerprint: { kind: "file"; size: number; sha256: string };
   identity: { device: bigint; inode: bigint };
+  parentIdentity: { device: bigint; inode: bigint };
 }> {
   if (!validSegment(name)) throw failure("Ungültiger Quelldateiname", 400);
   return withOrganizationFolder(roots, rootId, segments, async (directory) => {
@@ -200,7 +201,8 @@ export async function inspectOrganizationFolderFile(
           throw new Error("Quelldatei oder Verzeichnis wurde während der Prüfung verändert");
         }
         signal?.throwIfAborted();
-        return { fingerprint, identity: { device: fileAfter.dev, inode: fileAfter.ino } };
+        return { fingerprint, identity: { device: fileAfter.dev, inode: fileAfter.ino },
+          parentIdentity: { device: directoryAfter.dev, inode: directoryAfter.ino } };
       } finally { await file.close(); }
     } finally { await pinned.close(); }
   });

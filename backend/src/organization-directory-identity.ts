@@ -1,7 +1,21 @@
 import type { FileHandle } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { linuxMountId } from "./organization-linux-filesystem.js";
 
 export type OrganizationDirectoryIdentity = { device: bigint; inode: bigint; mountId: string };
+
+export function organizationFilesystemDeviceId(device: bigint): string {
+  if (typeof device !== "bigint" || device < 0n) throw new Error("Ungültige Dateisystem-Gerätekennung");
+  return createHash("sha256").update(`device:${device}`).digest("hex");
+}
+
+export function organizationFilesystemIdentityId(identity: { device: bigint; inode: bigint }): string {
+  if (!identity || typeof identity !== "object" || typeof identity.device !== "bigint" || identity.device < 0n ||
+      typeof identity.inode !== "bigint" || identity.inode < 0n) {
+    throw new Error("Ungültige Dateisystemidentität");
+  }
+  return createHash("sha256").update(`${identity.device}:${identity.inode}`).digest("hex");
+}
 
 export async function inspectOrganizationDirectoryIdentity(handle: FileHandle): Promise<OrganizationDirectoryIdentity> {
   if (process.platform !== "linux") throw new Error("Verzeichnisidentität benötigt Linux");

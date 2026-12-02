@@ -199,6 +199,15 @@
           {savedPlan.resolution.skipped.length} global übersprungen · {savedPlan.resolution.conflicts.length} ungelöste Zielkonflikte ·
           {savedPlan.resolution.fileCount} Dateien · {BigInt(savedPlan.resolution.requiredBytes).toLocaleString("de-DE")} Byte.
           Auch dieser gespeicherte Entwurf ist kein ausführbarer Move-Plan.</p>
+        {#if !savedPlan.comparison.filesystemChecked}
+          <p class="warning">Alter Entwurf ohne vollständige Dateisystemidentitäten. Einzelvorschauen neu berechnen; keine Aliasprüfung nachgewiesen.</p>
+        {/if}
+        {#if !savedPlan.resolution.capacity}
+          <p class="warning">Alter Entwurf ohne Gesamtkapazitätsprüfung pro beobachtetem Dateisystem. Einzelvorschauen neu berechnen.</p>
+        {:else}
+          <p>Gespeicherte Kapazitäts-Momentaufnahme: {savedPlan.resolution.capacity.sufficient ? "Kopierbedarf gedeckt" : "Kopierbedarf nicht gedeckt"}.
+            Keine aktuelle Speicherplatzprüfung oder Reservierung.</p>
+        {/if}
         <button type="button" disabled={busy || disabled || !result || result.comparisonId !== savedPlan.comparison.comparisonId}
           onclick={reuseSavedDecisions}>Gespeicherte Entscheidungen ausdrücklich übernehmen</button>
         {#if result && result.comparisonId !== savedPlan.comparison.comparisonId}
@@ -209,6 +218,13 @@
     {:else}<p>Für diese Albumauswahl ist noch kein Gesamtentwurf gespeichert.</p>{/if}
   {/if}
   {#if result}
+    {#if result.filesystemChecked}
+      <p>Originale, Sidecars und Zielverzeichnisse wurden anhand der beobachteten Dateisystemidentitäten zwischen Alben verglichen.
+        Unterschiedliche Pfade mit gleicher Identität werden nicht automatisch zusammengeführt.
+        Getrennte NFS-Exporte oder Gerätekennungen können Aliase verbergen; dies ist kein vollständiger Alias-Ausschluss und keine Move-Freigabe.</p>
+    {:else}
+      <p class="warning">Dateisystemidentitäten fehlen in mindestens einer Vorschau. Alle Einzelvorschauen neu berechnen; Aliasprüfung nicht nachgewiesen.</p>
+    {/if}
     <p role="status">{result.assetCount} eindeutige Assets · {result.assignmentCount} unterschiedliche Asset-Zielzuordnungen
       · {result.conflicts.length} ursprüngliche Zielkonflikte.</p>
     {#each result.conflicts as conflict (conflict.assetId)}
@@ -248,13 +264,34 @@
       {/each}
       <p>Die Dateinamenskollisionen wurden für die aufgelösten aktiven Zuordnungen neu berechnet.
         Noch ungelöste Assets sind nicht im Dateiplan enthalten; deren Konflikte blockieren eine vollständige Planung.</p>
+      {#if result.resolution.capacity}
+        <h5>Kapazität der aktiven, aufgelösten Zuordnungen</h5>
+        {#each result.resolution.capacity.filesystems as filesystem, index (filesystem.filesystemId)}
+          <p class:warning={!filesystem.sufficient}>Beobachtetes Dateisystem {index + 1}:
+            {BigInt(filesystem.requiredBytes).toLocaleString("de-DE")} Byte Kopierbedarf /
+            {BigInt(filesystem.availableBytes).toLocaleString("de-DE")} Byte verfügbar –
+            {filesystem.sufficient ? "gedeckt" : "nicht ausreichend"}.</p>
+        {/each}
+        {#if !result.resolution.capacity.filesystems.length}<p>Keine aktiven Zieldateien; keine Kapazitätsfreigabe.</p>{/if}
+        <p>Gleiche beobachtete Gerätekennung: Bedarf gemeinsam summiert, kleinste verfügbare Kapazität der Zielbeobachtungen verwendet.
+          Verschiedene Kennungen können denselben NFS-Speicherpool verbergen. Quotas, Schreibrechte, Dateisystem-Overhead
+          und Reserven sind nicht nachgewiesen; keine Speicherplatzreservierung.</p>
+        <p>Separater Datei-Backup-Grundbedarf: {BigInt(result.resolution.capacity.fileBackupBytes).toLocaleString("de-DE")} Byte
+          für je eine vollständige Kopie der aktiven Originale und Sidecars, zusätzlich zum Ziel-Kopierbedarf.
+          Nicht enthalten: Datenbank-Dump, Mapper-Sicherung, Journal, Verschlüsselungs-/Archiv-Overhead und Aufbewahrung.
+          Backupziel und dessen Kapazität sind nicht geprüft. Liegt es auf demselben Speicherpool, addiert sich der Bedarf.</p>
+      {:else}
+        <p class="warning">Gesamtkapazität nicht nachgewiesen: Gerätekennungen fehlen. Alle Einzelvorschauen neu berechnen;
+          einzelne ausreichende Zielprüfungen reichen für den Gesamtbedarf nicht aus.</p>
+      {/if}
       <button type="button" disabled={busy || disabled || !planLoaded} onclick={() => run("save")}>Gesamtentwurf erneut prüfen und im Mapper speichern</button>
       <p>Speichern prüft alle Quellen und Ziele erneut und ersetzt nur die erwartete Version für genau diese Albumauswahl.
         Pro Konto bleiben höchstens 100 verschlüsselte Gesamtentwürfe; je Auswahl nur der neueste Stand, keine Versionshistorie.
         Ungelöste Konflikte, Dateiblocker und leere Auswahl dürfen als Entwurf gespeichert werden, bleiben aber gesperrt.</p>
     {/if}
     <p>Nur ein erneut geprüfter Vergleich der ausgewählten Zielzuordnungen, keine atomare Momentaufnahme oder Reservierung.
-      Der Gesamtentwurf ist dauerhaft versioniert, aber Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität,
+      Der Gesamtentwurf ist dauerhaft versioniert, aber vollständiger Alias-Ausschluss und Speicherpool-Zuordnung über getrennte NFS-Exporte,
+      Backupziel-/Gesamtbackup-Kapazität,
       Wartungs-/Recovery-Gates und ausführbares Journal fehlen weiterhin.
       Auch null Zielkonflikte und null Dateiblocker sind keine Move-Freigabe.</p>
   {/if}

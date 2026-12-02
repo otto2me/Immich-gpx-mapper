@@ -639,9 +639,71 @@ Die UI zeigt geladene Entwürfe immer als alte Momentaufnahme. Entscheidungen
 werden nie automatisch wiederhergestellt: ausdrücklich übernehmen nur nach
 erneut geprüftem identischem Vergleich, anschließend nochmals prüfen.
 Bei anderen Vorschauversionen bleibt die Übernahme gesperrt.
-Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität, ausführbare
-Gesamtplanung und Wartungs-/Recovery-Gates stehen noch aus.
+Neue Einzelvorschauen enthalten optional die vollständig beobachtete
+`filesystem`-Evidenz: SHA-256-Identitätskennungen aus Device/Inode für das
+Zielverzeichnis und je Original/Sidecar für Datei und Quell-Elternverzeichnis.
+Diese Kennungen stammen aus den bereits gepinnten Deskriptoren und werden
+an den bestehenden Snapshot gebunden; keine weiteren Datei-Lesedurchläufe
+oder höhere Bytebudgets. Rohwerte und Mapper-Hostpfade werden nicht ausgegeben.
+Mount-Grenzen bleiben in den bestehenden Einzelprüfungen kontrolliert;
+verschiedene Mount-IDs verhindern nicht die Erkennung gleicher Device/Inode.
+Vergleich und Gesamtentwurf-Speicherung prüfen alle Referenzen einschließlich
+lokaler Skips. Unterschiedliche Referenzen derselben Datei, verschiedene
+Immich-Zielverzeichnisse mit gleicher Identität, widersprüchliche Identitäten
+eines gemeinsamen Quell-/Zielpfads und Quell/Ziel-Überlappungen unter
+verschiedenen Pfaden brechen mit 409 ab. Keine automatische Alias-
+Deduplizierung oder Auflösung durch globale Skip-/Zielwahl: zuerst die
+Quell-/Zielzuordnung manuell klären und Einzelvorschauen neu berechnen.
+Nur wenn alle Vorschauen vollständige Identitäten enthalten, hat die
+Vergleichsantwort `filesystemChecked=true`. Legacy-Vorschauen ohne das
+optionale Feld und bestehende verschlüsselte Gesamtentwürfe bleiben
+validierbar und restorefähig, ohne diesen Nachweis. UI warnt bei solchen
+alten Momentaufnahmen; aktuelle echte Collector-Läufe erzeugen die
+zusätzliche Evidenz und verweigern alte Snapshot-Revisionen.
+Frontend-Parser und gespeicherte Entwürfe behalten die Evidenz und prüfen
+den Vergleichsstatus; ein unbegründetes `filesystemChecked` wird abgewiesen.
+Getrennte NFS-Exporte können abweichende Device/Inode-Kennungen für dasselbe
+Objekt liefern. Die beobachteten Identitäten beweisen daher keinen
+vollständigen Alias-Ausschluss. Export-/Mount-/Speicherpool-Zuordnung,
+vollständige Backupkapazität,
+ausführbare Gesamtplanung und Wartungs-/Recovery-Gates stehen weiter aus.
 Der Vergleich bleibt nicht atomar und liefert keine Ausführungsfreigabe.
+
+Neue vollständige Vorschauen enthalten zusätzlich
+`filesystem.targetDeviceId = SHA256("device:" + device)` aus derselben
+Zielverzeichnisbeobachtung. Der Hash ist snapshotgebunden, unabhängig von
+Inode/Mount-ID und gibt keinen Rohwert aus. Dasselbe Zielverzeichnis mit
+widersprüchlichen Gerätekennungen wird im Vergleich mit HTTP 409 abgewiesen.
+Das Feld bleibt optional, damit ältere Vorschauen und Gesamtentwürfe exakt
+validierbar und restorefähig bleiben.
+
+Nur wenn sämtliche Vorschauen diese Gerätekennung haben, enthält die
+globale Resolution `capacity`: sortierte `filesystems` mit `filesystemId`,
+`requiredBytes`, `availableBytes`, `sufficient`, den gemeinsamen Status
+`sufficient` und den separaten `fileBackupBytes`-Grundbedarf.
+Der Resolver gruppiert die bereits deduplizierten aktiven Dateizuordnungen
+nach Ziel-Gerätekennung, summiert mit BigInt und verwendet pro Gruppe die
+kleinste freie Kapazität sämtlicher zugehöriger Zielbeobachtungen.
+Kapazität einer anderen Gruppe kompensiert keinen Fehlbetrag.
+Keine Zusatz-Reads, keine automatische Rename-/Same-Device-Ersparnis;
+Originale und Sidecars werden konservativ vollständig kopiert.
+Globale Skips und ungelöste Konflikte zählen nicht zum aktiven Teilbedarf,
+lokale Skips dagegen weiterhin. Auch Dateiblocker reduzieren den Bedarf nicht.
+Leere aktive Auswahl ergibt keine Gruppen/0 Byte und bleibt unausführbar.
+
+`fileBackupBytes` beschreibt eine zusätzliche vollständige Kopie derselben
+aktiven Dateien, nicht die Gesamtsicherung: DB-Dump, Mapper-Sicherung,
+Journal, Verschlüsselung/Archiv, Aufbewahrung und Overhead fehlen ebenso
+wie die Prüfung des Backupziels. Bei gemeinsamem Speicherpool addieren
+sich Ziel- und Backupbedarf. Verschiedene Gerätekennungen sind kein Beweis
+getrennter NFS-Speicherpools; gleiche Kennungen mit unterschiedlichen Quotas
+bleiben ebenfalls nur konservative Beobachtungen, keine Schreib-/Quota-
+Freigabe. Gespeicherte Werte sind alte Momentaufnahmen. Freie Blöcke bleiben
+absichtlich außerhalb der Vergleichsrevision und werden bei Recheck erneut
+beobachtet; die gespeicherte Entwurfrevision bindet jedoch die vollständige
+Kapazitätsausgabe. Frontend und Plan-/Backupvalidierung rechnen die
+Ausgabe nach. Fehlt Evidenz, fehlt das komplette optionale `capacity`-Feld;
+kein stilles Vermischen mit einer vollständigen Prüfung.
 
 Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares
 Operationsjournal angelegt. Es enthält mindestens eine Operations-ID,

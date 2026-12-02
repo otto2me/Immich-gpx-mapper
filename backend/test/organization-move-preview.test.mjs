@@ -35,6 +35,27 @@ test("builds deterministic original/sidecar path previews and exact conservative
   }
 });
 
+test("filesystem observations are snapshot-bound for originals and sidecars, without accepting partial identities", () => {
+  const { inspection, folder } = previewFixture();
+  const legacy = buildOrganizationMovePreview(inspection, folder);
+  inspection.evidence.fingerprints[0].identity = { fileId: "a".repeat(64), parentId: "c".repeat(64) };
+  assert.throws(() => buildOrganizationMovePreview(inspection, folder), /Unvollständige Dateisystemidentitäten/);
+  inspection.evidence.sidecarFingerprints[0].identity = { fileId: "b".repeat(64), parentId: "c".repeat(64) };
+  const preview = buildOrganizationMovePreview(inspection, folder);
+  assert.notEqual(preview.snapshotId, legacy.snapshotId);
+  assert.equal(preview.filesystem.sources.length, 2);
+  assert.match(preview.filesystem.targetDeviceId, /^[0-9a-f]{64}$/);
+  assert.equal(preview.filesystem.sources[0].fileId, "a".repeat(64));
+  const changed = structuredClone(inspection);
+  changed.evidence.fingerprints[0].identity.fileId = "d".repeat(64);
+  assert.notEqual(buildOrganizationMovePreview(changed, folder).snapshotId, preview.snapshotId);
+  assert.notEqual(buildOrganizationMovePreview(inspection, { ...folder, identity: { ...folder.identity, inode: 99n } }).snapshotId, preview.snapshotId);
+  const changedDevice = buildOrganizationMovePreview(inspection, { ...folder, identity: { ...folder.identity, device: 99n } });
+  assert.notEqual(changedDevice.snapshotId, preview.snapshotId);
+  assert.notEqual(changedDevice.filesystem.targetDeviceId, preview.filesystem.targetDeviceId);
+  assert.deepEqual(buildOrganizationMovePreview(inspection, folder, [assetId]).filesystem, preview.filesystem);
+});
+
 test("skip decisions cover originals and sidecars and cannot turn an empty plan into success", () => {
   const { inspection, folder } = previewFixture();
   inspection.result.targets.occupiedTargets = [{ files: [{ stepId: inspection.files[1].stepId, assetId }] }];

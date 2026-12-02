@@ -12,6 +12,7 @@ export type OrganizationPreviewComparison = {
   assignmentCount: number;
   conflicts: AssetConflict[];
   comparisonId: string;
+  filesystemChecked?: true;
 };
 
 export type OrganizationComparisonResolution = AssignmentAnalysis & {
@@ -19,6 +20,11 @@ export type OrganizationComparisonResolution = AssignmentAnalysis & {
   fileCount: number;
   requiredBytes: string;
   blockers: Array<{ assetId: string; stepId: string; targetPath: string; reasons: OrganizationMovePreviewBlocker[] }>;
+  capacity?: {
+    filesystems: Array<{ filesystemId: string; requiredBytes: string; availableBytes: string; sufficient: boolean }>;
+    sufficient: boolean;
+    fileBackupBytes: string;
+  };
 };
 
 export function resolveOrganizationPreviewComparison(
@@ -73,8 +79,40 @@ export function resolveOrganizationPreviewComparison(
     if (collided.has(file.stepId)) reasons.push("target_name_collision");
     return reasons.length ? [{ assetId: file.assetId, stepId: file.stepId, targetPath: file.targetPath, reasons: reasons.sort() }] : [];
   });
+  const requiredBytes = files.reduce((total, file) => total + BigInt(file.size), 0n).toString();
+  const capacity = assessComparisonCapacity(comparison.previews, files);
   return { ...analysis, decisions: structuredClone([...decisions]).sort((a, b) => a.assetId.localeCompare(b.assetId)),
-    fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers };
+    fileCount: files.length, requiredBytes, blockers, ...(capacity ? { capacity } : {}) };
+}
+
+function assessComparisonCapacity(
+  previews: readonly OrganizationMovePreview[],
+  files: ReadonlyArray<{ targetPath: string; size: number }>
+): OrganizationComparisonResolution["capacity"] {
+  if (!previews.every((preview) => preview.filesystem?.targetDeviceId !== undefined)) return undefined;
+  const available = new Map<string, bigint>();
+  const devices = new Map<string, string>();
+  for (const preview of previews) {
+    const id = preview.filesystem?.targetDeviceId;
+    if (!id) throw new Error("Dateisystem-Gerätekennung fehlt");
+    const bytes = BigInt(preview.availableBytes);
+    const previous = available.get(id);
+    available.set(id, previous === undefined || bytes < previous ? bytes : previous);
+    for (const asset of preview.assets) for (const file of asset.files) devices.set(posix.dirname(file.targetPath), id);
+  }
+  const required = new Map<string, bigint>();
+  for (const file of files) {
+    const id = devices.get(posix.dirname(file.targetPath));
+    if (!id) throw new Error("Dateisystemzuordnung des Ziels fehlt");
+    required.set(id, (required.get(id) ?? 0n) + BigInt(file.size));
+  }
+  const filesystems = [...required].sort(([a], [b]) => a.localeCompare(b)).map(([filesystemId, bytes]) => {
+    const free = available.get(filesystemId);
+    if (free === undefined) throw new Error("Kapazitätsbeobachtung des Ziels fehlt");
+    return { filesystemId, requiredBytes: bytes.toString(), availableBytes: free.toString(), sufficient: free >= bytes };
+  });
+  return { filesystems, sufficient: filesystems.every((group) => group.sufficient),
+    fileBackupBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString() };
 }
 
 export async function collectOrganizationPreviewComparison(
@@ -126,11 +164,14 @@ export function buildOrganizationPreviewComparison(previews: readonly Organizati
     throw new Error("Ungültige Albumvorschauen für Gesamtplanung");
   }
   const sourceEvidence = new Map<string, string>();
+  const filesystemChecked = verifyOrganizationComparisonIdentities(previews);
   const assignments = previews.flatMap((preview) => preview.assets.map((asset) => {
     const source = JSON.stringify({
       libraryId: asset.libraryId, livePhotoVideoId: asset.livePhotoVideoId,
       files: asset.files.map(({ stepId, kind, sidecarId, isEdited, sourcePath, size, sha256 }) =>
-        ({ stepId, kind, sidecarId, isEdited, sourcePath, size, sha256 })).sort((a, b) => a.stepId.localeCompare(b.stepId))
+        ({ stepId, kind, sidecarId, isEdited, sourcePath, size, sha256,
+          ...(preview.filesystem ? { identity: preview.filesystem.sources.find((source) => source.stepId === stepId) } : {})
+        })).sort((a, b) => a.stepId.localeCompare(b.stepId))
     });
     const previous = sourceEvidence.get(asset.assetId);
     if (previous !== undefined && previous !== source) {
@@ -148,6 +189,70 @@ export function buildOrganizationPreviewComparison(previews: readonly Organizati
     assignmentCount: analysis.moves.length + analysis.conflicts.reduce((total, conflict) => total + conflict.targets.length, 0),
     conflicts: analysis.conflicts,
     comparisonId: createHash("sha256").update(JSON.stringify(previews.map(({ albumId, revision }) => ({ albumId, revision }))
-      .sort((a, b) => a.albumId.localeCompare(b.albumId)))).digest("hex")
+      .sort((a, b) => a.albumId.localeCompare(b.albumId)))).digest("hex"),
+    ...(filesystemChecked ? { filesystemChecked: true as const } : {})
   };
+}
+
+export function verifyOrganizationComparisonIdentities(previews: readonly OrganizationMovePreview[]): boolean {
+  const sourceFiles = new Map<string, string>();
+  const sourceEntries = new Map<string, string>();
+  const targets = new Map<string, string>();
+  const targetPaths = new Map<string, string>();
+  const identitiesByPath = new Map<string, string>();
+  const identitiesByTarget = new Map<string, string>();
+  const devicesByTarget = new Map<string, string>();
+  let complete = true;
+  const failure = (message: string) => Object.assign(new Error(message), { statusCode: 409 });
+  for (const preview of previews) {
+    if (!preview.filesystem) { complete = false; continue; }
+    if (preview.filesystem.targetDeviceId !== undefined) {
+      const previousDevice = devicesByTarget.get(preview.filesystem.targetId);
+      if (previousDevice !== undefined && previousDevice !== preview.filesystem.targetDeviceId) {
+        throw failure("Zielverzeichnis hat widersprüchliche Dateisystem-Gerätekennungen; Vorschauen neu berechnen");
+      }
+      devicesByTarget.set(preview.filesystem.targetId, preview.filesystem.targetDeviceId);
+    }
+    const sources = new Map(preview.filesystem.sources.map((source) => [source.stepId, source]));
+    for (const asset of preview.assets) for (const file of asset.files) {
+      const source = sources.get(file.stepId);
+      if (!source) throw failure("Dateisystemidentität einer Quelldatei fehlt; Vorschau neu berechnen");
+      const previous = sourceFiles.get(source.fileId);
+      if (previous !== undefined && previous !== file.stepId) {
+        throw failure("Unterschiedliche Originale oder Sidecars bezeichnen dieselbe Dateisystemquelle; Quellzuordnung manuell klären");
+      }
+      sourceFiles.set(source.fileId, file.stepId);
+      const previousIdentity = identitiesByPath.get(file.sourcePath);
+      if (previousIdentity !== undefined && previousIdentity !== source.fileId) {
+        throw failure("Gemeinsamer Quellpfad hat widersprüchliche Dateisystemidentität; Vorschauen neu berechnen");
+      }
+      identitiesByPath.set(file.sourcePath, source.fileId);
+      const sourceEntry = `${source.parentId}:${posix.basename(file.sourcePath)}`;
+      const previousPath = sourceEntries.get(sourceEntry);
+      if (previousPath !== undefined && previousPath !== file.sourcePath) {
+        throw failure("Unterschiedliche Quellpfade bezeichnen denselben Verzeichniseintrag; Quellzuordnung manuell klären");
+      }
+      sourceEntries.set(sourceEntry, file.sourcePath);
+      const targetDirectory = posix.dirname(file.targetPath);
+      const previousTargetIdentity = identitiesByTarget.get(targetDirectory);
+      if (previousTargetIdentity !== undefined && previousTargetIdentity !== preview.filesystem.targetId) {
+        throw failure("Gemeinsamer Immich-Zielpfad hat widersprüchliche Verzeichnisidentität; Vorschauen neu berechnen");
+      }
+      identitiesByTarget.set(targetDirectory, preview.filesystem.targetId);
+      const previousDirectory = targets.get(preview.filesystem.targetId);
+      if (previousDirectory !== undefined && previousDirectory !== targetDirectory) {
+        throw failure("Unterschiedliche Immich-Zielpfade bezeichnen dasselbe Dateisystemverzeichnis; Zielzuordnung manuell klären");
+      }
+      targets.set(preview.filesystem.targetId, targetDirectory);
+      const targetEntry = `${preview.filesystem.targetId}:${posix.basename(file.targetPath)}`;
+      targetPaths.set(targetEntry, file.targetPath);
+    }
+  }
+  for (const [entry, path] of targetPaths) {
+    const sourcePath = sourceEntries.get(entry);
+    if (sourcePath !== undefined && sourcePath !== path) {
+      throw failure("Ziel- und Quellpfad bezeichnen denselben Dateisystemeintrag über unterschiedliche Pfade; Zuordnung manuell klären");
+    }
+  }
+  return complete;
 }

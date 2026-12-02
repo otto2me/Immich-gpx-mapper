@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rm, writeFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { collectOrganizationAlbumFileEvidence } from "../dist/organization-album
 import { collectOrganizationAlbumTargetPreflight, collectOrganizationAlbumTargetInspection } from "../dist/organization-album-target-preflight.js";
 import { inspectOrganizationTargetPreflight } from "../dist/organization-target-preflight.js";
 import { collectOrganizationMovePreview } from "../dist/organization-move-preview.js";
+import { organizationFilesystemIdentityId, organizationFilesystemDeviceId } from "../dist/organization-directory-identity.js";
 
 for (const external of [false, true]) {
 test(`combines ${external ? "external" : "internal"} original and sidecar observations and rechecks metadata afterwards`, {
@@ -66,13 +67,20 @@ test(`combines ${external ? "external" : "internal"} original and sidecar observ
     assert.equal(result.databaseSnapshot.assets[0].id, asset);
     assert.deepEqual(result.eligibility.eligibleAssetIds, [asset]);
     assert.equal(result.eligibility.ready, true);
+    const identity = async (path) => {
+      const file = await stat(path, { bigint: true });
+      return organizationFilesystemIdentityId({ device: file.dev, inode: file.ino });
+    };
+    const parentId = await identity(root);
     assert.deepEqual(result.fingerprints, [{
-      assetId: asset, size: 9, sha256: createHash("sha256").update("synthetic").digest("hex")
+      assetId: asset, size: 9, sha256: createHash("sha256").update("synthetic").digest("hex"),
+      identity: { fileId: await identity(join(root, "photo.jpg")), parentId }
     }]);
     assert.deepEqual(result.sidecars.observations[0].candidates.map((candidate) => candidate.state), ["occupied", "missing"]);
     assert.deepEqual(result.sidecarFingerprints, [{
       assetId: asset, sidecarId: sidecar, isEdited: false, size: 17,
-      sha256: createHash("sha256").update("synthetic sidecar").digest("hex")
+      sha256: createHash("sha256").update("synthetic sidecar").digest("hex"),
+      identity: { fileId: await identity(join(root, "photo.jpg.xmp")), parentId }
     }]);
     if (external) {
       await mkdir(join(root, "album"));
@@ -99,6 +107,10 @@ test(`combines ${external ? "external" : "internal"} original and sidecar observ
       assert.equal(preview.checksPassed, true);
       assert.equal(preview.requiredBytes, "26");
       assert.equal(preview.activeFileCount, 2);
+      assert.equal(preview.filesystem.targetId, await identity(join(root, "album")));
+      assert.equal(preview.filesystem.targetDeviceId, organizationFilesystemDeviceId((await stat(join(root, "album"), { bigint: true })).dev));
+      assert.equal(preview.filesystem.sources.length, 2);
+      assert.equal(preview.filesystem.sources[0].fileId, result.fingerprints[0].identity.fileId);
       assert.equal(preview.assets[0].files[0].sourcePath, "/immich/photo.jpg");
       assert.equal(preview.assets[0].files[0].targetPath, "/immich/album/photo.jpg");
       assert.equal(preview.assets[0].files[0].sha256, result.fingerprints[0].sha256);

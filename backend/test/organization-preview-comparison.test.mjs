@@ -18,6 +18,10 @@ import { OrganizationOperations } from "../dist/organization-operations.js";
 import { api, parseOrganizationPreviewComparison, parseOrganizationPlan } from "../../frontend/src/lib/api.ts";
 import { previewFixture, albumId, assetId, otherAssetId } from "./organization-preview-fixture.mjs";
 import { login, registerTestAuth, testConfig } from "./support.mjs";
+import { link, mkdir, writeFile } from "node:fs/promises";
+import { fingerprintOrganizationAssetSources } from "../dist/organization-source-fingerprints.js";
+import { inspectOrganizationPreviewFolder } from "../dist/organization-folders.js";
+import { organizationFilesystemIdentityId } from "../dist/organization-directory-identity.js";
 
 function fixtures(differentTarget = false, skipped = false) {
   const { inspection, folder } = previewFixture();
@@ -37,6 +41,299 @@ const collect = (previews, maxBytes = 104, onRead = () => {}, signal) =>
     await onRead(args);
     return structuredClone(previews.find((preview) => preview.albumId === args[4]));
   });
+
+function withIdentities(previews) {
+  for (const preview of previews) preview.filesystem = {
+    targetId: (preview.selection.segments.includes("different") ? "e" : "d").repeat(64),
+    sources: preview.assets.flatMap(asset => asset.files.map((file, i) => ({
+      stepId: file.stepId, fileId: String(i + 1).repeat(64), parentId: "f".repeat(64)
+    }))).sort((a, b) => a.stepId.localeCompare(b.stepId))
+  };
+  return previews;
+}
+
+function withDevices(previews) {
+  withIdentities(previews);
+  for (const preview of previews) preview.filesystem.targetDeviceId = "a".repeat(64);
+  return previews;
+}
+
+function capacityFixtures() {
+  const previews = withDevices(fixtures(true));
+  const second = previews[1].assets[0];
+  second.assetId = otherAssetId;
+  for (const [index, file] of second.files.entries()) {
+    const source = previews[1].filesystem.sources.find(source => source.stepId === file.stepId);
+    if (file.kind === "original") file.stepId = `original:${otherAssetId}`;
+    else { file.sidecarId = "77777777-7777-4777-8777-777777777777"; file.stepId = `sidecar:${file.sidecarId}`; }
+    file.sourcePath = file.sourcePath.replace("/a/", "/b/");
+    Object.assign(source, { stepId: file.stepId, fileId: String(index + 3).repeat(64), parentId: "c".repeat(64) });
+  }
+  return previews;
+}
+
+function resolve(previews, decisions = []) {
+  const comparison = buildOrganizationPreviewComparison(previews);
+  const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, decisions);
+  const parsed = parseOrganizationPreviewComparison({ ...comparison, resolution }, references(previews),
+    { expectedComparisonId: comparison.comparisonId, decisions });
+  assert.deepEqual(parsed.resolution, resolution);
+  return { comparison, resolution };
+}
+
+test("combined capacity sums unique original/sidecar bytes per device, takes the minimum observation and tests exact boundaries", () => {
+  const previews = capacityFixtures();
+  for (const free of ["51", "52", "53"]) {
+    previews[0].availableBytes = "100";
+    previews[1].availableBytes = free;
+    const { resolution } = resolve(previews);
+    assert.equal(resolution.requiredBytes, "52");
+    assert.deepEqual(resolution.capacity, {
+      filesystems: [{ filesystemId: "a".repeat(64), requiredBytes: "52", availableBytes: free, sufficient: BigInt(free) >= 52n }],
+      sufficient: BigInt(free) >= 52n, fileBackupBytes: "52"
+    });
+    assert.equal(previews.every(p => p.capacitySufficient), true);
+  }
+  previews[1].filesystem.targetDeviceId = "b".repeat(64);
+  previews[1].availableBytes = "26";
+  const { resolution } = resolve(previews);
+  assert.equal(resolution.capacity.filesystems.length, 2);
+  assert.deepEqual(resolution.capacity.filesystems.map(g => g.requiredBytes), ["26", "26"]);
+  assert.equal(resolution.capacity.sufficient, true);
+  // Free bytes on another device cannot compensate for a shortage.
+  previews[1].availableBytes = "25";
+  previews[1].capacitySufficient = previews[1].checksPassed = false;
+  assert.equal(resolve(previews).resolution.capacity.sufficient, false);
+});
+
+test("capacity deduplicates common assets, follows global choices despite local skips and does not count unresolved or skipped assets", () => {
+  assert.equal(resolve(withDevices(fixtures())).resolution.capacity.fileBackupBytes, "26");
+  const previews = withDevices(fixtures(true, true));
+  const { comparison, resolution } = resolve(previews);
+  assert.equal(resolution.capacity.fileBackupBytes, "0");
+  assert.deepEqual(resolution.capacity.filesystems, []);
+  const conflict = comparison.conflicts[0];
+  const decision = { assetId, expectedTargets: conflict.targets, action: "move", targetId: "/external/different" };
+  assert.equal(resolve(previews, [decision]).resolution.capacity.fileBackupBytes, "26");
+  assert.equal(resolve(previews, [{ ...decision, action: "skip" }]).resolution.capacity.fileBackupBytes, "0");
+  delete previews[0].filesystem.targetDeviceId;
+  assert.equal(resolve(previews, [decision]).resolution.capacity, undefined);
+  const { comparison: legacy, resolution: oldResolution } = resolve(previews);
+  assert.throws(() => parseOrganizationPreviewComparison({ ...legacy, resolution: { ...oldResolution, capacity: resolution.capacity } },
+    references(previews), { expectedComparisonId: legacy.comparisonId, decisions: [] }), /Ungültige/);
+});
+
+test("comparison capacity uses refreshed final-pass observations without changing stored snapshots or discounting blocked files", async () => {
+  const previews = capacityFixtures();
+  previews[0].assets[0].files[0].blockers.push("target_occupied");
+  previews[0].checksPassed = false;
+  const before = structuredClone(previews);
+  let calls = 0;
+  const comparison = await collectOrganizationPreviewComparison({}, {}, "synthetic", "3.3.5", previews, 104,
+    undefined, async (...args) => {
+      const current = structuredClone(previews.find(preview => preview.albumId === args[4]));
+      current.availableBytes = ++calls <= 2 ? "100" : current.albumId === albumId ? "50" : "60";
+      return current;
+    });
+  assert.equal(calls, 4);
+  assert.deepEqual(previews, before);
+  assert.equal(comparison.comparisonId, buildOrganizationPreviewComparison(previews).comparisonId);
+  const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []);
+  assert.equal(resolution.capacity.filesystems[0].availableBytes, "50");
+  assert.equal(resolution.capacity.filesystems[0].requiredBytes, "52");
+  assert.equal(resolution.capacity.sufficient, false);
+  assert.equal(resolution.blockers.length, 1);
+});
+
+test("capacity uses exact large integers, rejects forged summaries/devices, and accepts reordered capacity properties", () => {
+  const previews = capacityFixtures();
+  for (const preview of previews) {
+    for (const file of preview.assets[0].files) file.size = Number.MAX_SAFE_INTEGER;
+    preview.requiredBytes = (2n * BigInt(Number.MAX_SAFE_INTEGER)).toString();
+    preview.availableBytes = (4n * BigInt(Number.MAX_SAFE_INTEGER)).toString();
+  }
+  const { comparison, resolution } = resolve(previews);
+  assert.equal(resolution.capacity.fileBackupBytes, (4n * BigInt(Number.MAX_SAFE_INTEGER)).toString());
+  for (const change of [
+    cap => { cap.sufficient = false; }, cap => { cap.fileBackupBytes = "1"; },
+    cap => { cap.filesystems[0].requiredBytes = "1"; }, cap => { cap.filesystems[0].availableBytes = "1"; },
+    cap => { cap.filesystems[0].filesystemId = "b".repeat(64); }, cap => { cap.filesystems = []; }
+  ]) {
+    const forged = structuredClone(resolution);
+    change(forged.capacity);
+    assert.throws(() => parseOrganizationPreviewComparison({ ...comparison, resolution: forged }, references(previews),
+      { expectedComparisonId: comparison.comparisonId, decisions: [] }), /Ungültige/);
+  }
+  const reordered = structuredClone(resolution);
+  reordered.capacity = { fileBackupBytes: resolution.capacity.fileBackupBytes, sufficient: resolution.capacity.sufficient,
+    filesystems: resolution.capacity.filesystems.map(g => ({ sufficient: g.sufficient, availableBytes: g.availableBytes,
+      requiredBytes: g.requiredBytes, filesystemId: g.filesystemId })) };
+  assert.deepEqual(parseOrganizationPreviewComparison({ ...comparison, resolution: reordered }, references(previews),
+    { expectedComparisonId: comparison.comparisonId, decisions: [] }).resolution, resolution);
+  const shared = withDevices(fixtures());
+  shared[1].filesystem.targetDeviceId = "b".repeat(64);
+  assert.throws(() => buildOrganizationPreviewComparison(shared), { statusCode: 409 });
+  assert.throws(() => parseOrganizationPreviewComparison({ ...comparison, previews: shared }, references(shared)));
+});
+
+test("encrypted drafts preserve capacity evidence and reject altered or missing summaries; legacy drafts stay readable", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-capacity-plan-"));
+  const database = await openDatabase(testConfig(root));
+  const key = Buffer.alloc(32, 7);
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const { comparison, resolution } = resolve(capacityFixtures());
+    const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+    assert.equal(plan.resolution.capacity.sufficient, false);
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", plan.planId), plan);
+    assert.deepEqual(parseOrganizationPlan({ plan }, comparison.previews.map(p => p.albumId)), plan);
+    for (const cap of [undefined, { ...resolution.capacity, sufficient: true }]) {
+      const forged = structuredClone(plan);
+      if (cap) forged.resolution.capacity = cap; else delete forged.resolution.capacity;
+      database.prepare("UPDATE organization_plans SET payload=?").run(encryptSecret(JSON.stringify({ userId: "admin", plan: forged }), key));
+      assert.throws(() => readOrganizationPlan(database, key, "admin", plan.planId), /Evidenz/);
+    }
+    const old = resolve(withIdentities(fixtures()));
+    const legacy = saveOrganizationPlan(database, key, "admin", old.comparison, old.resolution, plan.revision);
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", legacy.planId), legacy);
+    for (const invalid of [null, "", "invalid"]) {
+      const preview = structuredClone(comparison.previews[0]);
+      preview.filesystem.targetDeviceId = invalid;
+      assert.throws(() => saveOrganizationMovePreview(database, key, "admin", preview, null), /Ungültige/);
+    }
+  } finally { database.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("cross-album identities reject source, directory and source-target aliases even when skipped, without merging targets", async () => {
+  const previews = withIdentities(fixtures(true));
+  const result = await collect(previews);
+  assert.equal(result.filesystemChecked, true);
+  assert.equal(result.conflicts.length, 1);
+  assert.deepEqual(parseOrganizationPreviewComparison(result, references(previews)), result);
+  const legacy = await collect(fixtures());
+  assert.equal(legacy.filesystemChecked, undefined);
+  assert.throws(() => parseOrganizationPreviewComparison({ ...legacy, filesystemChecked: true }, references(legacy.previews)), /Ungültige/);
+  const incomplete = withIdentities(fixtures(true));
+  delete incomplete[1].filesystem;
+  await assert.rejects(collect(incomplete), /widersprüchliche Quellevidenz/);
+  for (const kind of ["targetAlias", "sourceAlias", "sidecarAlias", "sourceMismatch", "targetMismatch", "overlap"]) {
+    const changed = withIdentities(fixtures(kind !== "targetMismatch", true));
+    if (kind === "targetAlias") changed[1].filesystem.targetId = changed[0].filesystem.targetId;
+    if (kind === "sourceMismatch") changed[1].filesystem.sources[0].fileId = "a".repeat(64);
+    if (kind === "sidecarAlias") changed[1].filesystem.sources[1].fileId = changed[0].filesystem.sources[0].fileId;
+    if (kind === "targetMismatch") changed[1].filesystem.targetId = "a".repeat(64);
+    if (kind === "overlap") {
+      changed[1].filesystem.targetId = changed[0].filesystem.sources[0].parentId;
+    }
+    if (kind === "sourceAlias") {
+      const asset = changed[1].assets[0];
+      asset.assetId = otherAssetId;
+      const file = asset.files.find(file => file.kind === "original");
+      const oldStep = file.stepId;
+      file.stepId = `original:${otherAssetId}`;
+      changed[1].filesystem.sources.find(source => source.stepId === oldStep).stepId = file.stepId;
+    }
+    await assert.rejects(collect(changed), { statusCode: 409 });
+    assert.throws(() => parseOrganizationPreviewComparison({ ...result, previews: changed }, references(changed)));
+  }
+});
+
+test("stored complete drafts retain bound filesystem observations and reject forged checked flags while legacy plans remain readable", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-plan-identities-"));
+  const database = await openDatabase(testConfig(root));
+  const key = Buffer.alloc(32, 7);
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const comparison = buildOrganizationPreviewComparison(withIdentities(fixtures(true)));
+    const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []);
+    const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", plan.planId), plan);
+    assert.deepEqual(parseOrganizationPlan({ plan }, comparison.previews.map(p => p.albumId)), plan);
+    const forged = structuredClone(plan);
+    delete forged.comparison.filesystemChecked;
+    database.prepare("UPDATE organization_plans SET payload=?").run(encryptSecret(JSON.stringify({ userId: "admin", plan: forged }), key));
+    assert.throws(() => readOrganizationPlan(database, key, "admin", plan.planId), /Evidenz/);
+    for (const preview of comparison.previews) {
+      const invalid = structuredClone(preview);
+      invalid.filesystem.sources.pop();
+      assert.throws(() => saveOrganizationMovePreview(database, key, "admin", invalid, null), /Ungültige/);
+    }
+  } finally { database.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("admin comparison and persistence fail closed on observed aliases without changing stored drafts or previews", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-alias-api-"));
+  const config = testConfig(root, {
+    organizationRoots: [{ id: "fixture", label: "Fixture", path: "/private-fixture" }],
+    organizationSourceMappings: [{ immichPrefix: "/external", rootId: "fixture", segments: [] }],
+    organizationPostgres: { connection: { kind: "tcp", hostname: "synthetic" }, port: 5432,
+      database: "fixture", user: "reader", passwordFile: "/synthetic-secret" }
+  });
+  const database = await openDatabase(config);
+  const app = Fastify();
+  const originalFetch = globalThis.fetch;
+  const previews = withIdentities(fixtures(true));
+  try {
+    globalThis.fetch = async () => Response.json({ major: 3, minor: 3, patch: 5 });
+    const { admin, encryptionKey } = await registerTestAuth(app, database, config);
+    registerAlbumOrganizationRoutes(app, config, database, encryptionKey, { unresolved: () => false },
+      undefined, async () => ({}), undefined, undefined, async (...args) => structuredClone(previews.find(p => p.albumId === args[4])));
+    for (const preview of previews) saveOrganizationMovePreview(database, encryptionKey, admin.id, preview, null);
+    const comparison = buildOrganizationPreviewComparison(previews);
+    const plan = saveOrganizationPlan(database, encryptionKey, admin.id, comparison,
+      resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []), null);
+    const headers = await login(app);
+    const before = database.prepare("SELECT * FROM organization_plans").all();
+    previews[1].filesystem.targetId = previews[0].filesystem.targetId;
+    const payload = { previews: references(previews) };
+    const storedPreviews = database.prepare("SELECT * FROM organization_previews ORDER BY album_id").all();
+    const compared = await app.inject({ method: "POST", url: "/api/admin/album-organization/preview-comparison", headers, payload });
+    assert.equal(compared.statusCode, 409, compared.body);
+    assert.match(compared.json().message, /Zielpfade/);
+    const saved = await app.inject({ method: "POST", url: "/api/admin/album-organization/plans", headers,
+      payload: { ...payload, expectedComparisonId: comparison.comparisonId, decisions: [], expectedPlanRevision: plan.revision } });
+    assert.equal(saved.statusCode, 409, saved.body);
+    assert.deepEqual(database.prepare("SELECT * FROM organization_plans").all(), before);
+    assert.deepEqual(database.prepare("SELECT * FROM organization_previews ORDER BY album_id").all(), storedPreviews);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await app.close(); database.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("real Linux file descriptors expose hardlink and configured-root aliases across separate album reads", {
+  skip: process.platform !== "linux"
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-cross-album-alias-"));
+  const roots = [{ id: "one", label: "One", path: root }, { id: "two", label: "Two", path: root }];
+  try {
+    await mkdir(join(root, "target"));
+    await writeFile(join(root, "photo.jpg"), "synthetic");
+    await link(join(root, "photo.jpg"), join(root, "alias.jpg"));
+    const first = (await fingerprintOrganizationAssetSources(roots, [{ assetId,
+      location: { rootId: "one", segments: [], name: "photo.jpg" } }], 9, undefined, undefined, true))[0];
+    const second = (await fingerprintOrganizationAssetSources(roots, [{ assetId: otherAssetId,
+      location: { rootId: "two", segments: [], name: "alias.jpg" } }], 9, undefined, undefined, true))[0];
+    assert.equal(first.identity.fileId, second.identity.fileId);
+    assert.equal(first.identity.parentId, second.identity.parentId);
+    const a = await inspectOrganizationPreviewFolder(roots, "one", ["target"]);
+    const b = await inspectOrganizationPreviewFolder(roots, "two", ["target"]);
+    assert.equal(organizationFilesystemIdentityId(a.identity), organizationFilesystemIdentityId(b.identity));
+    const previews = withIdentities(fixtures(true));
+    previews[0].filesystem.targetId = organizationFilesystemIdentityId(a.identity);
+    previews[1].filesystem.targetId = organizationFilesystemIdentityId(b.identity);
+    assert.throws(() => buildOrganizationPreviewComparison(previews), /Zielpfade/);
+    previews[1].filesystem.targetId = "e".repeat(64);
+    for (let i = 0; i < previews.length; i++) {
+      const preview = previews[i];
+      const asset = preview.assets[0];
+      asset.assetId = i ? otherAssetId : assetId;
+      asset.files = [{ ...asset.files[0], stepId: `original:${asset.assetId}`, sourcePath: i ? "/external/alias.jpg" : "/external/photo.jpg" }];
+      preview.filesystem.sources = [{ stepId: asset.files[0].stepId, ...(i ? second.identity : first.identity) }];
+    }
+    assert.throws(() => buildOrganizationPreviewComparison(previews), /Dateisystemquelle/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test("encrypted complete plans bind accounts, evidence and unique versions; reject stale writes, corrupt payloads and forged resolutions", async () => {
   const root = await mkdtemp(join(tmpdir(), "mapper-plan-store-"));

@@ -134,6 +134,7 @@ export type OrganizationMovePreview = {
   selection: { rootId: string; segments: string[] }; snapshotId: string; revision: string;
   observedAt: string; checksPassed: boolean; requiredBytes: string; availableBytes: string;
   capacitySufficient: boolean; activeFileCount: number; skippedAssetIds: string[];
+  filesystem?: { targetId: string; targetDeviceId?: string; sources: Array<{ stepId: string; fileId: string; parentId: string }> };
   assets: Array<{
     assetId: string; libraryId: string; livePhotoVideoId: string | null; skipped: boolean;
     files: Array<{
@@ -172,6 +173,11 @@ export type OrganizationComparisonResolution = {
   fileCount: number;
   requiredBytes: string;
   blockers: Array<{ assetId: string; stepId: string; targetPath: string; reasons: string[] }>;
+  capacity?: {
+    filesystems: Array<{ filesystemId: string; requiredBytes: string; availableBytes: string; sufficient: boolean }>;
+    sufficient: boolean;
+    fileBackupBytes: string;
+  };
 };
 export type OrganizationPreviewComparison = {
   previews: OrganizationMovePreview[];
@@ -179,6 +185,7 @@ export type OrganizationPreviewComparison = {
   assignmentCount: number;
   conflicts: Array<{ assetId: string; targets: Array<{ targetId: string; albumIds: string[] }> }>;
   comparisonId: string;
+  filesystemChecked?: true;
   resolution?: OrganizationComparisonResolution;
 };
 export type OrganizationPlan = {
@@ -271,7 +278,10 @@ export function parseOrganizationPreviewComparison(
   if (value.assetCount !== assets.size || value.assignmentCount !== assignmentCount ||
       typeof value.comparisonId !== "string" || !/^[0-9a-f]{64}$/.test(value.comparisonId) ||
       JSON.stringify(value.conflicts) !== JSON.stringify(conflicts)) throw invalid();
+  const filesystemChecked = validateComparisonFilesystem(previews);
+  if (filesystemChecked ? value.filesystemChecked !== true : "filesystemChecked" in value) throw invalid();
   const result: OrganizationPreviewComparison = { previews, assetCount: assets.size, assignmentCount, conflicts, comparisonId: value.comparisonId };
+  if (filesystemChecked) result.filesystemChecked = true;
   if (choices) {
     if (value.comparisonId !== choices.expectedComparisonId || !isRecord(value.resolution)) throw invalid();
     const decisions = [...choices.decisions].sort((a, b) => compare(a.assetId, b.assetId));
@@ -319,17 +329,59 @@ export function parseOrganizationPreviewComparison(
       if (files.filter((candidate) => candidate.targetPath === file.targetPath).length > 1) reasons.push("target_name_collision");
       return reasons.length ? [{ assetId: file.assetId, stepId: file.stepId, targetPath: file.targetPath, reasons: reasons.sort() }] : [];
     });
+    const capacity = comparisonCapacity(previews, files);
     const resolution = { moves, conflicts: unresolved, skipped, decisions,
-      fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers };
+      fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers,
+      ...(capacity ? { capacity } : {}) };
     if (!Array.isArray(value.resolution.decisions) ||
         JSON.stringify(value.resolution.decisions.map(parseOrganizationGlobalDecision)) !==
           JSON.stringify(decisions.map(parseOrganizationGlobalDecision))) throw invalid();
     for (const key of ["moves", "conflicts", "skipped", "fileCount", "requiredBytes", "blockers"] as const) {
       if (JSON.stringify(value.resolution[key]) !== JSON.stringify(resolution[key])) throw invalid();
     }
+    const observed = value.resolution.capacity;
+    if (capacity) {
+      if (!isRecord(observed) || observed.sufficient !== capacity.sufficient || observed.fileBackupBytes !== capacity.fileBackupBytes ||
+          !Array.isArray(observed.filesystems) || observed.filesystems.length !== capacity.filesystems.length ||
+          !observed.filesystems.every((group: unknown, index: number) => {
+            const expected = capacity.filesystems[index];
+            return isRecord(group) && group.filesystemId === expected.filesystemId && group.requiredBytes === expected.requiredBytes &&
+              group.availableBytes === expected.availableBytes && group.sufficient === expected.sufficient;
+          })) throw invalid();
+    } else if ("capacity" in value.resolution) throw invalid();
     result.resolution = resolution;
   } else if ("resolution" in value) throw invalid();
   return result;
+}
+
+function comparisonCapacity(
+  previews: readonly OrganizationMovePreview[], files: ReadonlyArray<{ targetPath: string; size: number }>
+): OrganizationComparisonResolution["capacity"] {
+  if (!previews.every((preview) => preview.filesystem?.targetDeviceId !== undefined)) return undefined;
+  const available = new Map<string, bigint>(), required = new Map<string, bigint>();
+  const devices = new Map<string, string>();
+  for (const preview of previews) {
+    const id = preview.filesystem?.targetDeviceId;
+    if (!id) throw new Error("Dateisystem-Gerätekennung fehlt");
+    const bytes = BigInt(preview.availableBytes);
+    const previous = available.get(id);
+    available.set(id, previous === undefined || bytes < previous ? bytes : previous);
+    for (const asset of preview.assets) for (const file of asset.files) {
+      devices.set(file.targetPath.slice(0, file.targetPath.lastIndexOf("/")) || "/", id);
+    }
+  }
+  for (const file of files) {
+    const id = devices.get(file.targetPath.slice(0, file.targetPath.lastIndexOf("/")) || "/");
+    if (!id) throw new Error("Dateisystemzuordnung des Ziels fehlt");
+    required.set(id, (required.get(id) ?? 0n) + BigInt(file.size));
+  }
+  const filesystems = [...required].sort(([a], [b]) => a.localeCompare(b)).map(([filesystemId, bytes]) => {
+    const free = available.get(filesystemId);
+    if (free === undefined) throw new Error("Kapazitätsbeobachtung des Ziels fehlt");
+    return { filesystemId, requiredBytes: bytes.toString(), availableBytes: free.toString(), sufficient: free >= bytes };
+  });
+  return { filesystems, sufficient: filesystems.every((group) => group.sufficient),
+    fileBackupBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString() };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -338,6 +390,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isUuid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
+function validateComparisonFilesystem(previews: readonly OrganizationMovePreview[]): boolean {
+  const binding = () => {
+    const values = new Map<string, string>();
+    return (key: string, value: string) => {
+      if (values.has(key) && values.get(key) !== value) throw new Error("Widersprüchliche Dateisystemidentitäten im Vergleich");
+      values.set(key, value);
+    };
+  };
+  const fileToStep = binding(), pathToFile = binding(), entryToPath = binding(), targetToDirectory = binding(), directoryToTarget = binding();
+  const sources = new Map<string, string>(), targets = new Map<string, string>();
+  const targetToDevice = binding();
+  for (const preview of previews) {
+    if (!preview.filesystem) continue;
+    if (preview.filesystem.targetDeviceId !== undefined) targetToDevice(preview.filesystem.targetId, preview.filesystem.targetDeviceId);
+    const identities = new Map(preview.filesystem.sources.map((source) => [source.stepId, source]));
+    for (const asset of preview.assets) for (const file of asset.files) {
+      const source = identities.get(file.stepId);
+      if (!source) throw new Error("Dateisystemidentität fehlt im Vergleich");
+      fileToStep(source.fileId, file.stepId);
+      pathToFile(file.sourcePath, source.fileId);
+      const sourceEntry = source.parentId + ":" + file.sourcePath.slice(file.sourcePath.lastIndexOf("/") + 1);
+      entryToPath(sourceEntry, file.sourcePath);
+      sources.set(sourceEntry, file.sourcePath);
+      const directory = file.targetPath.slice(0, file.targetPath.lastIndexOf("/")) || "/";
+      targetToDirectory(preview.filesystem.targetId, directory);
+      directoryToTarget(directory, preview.filesystem.targetId);
+      targets.set(preview.filesystem.targetId + ":" + file.targetPath.slice(file.targetPath.lastIndexOf("/") + 1), file.targetPath);
+    }
+  }
+  for (const [entry, path] of targets) {
+    if (sources.has(entry) && sources.get(entry) !== path) throw new Error("Ziel- und Quellpfad sind Dateisystemaliase");
+  }
+  return previews.every((preview) => !!preview.filesystem);
 }
 
 function isEligibilityState(value: unknown): value is OrganizationAlbumFileEvidence["eligibility"][number]["state"] {
@@ -405,6 +492,19 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
   const activeFiles = assets.filter((asset) => !asset.skipped).flatMap((asset) => asset.files);
   const required = activeFiles.reduce((total, file) => total + BigInt(file.size), 0n);
   const sufficient = BigInt(preview.availableBytes) >= required;
+  let filesystem: OrganizationMovePreview["filesystem"];
+  if ("filesystem" in preview) {
+    if (!isRecord(preview.filesystem) || !hash(preview.filesystem.targetId) ||
+        ("targetDeviceId" in preview.filesystem && !hash(preview.filesystem.targetDeviceId)) ||
+        !Array.isArray(preview.filesystem.sources) || preview.filesystem.sources.length !== steps.size) throw invalid();
+    const expectedSteps = [...steps].sort();
+    const sources = preview.filesystem.sources.map((source: unknown, index: number) => {
+      if (!isRecord(source) || source.stepId !== expectedSteps[index] || !hash(source.fileId) || !hash(source.parentId)) throw invalid();
+      return { stepId: expectedSteps[index], fileId: source.fileId, parentId: source.parentId };
+    });
+    filesystem = { targetId: preview.filesystem.targetId,
+      ...(typeof preview.filesystem.targetDeviceId === "string" ? { targetDeviceId: preview.filesystem.targetDeviceId } : {}), sources };
+  }
   if (steps.size > 1000 || JSON.stringify(skipped) !== JSON.stringify(preview.skippedAssetIds) ||
       preview.activeFileCount !== activeFiles.length || preview.requiredBytes !== required.toString() ||
       preview.capacitySufficient !== sufficient ||
@@ -417,7 +517,7 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
     snapshotId: preview.snapshotId, revision: preview.revision, observedAt: preview.observedAt,
     checksPassed: preview.checksPassed, requiredBytes: preview.requiredBytes, availableBytes: preview.availableBytes,
     capacitySufficient: preview.capacitySufficient, activeFileCount: preview.activeFileCount,
-    skippedAssetIds: skipped, assets
+    skippedAssetIds: skipped, assets, ...(filesystem ? { filesystem } : {})
   };
 }
 

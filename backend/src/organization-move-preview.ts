@@ -3,7 +3,8 @@ import type { AppConfig } from "./config.js";
 import type { OrganizationPostgresConfig } from "./organization-postgres-connection.js";
 import { collectOrganizationAlbumTargetInspection } from "./organization-album-target-preflight.js";
 import { inspectOrganizationPreviewFolder } from "./organization-folders.js";
-import { compareOrganizationDirectoryIdentities } from "./organization-directory-identity.js";
+import { compareOrganizationDirectoryIdentities, organizationFilesystemIdentityId, organizationFilesystemDeviceId } from "./organization-directory-identity.js";
+import type { OrganizationSourceFileIdentity } from "./organization-referenced-fingerprints.js";
 import { normalizeOrganizationSidecarReferences } from "./organization-sidecar-references.js";
 import { findPlannedFileTargetCollisions } from "./organization-conflicts.js";
 import type { OrganizationTargetLibraryBlocker } from "./organization-target-libraries.js";
@@ -20,6 +21,11 @@ export type OrganizationMovePreview = {
   snapshotId: string; revision: string; observedAt: string; checksPassed: boolean;
   requiredBytes: string; availableBytes: string; capacitySufficient: boolean;
   activeFileCount: number; skippedAssetIds: string[];
+  filesystem?: {
+    targetId: string;
+    targetDeviceId?: string;
+    sources: Array<OrganizationSourceFileIdentity & { stepId: string }>;
+  };
   assets: Array<{
     assetId: string; libraryId: string; livePhotoVideoId: string | null;
     skipped: boolean; files: OrganizationMovePreviewFile[];
@@ -61,7 +67,7 @@ export function buildOrganizationMovePreview(
     "3.3.5", evidence.sidecars.observations.map((observation) => observation.references)
   );
   const sidecars = new Map(rows.map((row) => [`sidecar:${row.id}`, row]));
-  const fingerprints = new Map<string, { size: number; sha256: string }>([
+  const fingerprints = new Map<string, { size: number; sha256: string; identity?: OrganizationSourceFileIdentity }>([
     ...evidence.fingerprints.map((file) => [`original:${file.assetId}`, file] as const),
     ...evidence.sidecarFingerprints.map((file) => [`sidecar:${file.sidecarId}`, file] as const)
   ]);
@@ -94,13 +100,25 @@ export function buildOrganizationMovePreview(
   const requiredBytes = activeFiles.reduce((total, file) => total + BigInt(file.size), 0n);
   if (!/^\d+$/.test(folder.availableBytes)) throw new Error("Ungültige Vorschau-Kapazität");
   const capacitySufficient = BigInt(folder.availableBytes) >= requiredBytes;
+  const identities = assets.flatMap((asset) => asset.files.map((file) => {
+    const identity = fingerprints.get(file.stepId)?.identity;
+    return identity ? { stepId: file.stepId, fileId: identity.fileId, parentId: identity.parentId } : null;
+  }));
+  if (identities.some((identity) => identity !== null) && identities.some((identity) => identity === null)) {
+    throw new Error("Unvollständige Dateisystemidentitäten für die Vorschau");
+  }
+  const filesystem = identities.every((identity) => identity !== null) ? {
+    targetId: organizationFilesystemIdentityId(folder.identity),
+    targetDeviceId: organizationFilesystemDeviceId(folder.identity.device),
+    sources: identities.sort((a, b) => a.stepId.localeCompare(b.stepId))
+  } : undefined;
   // Capacity fluctuates independently; decisions bind to file/DB/target evidence, not free blocks.
   const snapshotId = digest({
     schemaVersion: 1, albumId, selection, albums: evidence.albums,
     database: evidence.databaseSnapshot, fingerprints: evidence.fingerprints,
     sidecarFingerprints: evidence.sidecarFingerprints, sidecars: rows,
     libraries: result.libraries, targets: result.targets, libraryFiles: result.libraryInspection,
-    identity: folder.identity
+    identity: folder.identity, ...(filesystem ? { filesystem } : {})
   });
   const sortedSkipped = [...skipped].sort();
   return {
@@ -108,7 +126,7 @@ export function buildOrganizationMovePreview(
     snapshotId, revision: digest({ snapshotId, skippedAssetIds: sortedSkipped }), observedAt: new Date().toISOString(),
     checksPassed: activeFiles.length > 0 && capacitySufficient && activeFiles.every((file) => file.blockers.length === 0),
     requiredBytes: requiredBytes.toString(), availableBytes: folder.availableBytes, capacitySufficient,
-    activeFileCount: activeFiles.length, skippedAssetIds: sortedSkipped, assets
+    activeFileCount: activeFiles.length, skippedAssetIds: sortedSkipped, assets, ...(filesystem ? { filesystem } : {})
   };
 }
 

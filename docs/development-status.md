@@ -148,6 +148,140 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
+### Lokaler Folgeschritt vom 02.12.2026: Gesamtkapazität und Datei-Backup-Grundbedarf
+
+Auf Wunsch lokal weitergearbeitet; keine neue Deploymentfreigabe erteilt.
+Neue vollständige Dateivorschauen enthalten zusätzlich die opaque
+Ziel-Gerätekennung `filesystem.targetDeviceId`. Sie stammt aus der bereits
+beobachteten Zielverzeichnisidentität und ist snapshotgebunden; keine
+zusätzlichen Datei-Reads oder Kapazitätsabfragen. Verschiedene Gerätekennungen
+desselben Zielverzeichnisses führen im Vergleich zu HTTP 409.
+
+Die globale Resolution weist bei vollständiger Geräteevidenz `capacity`
+aus. Bereits deduplizierte aktive Originale und Sidecars werden pro
+beobachtetem Dateisystem summiert; als verfügbar gilt der kleinste Wert
+aller zugehörigen Zielbeobachtungen aus dem letzten Vergleichspass.
+Einzeln ausreichende Albumziele können dadurch gemeinsam als zu klein
+erkannt werden. Freier Platz eines anderen Geräts gleicht keinen Fehlbetrag
+aus. Gleichheit von Bedarf und verfügbarer Kapazität ist bytegenau gedeckt;
+gerechnet wird mit BigInt auch oberhalb der sicheren Number-Gesamtsumme.
+Dateiblocker reduzieren den konservativen Kopierbedarf nicht.
+Globale Skips und ungelöste Assets fehlen im aktiven Teilbedarf;
+lokale Einzelalbum-Skips sind weiterhin keine globalen Entscheidungen.
+
+Separater `fileBackupBytes`-Grundbedarf: je eine vollständige zusätzliche
+Kopie der aktiven Originale und Sidecars. Kein Gesamtbackup-Nachweis:
+DB-Dump, Mapper-Sicherung, Journal, Verschlüsselung/Archiv, Aufbewahrung
+und Overhead kommen hinzu; Backupziel und dessen Kapazität sind nicht geprüft.
+Bei gemeinsamem Speicherpool addiert sich der Bedarf zum Zielkopierbedarf.
+Getrennte NFS-Gerätekennungen können denselben Pool verbergen; Quotas,
+Schreibrechte, Reserven und tatsächlicher zusätzlicher Plattenverbrauch
+sind ebenfalls nicht nachgewiesen. Es wird kein Platz reserviert und
+kein Move freigegeben, auch nicht bei null Dateien oder gedecktem Teilbedarf.
+
+Alte Vorschauen und versionierte Entwürfe ohne Gerätekennung bleiben
+lesbar/restorefähig, ohne optionalen `capacity`-Nachweis. UI fordert neue
+Einzelvorschauen an. Gespeicherte Kapazitätswerte erscheinen ausdrücklich
+als alte Momentaufnahme; Übernahme nur nach frischem Vergleich. Die
+Frontend-Parser und Plan-/Backupvalidierung rechnen die Ausgabe nach,
+statt einen übergebenen Erfolgsstatus zu übernehmen. Freier Platz bleibt
+außerhalb der Vorschau-/Vergleichsrevision; die neue Entwurfrevision bindet
+die vollständige gespeicherte Ausgabe.
+
+Isolierte Browserprobe mit echter Svelte-Komponente, echten API-Parsern und
+ausschließlich injizierten synthetischen HTTP-Antworten bestanden:
+52 Byte Gesamtbedarf bei 26 Byte freiem Platz trotz einzeln ausreichender
+Ziele, separater 52-Byte-Datei-Backup-Grundbedarf, Speichern/Laden als alte
+Momentaufnahme, explizite Übernahme und Recheck, Legacywarnungen sowie
+sichtbarer Alias-409 ohne stehenbleibende Kapazitätszusammenfassung.
+390-Pixel-Ansicht ohne horizontalen Überlauf. Keine produktive Anmeldung
+oder Medienfreigabe benutzt. Fixture und Server anschließend entfernt/beendet;
+verschlüsselte Persistenz und Restore werden unabhängig davon in den
+Backendtests geprüft, nicht durch diese injizierte Browserprobe behauptet.
+
+Abschlussvalidierung: vollständiger Frontend-/Backend-Build bestanden.
+57 gezielte Linux-Tests als Nicht-Root: 56 bestanden, 0 fehlgeschlagen,
+1 erwarteter Plattform-Skip (Guard außerhalb Linux). Windows zusätzlich:
+beide opaque Identitätsdigests und der Plattformguard, 3 bestanden.
+Tests umfassen bytegenaue Grenzen, kombinierte Engpässe, getrennte Geräte,
+große Summen, Originale/Sidecars, globale Entscheidungen, lokale Skips,
+Blocker, letzte Recheck-Beobachtungen ohne Vorschauänderung, gefälschte
+Kapazitätsausgaben, Legacy- und verschlüsselte Entwurf-Roundtrips sowie
+Backup/Restore mit Geräteevidenz. Strikter Frontend-API-Check weiterhin
+nur mit der bekannten `value.counts`-Diagnose, keine neue Typdiagnose.
+`git diff --check` sauber. Kein eigener Commit/Push.
+
+Noch nicht deployed; auch der vorherige Identitätsbaustein bleibt lokal.
+Laufendes Image weiterhin `immich-gpx-mapper:overall-drafts-20261202-111615`.
+Keine Moves, Scans, PostgreSQL-Schreibzugriffe oder produktiven Restores.
+Vor einem gemeinsamen Update neue Freigabe und verschlüsselte Mapper-Sicherung
+einholen; nur den Mapper aktualisieren, anschließend beide vorhandenen
+synthetischen Vorschauen neu berechnen und Vergleich/Entwurf normal prüfen.
+Keine Live-Aliasdateien oder Mountänderungen. Als nächste offene Planung:
+Export-/Mount-/Speicherpool-Zuordnung und Backupzielnachweis; danach
+Quellen-Skip-Workflow und weiterhin die Wartungs-/Journal-/Recovery-Gates.
+
+### Lokaler Folgeschritt vom 02.12.2026: Dateisystemidentitäten zwischen Alben
+
+Neue Einzelalbumvorschauen übernehmen die bereits beobachteten Datei- und
+Elternverzeichnisidentitäten für Originale und Sidecars sowie die Identität
+des Zielverzeichnisses. SHA-256-Kennungen aus Device/Inode vermeiden
+Rohwerte/Mapper-Hostpfade in API und Entwurf. Vorhandene gepinnte
+Deskriptorprüfungen, Mount-Grenzen, gemeinsame Bytebudgets und zwei
+Vergleichs-Lesedurchläufe bleiben erhalten; keine zusätzlichen Datei-Reads.
+Die vollständige optionale `filesystem`-Evidenz ist an den Snapshot gebunden.
+Teilweise vorhandene Quellidentitäten werden nicht stillschweigend
+als vollständige Vorschau gespeichert.
+
+Vergleich und Gesamtentwurf-Speicherung prüfen alle Referenzen, auch lokal
+übersprungene Assets. Unterschiedliche Original-/Sidecar-Referenzen derselben
+Dateisystemquelle, verschiedene Immich-Zielpfade desselben Zielverzeichnisses,
+widersprüchliche Identitäten gemeinsamer Quell-/Zielpfade sowie Quell/Ziel-
+Überlappungen unter unterschiedlichen Pfaden ergeben HTTP 409.
+Es erfolgt keine automatische Alias-Zusammenführung. Globale Ziel-/Skip-
+Entscheidungen umgehen diese Vorprüfung nicht; zuerst Quell-/Zielzuordnungen
+manuell klären und die Einzelvorschauen neu berechnen.
+
+Die Vergleichsantwort hat nur bei vollständig vorhandener Evidenz
+`filesystemChecked=true`. Legacy-Vorschauen und vorhandene Gesamtentwürfe
+ohne das optionale Feld bleiben lesbar und restorefähig, aber ohne diesen
+Nachweis. UI weist bei alten Ständen auf fehlende Identitäten hin; echte
+Neuberechnung erzeugt neue Snapshot-Revisionen. Frontend-Parser übernimmt
+die vollständigen Kennungen, kontrolliert Pfad-/Identitätsbeziehungen und
+weist unbegründete Prüfstatus zurück. Persistierte Entwürfe und Backups
+behalten die Evidenz und werden beim Lesen/Restore nachgerechnet.
+
+Getrennte NFS-Exporte können unterschiedliche Geräte-/Inode-Kennungen
+für dasselbe Objekt liefern. Diese Prüfung erkennt beobachtete Aliase,
+beweist aber keinen vollständigen Alias-Ausschluss. Export-/Mount-Zuordnung
+und weitere Ausführungsgates bleiben ausdrücklich offen.
+
+Frontend-/Backend-Build bestanden. 94 gezielte Linux-Tests als Nicht-Root:
+93 bestanden, 0 fehlgeschlagen; der nur außerhalb Linux anwendbare Guard-Test
+ist dort erwartungsgemäß übersprungen. Dieser Guard und der Identitätsdigest
+wurden zusätzlich nativ unter Windows geprüft: 2 bestanden, 0 übersprungen.
+Neue Tests decken echte Hardlinks und zwei Freigaben desselben Verzeichnisses
+bei getrennten Album-Leseprüfungen, Original-/Sidecar-Aliase, Zielaliase,
+Quell/Ziel-Überlappung, widersprüchliche Beobachtungen, lokale Skips,
+Snapshotbindung, Teil-Evidenz, Frontend-Roundtrip, unveränderte gespeicherte
+Entwürfe/Vorschauen bei API-Fehlern und Backup/Restore mit Identitäten ab.
+Strikter Frontend-API-Check zeigt nur die bekannte `value.counts`-Diagnose.
+Die UI-Hinweise sind gebaut, die Parserzustände gezielt getestet; keine
+Live-UI-/NAS-Aliasprobe für diesen lokalen Folgeschritt ausgeführt.
+
+Noch nicht deployed. Laufendes Image bleibt
+`immich-gpx-mapper:overall-drafts-20261202-111615`.
+Die neue Evidenz ändert Einzelvorschau-Snapshots; nach einem freigegebenen
+Update beide synthetischen Vorschauen neu berechnen, statt alte Versionen
+ungeprüft zu übernehmen. Keine Aliasdateien auf der Zielinstallation
+anlegen und keine produktiven Mounts verändern.
+Für Deployment und normale read-only Live-Probe ist eine neue Freigabe
+erforderlich: verschlüsselte Mapper-Sicherung, ausschließlich Mapper-Update
+und Neuberechnung/Vergleich/Gesamtentwurf-Probe der beiden bestehenden
+synthetischen Alben; keine Moves, Scans, PostgreSQL-Schreibzugriffe oder Restores.
+Als nächster lokaler Baustein: Gesamtkapazität pro beobachtetem Dateisystem
+und gesonderter Backupbedarf, ohne Quota-/Schreibrechte-Scheinnachweis.
+
 ### Folgeschritt vom 02.12.2026: dauerhaft versionierte Gesamtentwürfe
 
 Der vorhandene Mehralbum-Vergleich kann vollständige Gesamtentwürfe jetzt

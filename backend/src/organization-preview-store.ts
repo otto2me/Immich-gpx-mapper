@@ -64,6 +64,14 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
     if (originals !== 1) return false;
   }
   if (steps.size > 1000 || JSON.stringify([...skipped].sort()) !== JSON.stringify(value.skippedAssetIds)) return false;
+  if ("filesystem" in value) {
+    if (!record(value.filesystem) || !hash(value.filesystem.targetId) || !Array.isArray(value.filesystem.sources) ||
+        ("targetDeviceId" in value.filesystem && !hash(value.filesystem.targetDeviceId)) ||
+        value.filesystem.sources.length !== steps.size) return false;
+    const expected = [...steps].sort();
+    if (!value.filesystem.sources.every((source: unknown, index: number) => record(source) &&
+        source.stepId === expected[index] && hash(source.fileId) && hash(source.parentId))) return false;
+  }
   for (const asset of value.assets) {
     if (asset.livePhotoVideoId !== null) {
       const pair = value.assets.find((candidate: Record<string, unknown>) => candidate.assetId === asset.livePhotoVideoId);
