@@ -12,11 +12,12 @@ import type { AppConfig } from "./config.js";
 import { readSettings, validateSettings } from "./settings.js";
 import type { OrganizationOperationKind, OrganizationOperations } from "./organization-operations.js";
 import { readOrganizationMovePreview } from "./organization-preview-store.js";
+import { readOrganizationPlan } from "./organization-plan-store.js";
 
 const archivePattern = /^mapper-(backup|safety)-\d{8}T\d{9}Z-[a-f0-9-]{36}\.zip$/;
 const maxExtractedBytes = 4 * 1024 * 1024 * 1024;
 const maxArchiveEntries = 20000;
-const tables = ["app_settings", "tours", "comments", "reports", "report_shares", "users", "albums", "album_grants", "organization_previews"];
+const tables = ["app_settings", "tours", "comments", "reports", "report_shares", "users", "albums", "album_grants", "organization_previews", "organization_plans"];
 type ArchiveFile = { path: string; size: number; sha256: string };
 type Manifest = { format: string; version: number; createdAt: string; files: ArchiveFile[] };
 type BackupState = { dirty: boolean; lastBackupAt: string | null; lastBackupName: string | null; lastError: string | null };
@@ -357,7 +358,7 @@ export class BackupManager {
       if (schema.some((item) => item.type === "trigger" || item.type === "view" || item.type === "table" && !tables.includes(item.name))) failure("Unbekanntes Datenbankschema");
       const importedTables = tables.filter((table) => schema.some((item) => item.type === "table" && item.name === table));
       for (const table of tables) {
-        if (table === "organization_previews" && !importedTables.includes(table)) continue;
+        if (["organization_previews", "organization_plans"].includes(table) && !importedTables.includes(table)) continue;
         const current = this.database.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
         const imported = source.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
         if (JSON.stringify(current) !== JSON.stringify(imported)) failure("Sicherung passt nicht zu dieser Programmversion");
@@ -367,6 +368,13 @@ export class BackupManager {
         for (const row of source.prepare("SELECT user_id, album_id FROM organization_previews").all()) {
           if (typeof row.user_id !== "string" || typeof row.album_id !== "string") failure("Ungültige gespeicherte Vorschau in der Sicherung");
           readOrganizationMovePreview(source, restoredKey, row.user_id, row.album_id);
+        }
+        if (importedTables.includes("organization_plans")) {
+          const restoredKey = await readFile(restoredKeyPath);
+          for (const row of source.prepare("SELECT user_id, plan_id FROM organization_plans").all()) {
+            if (typeof row.user_id !== "string" || typeof row.plan_id !== "string") failure("Ungültige Gesamtplanung in der Sicherung");
+            readOrganizationPlan(source, restoredKey, row.user_id, row.plan_id);
+          }
         }
       }
       const settings = source.prepare("SELECT value FROM app_settings WHERE key = 'settings'").get() as { value: string } | undefined;

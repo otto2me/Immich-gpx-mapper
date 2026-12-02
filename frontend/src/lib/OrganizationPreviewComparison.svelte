@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, type Album, type OrganizationMovePreview, type OrganizationPreviewComparison, type OrganizationGlobalDecision } from "./api.js";
+  import { api, type Album, type OrganizationMovePreview, type OrganizationPreviewComparison, type OrganizationGlobalDecision, type OrganizationPlan } from "./api.js";
 
   let { preview, albumName, disabled, reasonLabel }: {
     preview: OrganizationMovePreview; albumName: string; disabled: boolean; reasonLabel: (reason: string) => string;
@@ -13,6 +13,8 @@
   let error = $state("");
   let requestId = 0;
   let choices = $state<Record<string, string>>({});
+  let savedPlan = $state<OrganizationPlan | null>(null);
+  let planLoaded = $state(false);
   const decisions = $derived.by((): OrganizationGlobalDecision[] => result?.conflicts.flatMap((conflict) => {
     const choice = choices[conflict.assetId];
     if (!choice) return [];
@@ -31,17 +33,20 @@
     error = "";
     busy = false;
     choices = {};
+    savedPlan = null;
+    planLoaded = false;
   }
   $effect(() => { void preview.albumId; void preview.revision; untrack(reset); });
   $effect(() => () => { requestId++; });
 
-  async function run(action: "albums" | "previews" | "compare" | "resolve") {
+  async function run(action: "albums" | "previews" | "compare" | "resolve" | "save" | "delete") {
     const request = ++requestId;
     const ids = [...selected];
     const references = loaded?.map((item) => ({ albumId: item.albumId, expectedRevision: item.revision }));
-    const checkedChoices = action === "resolve" && result ? {
+    const checkedChoices = (action === "resolve" || action === "save") && result ? {
       expectedComparisonId: result.comparisonId, decisions: $state.snapshot(decisions)
     } : undefined;
+    const stored = savedPlan;
     busy = true;
     error = "";
     result = null;
@@ -53,9 +58,13 @@
             .sort((a, b) => a.albumName.localeCompare(b.albumName, "de"));
           selected = [preview.albumId];
           loaded = null;
+          savedPlan = null;
+          planLoaded = false;
         }
       } else if (action === "previews") {
         loaded = null;
+        savedPlan = null;
+        planLoaded = false;
         const values: OrganizationMovePreview[] = [];
         for (const id of ids) {
           const value = await api.organizationMovePreview(id);
@@ -63,10 +72,28 @@
           if (!value) throw new Error(`Für ${name(id)} fehlt eine eigene gespeicherte Dateivorschau. Im jeweiligen Album zuerst Ziel auswählen und Vorschau speichern.`);
           values.push(value);
         }
-        if (request === requestId) loaded = values;
+        const plan = await api.organizationPlan(ids);
+        if (request === requestId) {
+          loaded = values;
+          savedPlan = plan;
+          planLoaded = true;
+        }
+      } else if (action === "delete") {
+        if (!stored) throw new Error("Keine gespeicherte Gesamtplanung geladen");
+        await api.deleteOrganizationPlan(stored.planId, stored.revision);
+        if (request === requestId) savedPlan = null;
       } else {
         if (!references) throw new Error("Zuerst die ausgewählten Vorschauen laden");
-        if (action === "resolve" && !checkedChoices) throw new Error("Zuerst Zielzuordnungen erneut prüfen");
+        if ((action === "resolve" || action === "save") && !checkedChoices) throw new Error("Zuerst Zielzuordnungen erneut prüfen");
+        if (action === "save") {
+          if (!planLoaded || !checkedChoices) throw new Error("Gespeicherten Gesamtplan-Stand zuerst laden");
+          const plan = await api.saveOrganizationPlan(references, checkedChoices, stored?.revision ?? null);
+          if (request === requestId) {
+            savedPlan = plan;
+            result = { ...plan.comparison, resolution: plan.resolution };
+          }
+          return;
+        }
         const comparison = await api.organizationPreviewComparison(references, checkedChoices);
         if (request === requestId) {
           result = comparison;
@@ -78,6 +105,8 @@
         error = reason instanceof Error ? reason.message : "Albumvorschau-Vergleich fehlgeschlagen";
         loaded = null;
         choices = {};
+        savedPlan = null;
+        planLoaded = false;
       }
     } finally { if (request === requestId) busy = false; }
   }
@@ -89,6 +118,14 @@
     result = null;
     error = "";
     choices = {};
+    savedPlan = null;
+    planLoaded = false;
+  }
+  function reuseSavedDecisions() {
+    if (!savedPlan || !result || savedPlan.comparison.comparisonId !== result.comparisonId) return;
+    choices = Object.fromEntries(savedPlan.resolution.decisions.map((decision) =>
+      [decision.assetId, decision.action === "skip" ? "skip" : "target:" + decision.targetId]));
+    result = { ...result, resolution: undefined };
   }
   function choose(assetId: string, value: string) {
     if (!result) return;
@@ -121,8 +158,9 @@
   <p>Wähle bis zu neun weitere Alben mit eigenen gespeicherten Dateivorschauen. Gleiche Assets am gleichen Immich-Ziel werden
     dedupliziert; verschiedene Ziele desselben Assets werden als ungelöster Konflikt angezeigt.</p>
   <p>Dieser Vergleich berücksichtigt alle Assets, auch einzeln übersprungene. Einzelalbum-Entscheidungen lösen keine
-    globalen Zielkonflikte. Globale Entscheidungen unten gelten nur für diesen Vergleich; sie werden nicht dauerhaft gespeichert.
-    Neuladen oder Auswahlwechsel verwirft sie. Es werden keine Moves ausgeführt.</p>
+    globalen Zielkonflikte. Ungeprüfte globale Entscheidungen bleiben flüchtig.
+    Einen erneut geprüften Gesamtentwurf kannst du unten ausdrücklich im Mapper speichern.
+    Es werden keine Moves ausgeführt.</p>
   <button type="button" disabled={busy || disabled} onclick={() => run("albums")}>Alben für Vorschauvergleich laden</button>
   {#if albums}
     <fieldset disabled={busy || disabled}>
@@ -152,6 +190,24 @@
   {/if}
   {#if busy}<p role="status">Albumvorschau-Vergleich wird vorbereitet oder lesend geprüft ...</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if planLoaded}
+    {#if savedPlan}
+      <article aria-label="Gespeicherter Gesamtentwurf">
+        <h5>Gespeicherter Gesamtentwurf</h5>
+        <p>Gespeichert: {new Date(savedPlan.savedAt).toLocaleString("de-DE")} · Version <code>{savedPlan.revision}</code></p>
+        <p>Alte Momentaufnahme, nicht erneut geprüft: {savedPlan.resolution.moves.length} aktive Assets ·
+          {savedPlan.resolution.skipped.length} global übersprungen · {savedPlan.resolution.conflicts.length} ungelöste Zielkonflikte ·
+          {savedPlan.resolution.fileCount} Dateien · {BigInt(savedPlan.resolution.requiredBytes).toLocaleString("de-DE")} Byte.
+          Auch dieser gespeicherte Entwurf ist kein ausführbarer Move-Plan.</p>
+        <button type="button" disabled={busy || disabled || !result || result.comparisonId !== savedPlan.comparison.comparisonId}
+          onclick={reuseSavedDecisions}>Gespeicherte Entscheidungen ausdrücklich übernehmen</button>
+        {#if result && result.comparisonId !== savedPlan.comparison.comparisonId}
+          <p class="warning">Andere Vorschauversionen: gespeicherte Entscheidungen können nicht übernommen werden.</p>
+        {/if}
+        <button type="button" disabled={busy || disabled} onclick={() => run("delete")}>Gespeicherten Gesamtentwurf verwerfen</button>
+      </article>
+    {:else}<p>Für diese Albumauswahl ist noch kein Gesamtentwurf gespeichert.</p>{/if}
+  {/if}
   {#if result}
     <p role="status">{result.assetCount} eindeutige Assets · {result.assignmentCount} unterschiedliche Asset-Zielzuordnungen
       · {result.conflicts.length} ursprüngliche Zielkonflikte.</p>
@@ -173,8 +229,11 @@
     {#if result.conflicts.length}
       <p>Keine automatische Zielwahl. Live-Photo-Paare benötigen dasselbe Ziel oder gemeinsames Überspringen.
         Die Auswahl wird bei Konfliktpartnern soweit möglich gemeinsam gesetzt und serverseitig erneut geprüft.</p>
-      <button type="button" disabled={busy || disabled || !pendingChoices} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
+      <button type="button" disabled={busy || disabled || (!pendingChoices && !!result.resolution)} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
       {#if pendingChoices}<p class="warning" role="status">Globale Entscheidungen geändert, noch nicht erneut geprüft.</p>{/if}
+    {/if}
+    {#if !result.conflicts.length && !result.resolution}
+      <button type="button" disabled={busy || disabled} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
     {/if}
     {#if result.resolution && !pendingChoices}
       <p role="status">Erneut geprüfte Zuordnung: {result.resolution.moves.length} aktive Assets ·
@@ -189,10 +248,15 @@
       {/each}
       <p>Die Dateinamenskollisionen wurden für die aufgelösten aktiven Zuordnungen neu berechnet.
         Noch ungelöste Assets sind nicht im Dateiplan enthalten; deren Konflikte blockieren eine vollständige Planung.</p>
+      <button type="button" disabled={busy || disabled || !planLoaded} onclick={() => run("save")}>Gesamtentwurf erneut prüfen und im Mapper speichern</button>
+      <p>Speichern prüft alle Quellen und Ziele erneut und ersetzt nur die erwartete Version für genau diese Albumauswahl.
+        Pro Konto bleiben höchstens 100 verschlüsselte Gesamtentwürfe; je Auswahl nur der neueste Stand, keine Versionshistorie.
+        Ungelöste Konflikte, Dateiblocker und leere Auswahl dürfen als Entwurf gespeichert werden, bleiben aber gesperrt.</p>
     {/if}
     <p>Nur ein erneut geprüfter Vergleich der ausgewählten Zielzuordnungen, keine atomare Momentaufnahme oder Reservierung.
-      Dauerhafte Gesamtplanung, Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität und Ausführungsgates
-      sind noch nicht angebunden. Auch null Zielkonflikte und null Dateiblocker sind keine Move-Freigabe.</p>
+      Der Gesamtentwurf ist dauerhaft versioniert, aber Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität,
+      Wartungs-/Recovery-Gates und ausführbares Journal fehlen weiterhin.
+      Auch null Zielkonflikte und null Dateiblocker sind keine Move-Freigabe.</p>
   {/if}
 </section>
 

@@ -14,7 +14,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const hash = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 const bytes = (value: unknown): value is string => typeof value === "string" && value.length <= 40 && /^(0|[1-9]\d*)$/.test(value);
 
-function isPreview(value: unknown): value is OrganizationMovePreview {
+export function isOrganizationMovePreview(value: unknown): value is OrganizationMovePreview {
   if (!record(value) || value.schemaVersion !== 1 || value.immichVersion !== "3.3.5" ||
       !isOrganizationUuid(value.albumId) || !hash(value.snapshotId) || !hash(value.revision) ||
       typeof value.observedAt !== "string" || !Number.isFinite(Date.parse(value.observedAt)) ||
@@ -101,7 +101,7 @@ export function readOrganizationMovePreview(
     envelope = JSON.parse(decryptSecret(row.payload, key));
   } catch (cause) { throw new Error("Gespeicherte Vorschau konnte nicht sicher gelesen werden", { cause }); }
   if (!record(envelope) || envelope.userId !== userId || envelope.albumId !== albumId ||
-      !isPreview(envelope.preview) || envelope.preview.albumId !== albumId || envelope.preview.revision !== row.revision) {
+      !isOrganizationMovePreview(envelope.preview) || envelope.preview.albumId !== albumId || envelope.preview.revision !== row.revision) {
     throw new Error("Gespeicherte Vorschau ist ungültig oder gehört zu einem anderen Konto");
   }
   return envelope.preview;
@@ -110,7 +110,7 @@ export function readOrganizationMovePreview(
 export function saveOrganizationMovePreview(
   database: DatabaseSync, key: Buffer, userId: string, preview: OrganizationMovePreview, expectedRevision: string | null
 ): void {
-  if (!isPreview(preview)) throw new Error("Ungültige Vorschau darf nicht gespeichert werden");
+  if (!isOrganizationMovePreview(preview)) throw new Error("Ungültige Vorschau darf nicht gespeichert werden");
   const plaintext = JSON.stringify({ userId, albumId: preview.albumId, preview });
   if (Buffer.byteLength(plaintext) > maxPreviewBytes) {
     throw Object.assign(new Error("Vorschau überschreitet die Speichergrenze"), { statusCode: 422 });

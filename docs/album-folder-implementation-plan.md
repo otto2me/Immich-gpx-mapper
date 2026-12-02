@@ -1806,11 +1806,41 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    ursprünglichen Vorschauversionen ohne Skips für das leere Testziel
    wiederhergestellt. Originalhash unverändert, Ziel leer,
    Health HTTP 200, Restart-Zähler 0, Test-Mount weiterhin read-only.
-   Dauerhafte Gesamtplanung, Dateisystem-Aliasprüfung zwischen
-   Alben und Gesamtkapazität sind weiter offen.
-   Danach globale Mehralbum-Entscheidungen dauerhaft versionieren und den Quellen-Skip-Workflow in
-   eine reproduzierbare Gesamtvorschau überführen. Kein Live-Start
-   aus dem aktuellen Teilergebnis.
+   Der folgende lokale Teilstand speichert nun vollständige verschlüsselte,
+   versionierte Gesamtentwürfe je Konto/Albumauswahl: komplette Vorschauen,
+   Entscheidungen, Zuordnungen, Skips, Konflikte und Dateiblocker.
+   Neue Version bei jedem Speichern, transaktionale erwartete Revision,
+   maximal 100 Entwürfe je Konto und 16 MiB je Entwurf; keine Historie.
+   Zustand immer `draft`, `executionAllowed=false`, auch bei null Blockern.
+   Speichern liest Quellen und Ziele erneut; Restore validiert die
+   Entwürfe vor Änderungen. Ältere Backups ohne Tabelle bleiben importierbar,
+   alte Mapper-Versionen akzeptieren die neue Backup-Tabelle nicht.
+   UI: gespeicherter Stand nur als alte Momentaufnahme, ausdrücklich
+   übernehmen erst nach identischem frischem Vergleich und anschließend
+   erneut prüfen. 80 Linux-Tests und Build bestanden; isolierte Browserprobe
+   für Speichern/Reload/Übernahme/Skip/ungelöst, stale Versionen, Verwerfen,
+   Albumwechsel, Tastatur und schmale Darstellung bestanden.
+   Nach ausdrücklicher Freigabe verschlüsselte Mapper-Sicherung erstellt,
+   `immich-gpx-mapper:overall-drafts-20261202-111615` gebaut und ausschließlich
+   im Mapper-Stack bereitgestellt. Rückfallimage bewahrt, Transferarchiv-Hash/
+   Image-Layer und Runtime geprüft, Transferarchive entfernt.
+   Health HTTP 200, Restart-Zähler 0, neue leere Plan-Tabelle vorhanden,
+   beide Einzelvorschauen erhalten, Original unverändert, Ziel leer,
+   Test-Mount read-only. Nach manueller Anmeldung bestand die freigegebene
+   Live-Probe: verschlüsselten Entwurf speichern/Runtime-validieren,
+   Reload und ausdrückliche Übernahme mit erneuter Prüfung, neue Version
+   bei Neuspeichern, stale Speicherrequest HTTP 409, beibehaltene
+   Originalziel-Blocker, Skip/null Dateien, ungelöster und konfliktfreier
+   Entwurf sowie präzises Verwerfen.
+   Alle Testentwürfe entfernt; beide Einzelvorschauen frisch ohne Skips
+   am leeren Testziel belassen. Die aktuellen Revisionen nach Bereitstellung
+   sind neu; alte Kennungen wurden nicht ungeprüft übernommen.
+   Originalhash unverändert, Ziel leer, Health HTTP 200, Restart-Zähler 0,
+   Test-Mount read-only. Kein Move, Scan, PostgreSQL-Schreiben oder Restore.
+   Danach Dateisystem-Alias-/Quellidentitätsprüfung zwischen Alben,
+   Gesamtkapazität/Backupbedarf und Quellen-Skip-Workflow in die
+   reproduzierbare Gesamtvorschau überführen. Kein Live-Start
+   aus einem gespeicherten Gesamtentwurf.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen

@@ -5,7 +5,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
-import { collectOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
+import { collectOrganizationPreviewComparison, resolveOrganizationPreviewComparison, buildOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
+import { organizationPlanId, readOrganizationPlan, saveOrganizationPlan, deleteOrganizationPlan } from "../dist/organization-plan-store.js";
+import { encryptSecret } from "../dist/crypto.js";
 import { buildOrganizationMovePreview, collectOrganizationMovePreview } from "../dist/organization-move-preview.js";
 import { saveOrganizationMovePreview } from "../dist/organization-preview-store.js";
 import { openDatabase } from "../dist/database.js";
@@ -13,7 +15,7 @@ import { registerAccessRoutes } from "../dist/access.js";
 import { registerAlbumOrganizationRoutes } from "../dist/album-organization.js";
 import { registerAdminRoutes } from "../dist/admin.js";
 import { OrganizationOperations } from "../dist/organization-operations.js";
-import { api, parseOrganizationPreviewComparison } from "../../frontend/src/lib/api.ts";
+import { api, parseOrganizationPreviewComparison, parseOrganizationPlan } from "../../frontend/src/lib/api.ts";
 import { previewFixture, albumId, assetId, otherAssetId } from "./organization-preview-fixture.mjs";
 import { login, registerTestAuth, testConfig } from "./support.mjs";
 
@@ -35,6 +37,137 @@ const collect = (previews, maxBytes = 104, onRead = () => {}, signal) =>
     await onRead(args);
     return structuredClone(previews.find((preview) => preview.albumId === args[4]));
   });
+
+test("encrypted complete plans bind accounts, evidence and unique versions; reject stale writes, corrupt payloads and forged resolutions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-plan-store-"));
+  let database = await openDatabase(testConfig(root));
+  const key = Buffer.alloc(32, 7);
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    database.prepare("INSERT INTO users VALUES('other','other','unused','admin',NULL,'now')").run();
+    const comparison = buildOrganizationPreviewComparison(fixtures(true));
+    const decisions = [{ assetId, action: "move", targetId: "/external/target", expectedTargets: comparison.conflicts[0].targets }];
+    const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, decisions);
+    const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+    database.close();
+    database = await openDatabase(testConfig(root));
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", plan.planId), plan);
+    assert.equal(readOrganizationPlan(database, key, "other", plan.planId), null);
+    assert.equal(organizationPlanId(comparison.previews.map(p => p.albumId).reverse()), plan.planId);
+    assert.throws(() => organizationPlanId([albumId, albumId]), { statusCode: 400 });
+    const row = database.prepare("SELECT * FROM organization_plans").get();
+    assert.ok(!row.payload.includes("/external/"));
+    assert.ok(!row.payload.includes(assetId));
+    assert.equal(plan.executionAllowed, false);
+    assert.equal(plan.state, "draft");
+    assert.throws(() => saveOrganizationPlan(database, key, "admin", comparison, resolution, null), { statusCode: 409 });
+    const next = saveOrganizationPlan(database, key, "admin", comparison, resolution, plan.revision);
+    assert.notEqual(next.revision, plan.revision);
+    assert.notEqual(next.versionId, plan.versionId);
+    assert.throws(() => deleteOrganizationPlan(database, "admin", plan.planId, plan.revision), { statusCode: 409 });
+    assert.throws(() => saveOrganizationPlan(database, key, "admin", comparison, { ...resolution, fileCount: 0 }, next.revision), /Evidenz/);
+    const original = database.prepare("SELECT payload FROM organization_plans").get().payload;
+    for (const changed of [{ ...next, executionAllowed: true }, { ...next, resolution: { ...resolution, blockers: [] }, revision: "a".repeat(64) }]) {
+      database.prepare("UPDATE organization_plans SET payload = ?").run(encryptSecret(JSON.stringify({ userId: "admin", plan: changed }), key));
+      assert.throws(() => readOrganizationPlan(database, key, "admin", plan.planId), /ungültig|Evidenz/);
+    }
+    database.prepare("UPDATE organization_plans SET payload = ?").run(encryptSecret(JSON.stringify({ userId: "other", plan: next }), key));
+    assert.throws(() => readOrganizationPlan(database, key, "admin", plan.planId), /anderen Konto/);
+    database.prepare("UPDATE organization_plans SET payload = 'corrupt'").run();
+    assert.throws(() => readOrganizationPlan(database, key, "admin", plan.planId), /sicher gelesen/);
+    database.prepare("UPDATE organization_plans SET payload = ?").run(original);
+    assert.throws(() => readOrganizationPlan(database, Buffer.alloc(32, 8), "admin", plan.planId), /sicher gelesen/);
+    deleteOrganizationPlan(database, "admin", plan.planId, next.revision);
+    assert.equal(readOrganizationPlan(database, key, "admin", plan.planId), null);
+    const skipped = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, [{ ...decisions[0], action: "skip" }]);
+    const empty = saveOrganizationPlan(database, key, "admin", comparison, skipped, null);
+    assert.equal(empty.resolution.fileCount, 0);
+    assert.equal(empty.executionAllowed, false);
+    const unresolved = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []);
+    assert.equal(saveOrganizationPlan(database, key, "admin", comparison, unresolved, empty.revision).resolution.conflicts.length, 1);
+    database.prepare("DELETE FROM users WHERE id = 'admin'").run();
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM organization_plans").get().count, 0);
+  } finally { database.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("complete plan storage enforces exactly 100 groups per account and rolls failed writes back", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-plan-limit-"));
+  const database = await openDatabase(testConfig(root));
+  const key = Buffer.alloc(32, 7);
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    for (let i = 0; i < 100; i++) {
+      const previews = fixtures();
+      previews[1].albumId = randomUUID();
+      const comparison = buildOrganizationPreviewComparison(previews);
+      saveOrganizationPlan(database, key, "admin", comparison, resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []), null);
+    }
+    const comparison = buildOrganizationPreviewComparison(fixtures());
+    assert.throws(() => saveOrganizationPlan(database, key, "admin", comparison,
+      resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []), null), { statusCode: 422 });
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM organization_plans").get().count, 100);
+    const row = database.prepare("SELECT plan_id FROM organization_plans LIMIT 1").get();
+    const plan = readOrganizationPlan(database, key, "admin", row.plan_id);
+    saveOrganizationPlan(database, key, "admin", plan.comparison, plan.resolution, plan.revision);
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM organization_plans").get().count, 100);
+  } finally { database.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("complete plan payload rejects more than 16 MiB without persisting a partial row", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-plan-bytes-"));
+  const database = await openDatabase(testConfig(root));
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const previews = fixtures();
+    const assets = Array.from({ length: 500 }, () => {
+      const id = randomUUID();
+      const name = "a".repeat(9000) + id;
+      return { ...previews[0].assets[0], assetId: id, files: [{ ...previews[0].assets[0].files[0],
+        stepId: `original:${id}`, size: 0, sourcePath: "/external/source/" + name, targetPath: "/external/target/" + name }] };
+    });
+    for (const preview of previews) {
+      preview.assets = structuredClone(assets);
+      preview.activeFileCount = 500;
+      preview.requiredBytes = "0";
+    }
+    const comparison = buildOrganizationPreviewComparison(previews);
+    assert.throws(() => saveOrganizationPlan(database, Buffer.alloc(32, 7), "admin", comparison,
+      resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []), null), { statusCode: 422 });
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM organization_plans").get().count, 0);
+  } finally { database.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("frontend plan parser and adapters bind exact albums, decisions and stored output without execution-shaped fallbacks", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-plan-parser-"));
+  const database = await openDatabase(testConfig(root));
+  const originalFetch = globalThis.fetch;
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const comparison = buildOrganizationPreviewComparison(fixtures(true));
+    const choices = { expectedComparisonId: comparison.comparisonId, decisions: [
+      { assetId, expectedTargets: comparison.conflicts[0].targets, action: "move", targetId: "/external/target" }
+    ] };
+    const plan = saveOrganizationPlan(database, Buffer.alloc(32, 7), "admin", comparison,
+      resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, choices.decisions), null);
+    const ids = comparison.previews.map(p => p.albumId);
+    assert.deepEqual(parseOrganizationPlan({ plan }, ids), plan);
+    for (const changed of [{ ...plan, executionAllowed: true }, { ...plan, revision: "bad" },
+      { ...plan, resolution: { ...plan.resolution, requiredBytes: "9" } }]) {
+      assert.throws(() => parseOrganizationPlan({ plan: changed }, ids), /Ungültige/);
+    }
+    assert.throws(() => parseOrganizationPlan({ plan }, [randomUUID(), randomUUID()]), /Ungültige/);
+    globalThis.fetch = async (url, options) => {
+      if (options?.method === "POST") assert.deepEqual(JSON.parse(options.body), { previews: references(comparison.previews), ...choices, expectedPlanRevision: null });
+      else assert.ok(url.includes("albumIds="));
+      return Response.json({ plan });
+    };
+    assert.deepEqual(await api.organizationPlan(ids), plan);
+    assert.deepEqual(await api.saveOrganizationPlan(references(comparison.previews), choices, null), plan);
+    globalThis.fetch = async () => Response.json({ plan: null });
+    assert.equal(await api.organizationPlan(ids), null);
+    await assert.rejects(api.saveOrganizationPlan(references(comparison.previews), choices, null), /Ungültige/);
+  } finally { globalThis.fetch = originalFetch; database.close(); await rm(root, { recursive: true, force: true }); }
+});
 
 test("comparison deduplicates canonical targets, reports different targets and does not interpret local skips as global decisions", async () => {
   const same = fixtures();
@@ -247,7 +380,7 @@ test("frontend binds resolved decisions and exact active counts or blockers to t
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("admin comparison API reads only own revisions and rechecks roles, keys, operations and stored changes without persisting a plan", async () => {
+test("admin comparison and plan APIs isolate accounts, recheck final gates and coordinate versioned persistence with backup dirty state", async () => {
   const root = await mkdtemp(join(tmpdir(), "mapper-preview-comparison-"));
   const config = testConfig(root, {
     organizationRoots: [{ id: "fixture", label: "Fixture", path: "/private-host-path" }],
@@ -318,20 +451,58 @@ test("admin comparison API reads only own revisions and rechecks roles, keys, op
       { ...decisionPayload, decisions: [{ ...decisions[0], expectedTargets: null }] }]) {
       assert.equal((await app.inject({ method: "POST", url, headers, payload: invalid })).statusCode, 400);
     }
+    const planUrl = "/api/admin/album-organization/plans";
+    const getPlanUrl = `${planUrl}?albumIds=${encodeURIComponent(JSON.stringify(previews.map(p => p.albumId)))}`;
+    const planPayload = { ...decisionPayload, expectedPlanRevision: null };
+    assert.equal((await app.inject({ method: "GET", url: getPlanUrl })).statusCode, 401);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers: member, payload: planPayload })).statusCode, 403);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: decisionPayload })).statusCode, 400);
+    assert.equal((await app.inject({ method: "GET", url: getPlanUrl, headers })).json().plan, null);
+    const storedResponse = await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload });
+    assert.equal(storedResponse.statusCode, 200, storedResponse.body);
+    const stored = storedResponse.json().plan;
+    assert.deepEqual(stored.resolution, resolved.json().resolution);
+    assert.equal((await app.inject({ method: "GET", url: "/api/settings", headers })).json().backup.dirty, true);
+    assert.deepEqual((await app.inject({ method: "GET", url: getPlanUrl, headers })).json().plan, stored);
+    assert.deepEqual(database.prepare("SELECT * FROM organization_previews ORDER BY album_id").all(), before);
+    const previousReads = reads;
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload })).statusCode, 409);
+    assert.equal(reads, previousReads);
+    const replacePayload = { ...planPayload, expectedPlanRevision: stored.revision };
+    let replaced = false;
+    onRead = () => {
+      if (!replaced) saveOrganizationPlan(database, encryptionKey, admin.id, stored.comparison, stored.resolution, stored.revision);
+      replaced = true;
+    };
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: replacePayload })).statusCode, 409);
+    onRead = () => {};
+    const latest = (await app.inject({ method: "GET", url: getPlanUrl, headers })).json().plan;
+    assert.notEqual(latest.revision, stored.revision);
+    assert.equal((await app.inject({ method: "DELETE", url: `${planUrl}/${stored.planId}`, headers,
+      payload: { expectedRevision: stored.revision } })).statusCode, 409);
+    assert.equal((await app.inject({ method: "DELETE", url: `${planUrl}/${stored.planId}`, headers,
+      payload: { expectedRevision: latest.revision } })).statusCode, 200);
+    assert.equal((await app.inject({ method: "GET", url: getPlanUrl, headers })).json().plan, null);
     database.prepare("UPDATE users SET role = 'admin' WHERE username = 'member'").run();
     assert.equal((await app.inject({ method: "POST", url, headers: member, payload })).statusCode, 409);
     unsupported = true;
     assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 409);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload })).statusCode, 409);
     unsupported = false;
     onRead = () => { gate.unresolved = () => true; };
     assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 409);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload })).statusCode, 409);
     gate.unresolved = () => false;
     onRead = () => database.prepare("UPDATE users SET role = 'user' WHERE id = ?").run(admin.id);
     assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 403);
     database.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(admin.id);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload })).statusCode, 403);
+    database.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(admin.id);
     const key = database.prepare("SELECT immich_api_key FROM users WHERE id = ?").get(admin.id).immich_api_key;
     onRead = () => database.prepare("UPDATE users SET immich_api_key = NULL WHERE id = ?").run(admin.id);
     assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 409);
+    database.prepare("UPDATE users SET immich_api_key = ? WHERE id = ?").run(key, admin.id);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload })).statusCode, 409);
     database.prepare("UPDATE users SET immich_api_key = ? WHERE id = ?").run(key, admin.id);
     let deleted = false;
     onRead = () => {
@@ -339,6 +510,8 @@ test("admin comparison API reads only own revisions and rechecks roles, keys, op
       deleted = true;
     };
     assert.equal((await app.inject({ method: "POST", url, headers, payload })).statusCode, 409);
+    assert.equal((await app.inject({ method: "POST", url: planUrl, headers, payload: planPayload })).statusCode, 409);
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM organization_plans").get().count, 0);
   } finally {
     globalThis.fetch = originalFetch;
     await app.close();

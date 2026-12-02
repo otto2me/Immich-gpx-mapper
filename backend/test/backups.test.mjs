@@ -15,6 +15,8 @@ import { testConfig } from "./support.mjs";
 import { buildOrganizationMovePreview } from "../dist/organization-move-preview.js";
 import { readOrganizationMovePreview, saveOrganizationMovePreview } from "../dist/organization-preview-store.js";
 import { previewFixture, albumId, assetId } from "./organization-preview-fixture.mjs";
+import { buildOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
+import { saveOrganizationPlan, readOrganizationPlan } from "../dist/organization-plan-store.js";
 
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), "mapper-backup-"));
@@ -114,6 +116,37 @@ test("rejects a backup with corrupted encrypted preview data before altering cur
     assert.equal(manager.status().operation, null);
   });
 });
+
+test("restores encrypted complete plan snapshots, rejects corruption and accepts backups predating plans", async () => {
+    await fixture(async ({ dataDir, config, database, manager }) => {
+      const key = await loadEncryptionKey(dataDir);
+      database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+      const { inspection, folder } = previewFixture();
+      const preview = buildOrganizationMovePreview(inspection, folder);
+      const second = structuredClone(preview);
+      second.albumId = "20000000-0000-4000-8000-000000000009";
+      const comparison = buildOrganizationPreviewComparison([preview, second]);
+      const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []);
+      const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+      const saved = await manager.create();
+      database.prepare("UPDATE organization_plans SET payload = 'corrupt'").run();
+      const corrupt = await manager.create();
+      database.prepare("DELETE FROM organization_plans").run();
+      saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+      await assert.rejects(manager.restore(await manager.archivePath(corrupt.name), config.backupPassphrase), /Gesamtplanung konnte nicht sicher gelesen/);
+      assert.ok(readOrganizationPlan(database, key, "admin", plan.planId));
+      await manager.restore(await manager.archivePath(saved.name), config.backupPassphrase);
+      assert.deepEqual(readOrganizationPlan(database, await loadEncryptionKey(dataDir), "admin", plan.planId), plan);
+      database.exec("DROP TABLE organization_plans");
+      const older = await manager.create();
+      database.exec(`CREATE TABLE organization_plans (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, plan_id TEXT NOT NULL,
+        revision TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id, plan_id))`);
+      saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+      await manager.restore(await manager.archivePath(older.name), config.backupPassphrase);
+      assert.equal(readOrganizationPlan(database, key, "admin", plan.planId), null);
+    });
+  });
 
 test("organization reservation coordinates with Mapper writes and backups within one server", async () => {
   await fixture(async ({ manager, operations }) => {

@@ -289,12 +289,28 @@ Ungelöste Assets sind nicht in diesen Dateizählern enthalten und verhindern
 eine vollständige Planung. Alle Assets global übersprungen ergibt keinen
 Move-Plan.
 
-Globale Entscheidungen sind vorerst **flüchtig**, nicht dauerhaft
-gespeichert: Neuladen, Auswahlwechsel oder eine neue Vergleichsprüfung
-verwirft sie. Gespeicherte Einzelalbumvorschauen bleiben unverändert;
-der Vergleich speichert keinen Gesamtplan.
+Ungeprüfte globale Entscheidungen bleiben **flüchtig**: Neuladen,
+Auswahlwechsel oder eine neue Vergleichsprüfung verwirft sie.
+**Gesamtentwurf erneut prüfen und im Mapper speichern** liest dagegen
+sämtliche Quellen und Ziele erneut und speichert die vollständigen
+Vorschauen, Entscheidungen, aktiven Zuordnungen, Skips, Konflikte und
+Dateiblocker verschlüsselt im Mapper. Gespeicherte Einzelalbumvorschauen
+bleiben unverändert. Auch ungelöste, blockierte oder leere Entwürfe dürfen
+gespeichert werden; sie sind ausdrücklich nicht ausführbar.
+Je Konto und genau dieser Albumauswahl bleibt der neueste Stand mit eigener
+Version gespeichert: maximal 100 Entwürfe je Konto, 16 MiB je Entwurf,
+keine Versionshistorie. Ersetzen und Verwerfen verlangen die geladene Version.
+Nach Reload **Ausgewählte Vorschauen laden** verwenden: der gespeicherte
+Entwurf wird als alte Momentaufnahme angezeigt, nie automatisch übernommen.
+Erst nach einem erneuten Vergleich derselben Vorschauversionen ist
+**Gespeicherte Entscheidungen ausdrücklich übernehmen** möglich;
+anschließend sind die Entscheidungen erneut lesend zu prüfen.
+Entwürfe gehören zum bestehenden verschlüsselten Mapper-Backup und werden
+vor Restore validiert. Ältere Backups ohne Entwurfstabelle bleiben importierbar,
+haben danach aber keine Gesamtentwürfe. Frühere Mapper-Versionen akzeptieren
+die neue Backup-Tabelle nicht.
 Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität und eine
-ausführbare, dauerhaft versionierte Gesamtplanung fehlen weiterhin.
+ausführbare Gesamtplanung samt Wartungs-/Recovery-Gates fehlen weiterhin.
 Auch null Konflikte und null Dateiblocker sind keine Move-Freigabe.
 
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig

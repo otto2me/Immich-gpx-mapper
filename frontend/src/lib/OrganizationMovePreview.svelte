@@ -155,7 +155,7 @@
     <button type="button" disabled={loading} onclick={() => calculate("delete")}>Gespeicherte Vorschau verwerfen</button>
     <OrganizationPreviewComparison {preview} {albumName} {reasonLabel} disabled={disabled || loading || pendingChoices} />
   {/if}
-  <p>Keine Ausführungsfreigabe: dauerhafte Gesamtplanung, Wartung, tatsächliche Schreibtests, Immich-Backup,
+  <p>Keine Ausführungsfreigabe: ausführbare Gesamtplanung, Wartung, tatsächliche Schreibtests, Immich-Backup,
     Journal-Ausführung und Wiederherstellung fehlen weiterhin. Es gibt hier keinen Move-Start.</p>
 </section>
 

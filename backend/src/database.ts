@@ -182,6 +182,13 @@ export async function openDatabase(config: AppConfig) {
       payload TEXT NOT NULL,
       PRIMARY KEY (user_id, album_id)
     );
+    CREATE TABLE IF NOT EXISTS organization_plans (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      plan_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (user_id, plan_id)
+    );
   `);
   return database;
 }

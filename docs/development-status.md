@@ -148,6 +148,124 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
+### Folgeschritt vom 02.12.2026: dauerhaft versionierte Gesamtentwürfe
+
+Der vorhandene Mehralbum-Vergleich kann vollständige Gesamtentwürfe jetzt
+ausdrücklich im Mapper speichern. Die read-only Vergleichs-API bleibt ohne
+Speicherung; neue Admin-Routen `GET/POST .../album-organization/plans` und
+`DELETE .../plans/:planId` verwenden dieselbe persönliche Authentifizierung.
+Speichern verlangt die geprüfte Vergleichskennung, vollständige globale
+Entscheidungen und die erwartete gespeicherte Plan-Version. Alle Quellen und
+Ziele werden erneut zweimal gelesen; abschließende Admin-, Key-, Operations-
+und Einzelvorschauversions-Gates sowie ein transaktionaler Plan-Versionscheck
+verhindern Übernahme bei zwischenzeitlichen Änderungen.
+
+`organization_plans` speichert je Konto und genau dieser Albumauswahl den
+neuesten verschlüsselten Gesamtentwurf, maximal 100 je Konto und 16 MiB
+Klartext je Entwurf. Der Inhalt bindet Konto, Plan-ID, neue zufällige Version,
+SHA-256-Revision und Speicherzeit. Vollständige Einzelvorschauen, geprüfte
+Entscheidungen, aktive Zuordnungen, Skips, Konflikte, Dateizähler und Blocker
+werden gespeichert und beim Lesen aus validierten Vorschauen nachgerechnet.
+Keine Versionshistorie, kein Journal und keine Ausführung: Zustand stets
+`draft`, `executionAllowed=false`. Auch ungelöste, blockierte oder leere
+Entwürfe dürfen gespeichert werden, nicht aber ausgeführt.
+
+Die UI lädt den gespeicherten Entwurf mit den ausgewählten Vorschauen und
+zeigt ihn ausdrücklich als alte Momentaufnahme. Keine automatische
+Entscheidungsübernahme nach Reload: erst frischen Vergleich mit identischen
+Vorschauversionen berechnen, dann gespeicherte Entscheidungen ausdrücklich
+übernehmen und erneut lesend prüfen. Andere Vorschauversionen sperren die
+Übernahme; fehlgeschlagene oder verspätete Antworten verwerfen alte geprüfte
+Zusammenfassungen. Ersetzen und Verwerfen sind an die geladene Plan-Version
+gebunden. Einzelalbumvorschauen bleiben unverändert.
+
+Bestehender Mapper-Backup-Lock koordiniert Speichern/Verwerfen und markiert
+erfolgreiche Änderungen dirty. Die neue Tabelle gehört zum verschlüsselten
+Backup; Restore validiert sämtliche Entwürfe mit dem gesicherten Schlüssel,
+bevor Mapper-Daten geändert werden. Backups älterer Versionen ohne
+Plan-Tabelle bleiben importierbar und leeren aktuelle Entwürfe. Frühere
+Mapper-Versionen akzeptieren Backups mit dieser neuen Tabelle nicht.
+
+Frontend-/Backend-Build und 80 gezielte Linux-Tests als Nicht-Root bestanden
+(0 fehlgeschlagen, 0 übersprungen). Neue Tests decken Kontobindung,
+Neuspeichern gleicher Evidenz mit neuer Revision, stale Update/Delete,
+parallel geänderte Gesamtpläne, beschädigte/falsch zugeordnete Inhalte,
+genau 100 Entwürfe, Überschreiten von 16 MiB, strikten Frontend-Roundtrip,
+Backup/Restore und ältere Backups ab. Der strikte Frontend-API-Check zeigt
+weiterhin nur die bekannte `value.counts`-Diagnose, keine neue Diagnose.
+
+Isolierte Browserprobe mit echter Fastify-Adminauth/SQLite und ausschließlich
+synthetisch injizierter Immich-/Dateievidenz bestanden: Speicherung eines
+Originals samt Sidecar (zwei Dateien, 26 Byte), Reload, ausdrückliche
+Entscheidungsübernahme mit erneuter Prüfung, globaler Skip/Null-Dateien,
+ungelöster Entwurf, zwischenzeitlich geänderte Plan-Version, andere
+Vorschauversionen, präzises Verwerfen, verspätete Antwort nach Albumwechsel,
+Tastatur-Speichern und schmale Darstellung ohne horizontalen Überlauf.
+Dabei gefundene Property-Reihenfolgeabhängigkeit im Frontend-
+Entscheidungsparser behoben und durch einen nichtleeren Speicher-/Lese-
+Roundtrip-Test abgesichert.
+Temporäre Fixture-Dateien, Server und Testdatenbank sind entfernt.
+
+Update und Live-Probe wurden anschließend ausdrücklich freigegeben:
+verschlüsselte Mapper-Sicherung, nur Mapper-Update und Speichern/Laden/
+Verwerfen von Gesamtentwürfen für die beiden vorhandenen synthetischen Alben.
+Vor-Update-Sicherung:
+`mapper-backup-20261202T101614161Z-3b4f0de1-16ed-4d04-bc5a-733d06422288.zip`,
+1412198 Byte, NAS-Dateigröße und Verschlüsselungsheader `IMGMAPB1` geprüft.
+Rückfallimage:
+`immich-gpx-mapper:rollback-before-overall-drafts-20261202-111615`.
+`immich-gpx-mapper:overall-drafts-20261202-111615` gebaut, Runtime-Store-
+Exports geprüft und ohne Registry-Veröffentlichung übertragen. Image-Layer
+und vollständiger Transferarchiv-Hash stimmen überein. Nur Mapper-Stack
+über Portainer aktualisiert: HTTP 200, `Prune=false`, `PullImage=false`;
+Immich-Stack unverändert, Transferarchive entfernt.
+Health HTTP 200, Running=true, Restart-Zähler 0, UID:GID 1026:100.
+Neue Plan-Tabelle leer und vorhanden, beide verschlüsselten Einzelvorschauen
+erhalten, Originalhash unverändert, Ziel leer, Test-Mount weiterhin read-only.
+Keine neuen Alben oder Medien, Moves, Scans, direkten PostgreSQL-
+Schreibzugriffe oder Restores.
+
+Nach erneuter manueller Admin-Anmeldung bestand die authentifizierte
+Gesamtentwurf-Live-Probe ausschließlich an beiden bestehenden Testalben:
+
+- Beide Einzelvorschauen nach der Bereitstellung frisch berechnet.
+  Die Snapshot-Revisionen sind in dieser Bereitstellung nicht identisch mit
+  den vorherigen Ständen; keine alten Kennungen ungeprüft übernommen.
+  Originalpfad, Dateigröße und SHA-256 bleiben unverändert.
+- Zweites Album vorübergehend mit Originalordner als Ziel: ein Asset,
+  zwei Ziele und ein Konflikt. Globales leeres Ziel ergibt einen gespeicherten
+  Entwurf mit einer Datei, 147104 Byte, beiden Albumzuordnungen und null
+  Dateiblockern; Einzelalbumvorschauen durch Speichern unverändert.
+- Ein verschlüsselter Plan-Datensatz wurde im laufenden Container mit
+  dem Runtime-Store und bestehendem Schlüssel erfolgreich validiert;
+  Zustand `draft`, `executionAllowed=false`.
+- Reload erhält den gespeicherten Entwurf als alte Momentaufnahme.
+  Keine automatische Übernahme; ausdrücklich übernehmen erst nach erneutem
+  identischem Vergleich, anschließend Entscheidungen nochmals prüfen.
+- Neuspeichern unveränderter Evidenz erzeugt neue Revision und `versionId`.
+  Erneuter Speicherrequest mit der alten Revision ergibt HTTP 409.
+- Originalziel-Entwurf enthält weiterhin `target_occupied` und
+  `target_unchanged`; Skip-Entwurf enthält null Dateien/null Byte;
+  ungelöster Entwurf enthält einen Konflikt/null aktive Dateien.
+  Alle gespeicherten Zustände bleiben ausdrücklich nicht ausführbar.
+- Konfliktfreier Vergleich bei gemeinsamem leerem Ziel lässt sich ebenfalls
+  mit leerer Entscheidungsliste speichern: eine deduplizierte Datei.
+  Präzises versioniertes Verwerfen bestand; alle Testentwürfe entfernt.
+
+Abschließend beide Einzelvorschauen ohne Skips für das leere Testziel
+gespeichert. Aktuelle Revisionen:
+`ad2828a92f85651cf5d27ce962c816be328863247cb83a2b75cd9be35088807e`
+(erstes Album) und
+`a93da39e060fd872d6d0c33c23fade94b11d13c8b5a62883b178f315e6c7e316`
+(zweites Album).
+Abschlussprüfung: zwei verschlüsselte Einzelvorschauen, null Gesamtentwürfe,
+Originalhash unverändert, Ziel leer, Health HTTP 200, Running=true,
+Restart-Zähler 0, UID:GID 1026:100, Test-Mount weiterhin read-only.
+Als nächste lokale Sicherheitsbausteine bleiben Dateisystem-Alias-/
+Quellidentitätsprüfung zwischen Alben und Gesamtkapazität/Backupbedarf.
+Wartung, tatsächliche Schreibtests, ausführbares Journal und Recovery
+bleiben gesonderte Gates; kein Live-Start aus einem Gesamtentwurf.
+
 ### Folgeschritt vom 02.12.2026: globale Zielentscheidungen
 
 Der vorhandene Mehralbum-Vergleich erlaubt jetzt ausdrückliche Ziel- oder

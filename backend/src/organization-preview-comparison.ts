@@ -117,8 +117,16 @@ export async function collectOrganizationPreviewComparison(
     }
   }
   signal?.throwIfAborted();
+  return buildOrganizationPreviewComparison(fresh);
+}
+
+export function buildOrganizationPreviewComparison(previews: readonly OrganizationMovePreview[]): OrganizationPreviewComparison {
+  if (previews.length < 2 || previews.length > 10 || new Set(previews.map((preview) => preview.albumId)).size !== previews.length ||
+      previews.reduce((total, preview) => total + preview.assets.reduce((count, asset) => count + asset.files.length, 0), 0) > 1000) {
+    throw new Error("Ungültige Albumvorschauen für Gesamtplanung");
+  }
   const sourceEvidence = new Map<string, string>();
-  const assignments = fresh.flatMap((preview) => preview.assets.map((asset) => {
+  const assignments = previews.flatMap((preview) => preview.assets.map((asset) => {
     const source = JSON.stringify({
       libraryId: asset.libraryId, livePhotoVideoId: asset.livePhotoVideoId,
       files: asset.files.map(({ stepId, kind, sidecarId, isEdited, sourcePath, size, sha256 }) =>
@@ -135,11 +143,11 @@ export async function collectOrganizationPreviewComparison(
   }));
   const analysis = analyzeAssetAssignments(assignments);
   return {
-    previews: fresh.sort((a, b) => a.albumId.localeCompare(b.albumId)),
+    previews: structuredClone([...previews]).sort((a, b) => a.albumId.localeCompare(b.albumId)),
     assetCount: sourceEvidence.size,
     assignmentCount: analysis.moves.length + analysis.conflicts.reduce((total, conflict) => total + conflict.targets.length, 0),
     conflicts: analysis.conflicts,
-    comparisonId: createHash("sha256").update(JSON.stringify(stable.map(({ albumId, revision }) => ({ albumId, revision }))
+    comparisonId: createHash("sha256").update(JSON.stringify(previews.map(({ albumId, revision }) => ({ albumId, revision }))
       .sort((a, b) => a.albumId.localeCompare(b.albumId)))).digest("hex")
   };
 }

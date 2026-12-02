@@ -607,10 +607,40 @@ aktiv werden; ihre Namenskollisionen werden deshalb nicht ungeprüft übernommen
 Ungelöste Assets bleiben als Konflikte sichtbar und sind nicht im aktiven
 Dateiplan enthalten. Bytebedarf ist eine konservative Summe, kein
 Gesamtkapazitätsnachweis.
-Globale Entscheidungen und ihre geprüfte Zuordnung sind in dieser Teilstufe
-flüchtig. Es gibt keine neue Speicherung oder Backup-Tabelle; Neuladen und
-Auswahlwechsel verwerfen Entscheidungen. Die dauerhafte Gesamtplanung und
-Dateisystem-Aliasprüfung zwischen Alben stehen noch aus.
+Ungeprüfte globale Entscheidungen bleiben flüchtig. Die separate
+Admin-API `GET/POST /api/admin/album-organization/plans` liest bzw. speichert
+vollständige Gesamtentwürfe; `DELETE .../plans/:planId` verwirft genau die
+erwartete Version. Die read-only Vergleichs-API bleibt unverändert ohne
+Speicherung und ohne Backup-dirty-Markierung.
+Speichern verwendet dieselben zwei Evidenz-Lesedurchläufe und abschließenden
+Admin-/Key-/Operations-/Vorschauversions-Gates wie der Vergleich. Es verlangt
+`expectedComparisonId`, `decisions` (auch leere Liste) und
+`expectedPlanRevision` (null nur für einen noch nicht vorhandenen Entwurf).
+Der serverseitige Gesamtentwurf enthält alle vollständigen Vorschauen,
+geprüften globalen Entscheidungen, Zuordnungen, Skips, ungelösten Konflikte,
+Dateizähler und Blocker. Er hat Schema 1, Zustand `draft` und unveränderlich
+`executionAllowed=false`; auch blockierte oder leere Entwürfe sind erlaubt.
+`planId` bindet die sortierten zwei bis zehn Albumkennungen, getrennt je
+Mapper-Konto. Eine neue zufällige `versionId` und der SHA-256-Inhaltsdigest
+verhindern die Wiederverwendung alter Revisionen, auch beim erneuten
+Speichern unveränderter Evidenz. `organization_plans` speichert nur den
+neuesten AES-GCM-verschlüsselten Stand je Konto/Albumauswahl, maximal 100
+Entwürfe je Konto und 16 MiB Klartext je Entwurf; keine Versionshistorie.
+SQLite-Transaktionen prüfen die erwartete Gesamtplan-Version unmittelbar
+vor dem Ersetzen. Der verschlüsselte Inhalt bindet Konto, Plan-ID und Revision;
+Lesen berechnet Vergleich und Resolution aus validierten Vorschauen erneut.
+Der vorhandene Mapper-Backup-Schreibschutz koordiniert Speichern/Verwerfen
+und markiert erfolgreiche Änderungen als dirty. Backups enthalten die neue
+Tabelle; Restore prüft verschlüsselte Entwürfe mit dem gesicherten Schlüssel
+vor jeder Änderung. Ältere Backups ohne Tabelle bleiben importierbar;
+damit werden aktuelle Entwürfe geleert. Ältere Mapper-Versionen akzeptieren
+Backups mit der neuen Tabelle nicht.
+Die UI zeigt geladene Entwürfe immer als alte Momentaufnahme. Entscheidungen
+werden nie automatisch wiederhergestellt: ausdrücklich übernehmen nur nach
+erneut geprüftem identischem Vergleich, anschließend nochmals prüfen.
+Bei anderen Vorschauversionen bleibt die Übernahme gesperrt.
+Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität, ausführbare
+Gesamtplanung und Wartungs-/Recovery-Gates stehen noch aus.
 Der Vergleich bleibt nicht atomar und liefert keine Ausführungsfreigabe.
 
 Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares

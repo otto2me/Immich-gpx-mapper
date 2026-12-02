@@ -181,6 +181,56 @@ export type OrganizationPreviewComparison = {
   comparisonId: string;
   resolution?: OrganizationComparisonResolution;
 };
+export type OrganizationPlan = {
+  schemaVersion: 1; planId: string; revision: string; versionId: string; savedAt: string;
+  state: "draft"; executionAllowed: false;
+  comparison: OrganizationPreviewComparison;
+  resolution: OrganizationComparisonResolution;
+};
+
+function parseOrganizationGlobalDecision(item: unknown): OrganizationGlobalDecision {
+  const invalid = () => new Error("Ungültige globale Zielentscheidung");
+  if (!isRecord(item) || !isUuid(item.assetId) || !Array.isArray(item.expectedTargets)) throw invalid();
+  const expectedTargets = item.expectedTargets.map((target: unknown) => {
+    if (!isRecord(target) || typeof target.targetId !== "string" || !Array.isArray(target.albumIds) ||
+        !target.albumIds.every(isUuid)) throw invalid();
+    return { targetId: target.targetId, albumIds: target.albumIds };
+  });
+  if (item.action === "skip") return { assetId: item.assetId, action: "skip", expectedTargets };
+  if (item.action !== "move" || typeof item.targetId !== "string") throw invalid();
+  return { assetId: item.assetId, action: "move", targetId: item.targetId, expectedTargets };
+}
+
+export function parseOrganizationPlan(value: unknown, albumIds: readonly string[],
+  expected?: { references: OrganizationPreviewReference[]; choices: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] } }
+): OrganizationPlan | null {
+  const invalid = () => new Error("Ungültige Antwort zur gespeicherten Gesamtplanung");
+  if (!isRecord(value) || !("plan" in value)) throw invalid();
+  if (value.plan === null) {
+    if (expected) throw invalid();
+    return null;
+  }
+  const plan = value.plan;
+  if (!isRecord(plan) || plan.schemaVersion !== 1 || plan.state !== "draft" || plan.executionAllowed !== false ||
+      typeof plan.planId !== "string" || !/^[0-9a-f]{64}$/.test(plan.planId) ||
+      typeof plan.revision !== "string" || !/^[0-9a-f]{64}$/.test(plan.revision) ||
+      !isUuid(plan.versionId) || typeof plan.savedAt !== "string" || !Number.isFinite(Date.parse(plan.savedAt)) ||
+      !isRecord(plan.comparison) || !Array.isArray(plan.comparison.previews) || !isRecord(plan.resolution) ||
+      !Array.isArray(plan.resolution.decisions)) throw invalid();
+  const references = plan.comparison.previews.map((item: unknown) => {
+    if (!isRecord(item) || !isUuid(item.albumId) || typeof item.revision !== "string") throw invalid();
+    return { albumId: item.albumId, expectedRevision: item.revision };
+  });
+  if (JSON.stringify(references.map((item) => item.albumId).sort()) !== JSON.stringify([...albumIds].sort())) throw invalid();
+  const decisions = plan.resolution.decisions.map(parseOrganizationGlobalDecision);
+  if (typeof plan.comparison.comparisonId !== "string") throw invalid();
+  const choices = expected?.choices ?? { expectedComparisonId: plan.comparison.comparisonId, decisions };
+  const checked = parseOrganizationPreviewComparison({ ...plan.comparison, resolution: plan.resolution }, expected?.references ?? references, choices);
+  if (!checked.resolution) throw invalid();
+  const { resolution, ...comparison } = checked;
+  return { schemaVersion: 1, planId: plan.planId, revision: plan.revision, versionId: plan.versionId,
+    savedAt: plan.savedAt, state: "draft", executionAllowed: false, comparison, resolution };
+}
 
 export function parseOrganizationPreviewComparison(
   value: unknown, references: readonly OrganizationPreviewReference[],
@@ -271,7 +321,10 @@ export function parseOrganizationPreviewComparison(
     });
     const resolution = { moves, conflicts: unresolved, skipped, decisions,
       fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers };
-    for (const key of ["moves", "conflicts", "skipped", "decisions", "fileCount", "requiredBytes", "blockers"] as const) {
+    if (!Array.isArray(value.resolution.decisions) ||
+        JSON.stringify(value.resolution.decisions.map(parseOrganizationGlobalDecision)) !==
+          JSON.stringify(decisions.map(parseOrganizationGlobalDecision))) throw invalid();
+    for (const key of ["moves", "conflicts", "skipped", "fileCount", "requiredBytes", "blockers"] as const) {
       if (JSON.stringify(value.resolution[key]) !== JSON.stringify(resolution[key])) throw invalid();
     }
     result.resolution = resolution;
@@ -281,6 +334,10 @@ export function parseOrganizationPreviewComparison(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
 function isEligibilityState(value: unknown): value is OrganizationAlbumFileEvidence["eligibility"][number]["state"] {
@@ -300,8 +357,7 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
   if (!isRecord(value) || !("preview" in value)) throw invalid();
   const preview = value.preview;
   if (preview === null) return null;
-  const uuid = (id: unknown): id is string => typeof id === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+  const uuid = isUuid;
   const hash = (item: unknown): item is string => typeof item === "string" && /^[0-9a-f]{64}$/.test(item);
   const bytes = (item: unknown): item is string => typeof item === "string" && item.length <= 40 && /^(0|[1-9]\d*)$/.test(item);
   const path = (item: unknown): item is string => typeof item === "string" && item.startsWith("/") &&
@@ -751,6 +807,26 @@ export const api = {
     return parseOrganizationPreviewComparison(await request<unknown>("/api/admin/album-organization/preview-comparison", {
       method: "POST", body: JSON.stringify({ previews: stable, ...stableChoices })
     }), stable, stableChoices);
+  },
+  organizationPlan: async (albumIds: string[]) => {
+    const ids = [...albumIds];
+    return parseOrganizationPlan(await request<unknown>(`/api/admin/album-organization/plans?albumIds=${encodeURIComponent(JSON.stringify(ids))}`), ids);
+  },
+  saveOrganizationPlan: async (references: OrganizationPreviewReference[],
+    choices: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] }, expectedPlanRevision: string | null) => {
+    const stable = references.map((reference) => ({ ...reference }));
+    const stableChoices = structuredClone(choices);
+    const plan = parseOrganizationPlan(await request<unknown>("/api/admin/album-organization/plans", {
+      method: "POST", body: JSON.stringify({ previews: stable, ...stableChoices, expectedPlanRevision })
+    }), stable.map((reference) => reference.albumId), { references: stable, choices: stableChoices });
+    if (!plan) throw new Error("Gespeicherte Gesamtplanung fehlt");
+    return plan;
+  },
+  deleteOrganizationPlan: async (planId: string, expectedRevision: string) => {
+    const value = await request<unknown>(`/api/admin/album-organization/plans/${encodeURIComponent(planId)}`, {
+      method: "DELETE", body: JSON.stringify({ expectedRevision })
+    });
+    if (!isRecord(value) || value.plan !== null) throw new Error("Ungültige Antwort zum Verwerfen der Gesamtplanung");
   },
   createOrganizationMovePreview: async (albumId: string, selection: { rootId: string; segments: string[] },
     expectedRevision: string | null) => {
