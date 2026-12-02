@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { collectOrganizationAlbumFileEvidence } from "../dist/organization-album-file-evidence.js";
-import { collectOrganizationAlbumTargetPreflight } from "../dist/organization-album-target-preflight.js";
+import { collectOrganizationAlbumTargetPreflight, collectOrganizationAlbumTargetInspection } from "../dist/organization-album-target-preflight.js";
 import { inspectOrganizationTargetPreflight } from "../dist/organization-target-preflight.js";
+import { collectOrganizationMovePreview } from "../dist/organization-move-preview.js";
 
 for (const external of [false, true]) {
 test(`combines ${external ? "external" : "internal"} original and sidecar observations and rechecks metadata afterwards`, {
@@ -88,6 +89,25 @@ test(`combines ${external ? "external" : "internal"} original and sidecar observ
       assert.equal(preflight.fileCount, 2);
       assert.ok(!JSON.stringify(preflight).includes(root));
       assert.ok(!JSON.stringify(preflight).includes("/immich"));
+      const collectPreview = (skipped = []) => collectOrganizationMovePreview(
+        targetConfig, postgres, "key", "3.3.5", album, { rootId: "fixture", segments: ["album"] },
+        26, skipped, undefined, (...args) => collectOrganizationAlbumTargetInspection(
+          ...args, async () => result, inspect, assetSnapshot, read
+        )
+      );
+      const preview = await collectPreview();
+      assert.equal(preview.checksPassed, true);
+      assert.equal(preview.requiredBytes, "26");
+      assert.equal(preview.activeFileCount, 2);
+      assert.equal(preview.assets[0].files[0].sourcePath, "/immich/photo.jpg");
+      assert.equal(preview.assets[0].files[0].targetPath, "/immich/album/photo.jpg");
+      assert.equal(preview.assets[0].files[0].sha256, result.fingerprints[0].sha256);
+      assert.equal((await collectPreview()).revision, preview.revision);
+      const skippedPreview = await collectPreview([asset]);
+      assert.equal(skippedPreview.snapshotId, preview.snapshotId);
+      assert.equal(skippedPreview.activeFileCount, 0);
+      assert.equal(skippedPreview.checksPassed, false);
+      assert.ok(!JSON.stringify(preview).includes(root));
       await assert.rejects(targetCheck(async () => ({
         ...(await assetSnapshot()), assets: [{ ...(await assetSnapshot()).assets[0], checksum: "ff" }]
       })), { statusCode: 409 });

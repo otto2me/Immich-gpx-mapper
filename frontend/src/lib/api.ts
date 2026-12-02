@@ -129,6 +129,19 @@ export type OrganizationAlbumTargetPreflight = {
   fileCount: number; plannedCollisionCount: number; occupiedTargetCount: number;
   libraryBlockers: Array<{ stepId: string; assetId: string; reasons: string[] }>;
 };
+export type OrganizationMovePreview = {
+  schemaVersion: 1; immichVersion: "3.3.5"; albumId: string;
+  selection: { rootId: string; segments: string[] }; snapshotId: string; revision: string;
+  observedAt: string; checksPassed: boolean; requiredBytes: string; availableBytes: string;
+  capacitySufficient: boolean; activeFileCount: number; skippedAssetIds: string[];
+  assets: Array<{
+    assetId: string; libraryId: string; livePhotoVideoId: string | null; skipped: boolean;
+    files: Array<{
+      stepId: string; kind: "original" | "sidecar"; sidecarId: string | null; isEdited: boolean;
+      sourcePath: string; targetPath: string; size: number; sha256: string; blockers: string[];
+    }>;
+  }>;
+};
 export type OrganizationAlbumAssetDetails = {
   albumId: string; assetCount: number; trashedCount: number; offlineCount: number;
   livePhotoCount: number; withoutLibraryCount: number;
@@ -161,6 +174,76 @@ function isSafeCount(value: unknown): value is number {
 
 function isString(value: unknown): value is string {
   return typeof value === "string";
+}
+
+export function parseOrganizationMovePreview(value: unknown, albumId: string): OrganizationMovePreview | null {
+  const invalid = () => new Error("Ungültige Antwort zur gespeicherten Move-Vorschau");
+  if (!isRecord(value) || !("preview" in value)) throw invalid();
+  const preview = value.preview;
+  if (preview === null) return null;
+  const uuid = (id: unknown): id is string => typeof id === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+  const hash = (item: unknown): item is string => typeof item === "string" && /^[0-9a-f]{64}$/.test(item);
+  const bytes = (item: unknown): item is string => typeof item === "string" && item.length <= 40 && /^(0|[1-9]\d*)$/.test(item);
+  const path = (item: unknown): item is string => typeof item === "string" && item.startsWith("/") &&
+    item.length > 1 && !item.includes("\0") && item.slice(1).split("/").every((part) => part && part !== "." && part !== "..");
+  const reasons = new Set(["target_library_missing", "target_library_ambiguous", "target_library_owner_mismatch",
+    "target_library_change", "target_internal_asset", "target_excluded", "target_unchanged", "target_occupied", "target_name_collision"]);
+  if (!isRecord(preview) || preview.schemaVersion !== 1 || preview.immichVersion !== "3.3.5" ||
+      preview.albumId !== albumId || !isRecord(preview.selection) || typeof preview.selection.rootId !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(preview.selection.rootId) || !Array.isArray(preview.selection.segments) ||
+      preview.selection.segments.length > 64 || !preview.selection.segments.every((part: unknown) =>
+        typeof part === "string" && part.length > 0 && part !== "." && part !== ".." && !part.includes("/") && !part.includes("\0")) ||
+      !hash(preview.snapshotId) || !hash(preview.revision) || typeof preview.observedAt !== "string" ||
+      !Number.isFinite(Date.parse(preview.observedAt)) || typeof preview.checksPassed !== "boolean" ||
+      !bytes(preview.requiredBytes) || !bytes(preview.availableBytes) || typeof preview.capacitySufficient !== "boolean" ||
+      !isSafeCount(preview.activeFileCount) || !Array.isArray(preview.skippedAssetIds) ||
+      !preview.skippedAssetIds.every(uuid) || !Array.isArray(preview.assets) || preview.assets.length === 0 ||
+      preview.assets.length > 1000) throw invalid();
+  const ids = new Set<string>();
+  const steps = new Set<string>();
+  const assets = preview.assets.map((asset: unknown): OrganizationMovePreview["assets"][number] => {
+    if (!isRecord(asset) || !uuid(asset.assetId) || ids.has(asset.assetId) || !uuid(asset.libraryId) ||
+        !(asset.livePhotoVideoId === null || uuid(asset.livePhotoVideoId)) || typeof asset.skipped !== "boolean" ||
+        !Array.isArray(asset.files) || asset.files.length === 0 || asset.files.length > 3) throw invalid();
+    ids.add(asset.assetId);
+    const files = asset.files.map((file: unknown): OrganizationMovePreview["assets"][number]["files"][number] => {
+      if (!isRecord(file) || typeof file.stepId !== "string" || steps.has(file.stepId) ||
+          (file.kind !== "original" && file.kind !== "sidecar") || typeof file.isEdited !== "boolean" ||
+          !path(file.sourcePath) || !path(file.targetPath) || !isSafeCount(file.size) || !hash(file.sha256) ||
+          !Array.isArray(file.blockers) || !file.blockers.every(isString) ||
+          !file.blockers.every((reason: string) => reasons.has(reason)) ||
+          new Set(file.blockers).size !== file.blockers.length) throw invalid();
+      if (file.kind === "original") {
+        if (file.stepId !== `original:${asset.assetId}` || file.sidecarId !== null || file.isEdited) throw invalid();
+      } else if (typeof file.sidecarId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(file.sidecarId) ||
+          file.stepId !== `sidecar:${file.sidecarId}`) throw invalid();
+      steps.add(file.stepId);
+      return { stepId: file.stepId, kind: file.kind, sidecarId: file.sidecarId, isEdited: file.isEdited,
+        sourcePath: file.sourcePath, targetPath: file.targetPath, size: file.size, sha256: file.sha256, blockers: [...file.blockers] };
+    });
+    if (files.filter((file) => file.kind === "original").length !== 1) throw invalid();
+    return { assetId: asset.assetId, libraryId: asset.libraryId, livePhotoVideoId: asset.livePhotoVideoId,
+      skipped: asset.skipped, files };
+  });
+  const skipped = assets.filter((asset) => asset.skipped).map((asset) => asset.assetId).sort();
+  const activeFiles = assets.filter((asset) => !asset.skipped).flatMap((asset) => asset.files);
+  const required = activeFiles.reduce((total, file) => total + BigInt(file.size), 0n);
+  const sufficient = BigInt(preview.availableBytes) >= required;
+  if (steps.size > 1000 || JSON.stringify(skipped) !== JSON.stringify(preview.skippedAssetIds) ||
+      preview.activeFileCount !== activeFiles.length || preview.requiredBytes !== required.toString() ||
+      preview.capacitySufficient !== sufficient ||
+      preview.checksPassed !== (activeFiles.length > 0 && sufficient && activeFiles.every((file) => !file.blockers.length)) ||
+      assets.some((asset) => asset.livePhotoVideoId !== null &&
+        !assets.some((pair) => pair.assetId === asset.livePhotoVideoId && pair.skipped === asset.skipped))) throw invalid();
+  return {
+    schemaVersion: 1, immichVersion: "3.3.5", albumId,
+    selection: { rootId: preview.selection.rootId, segments: [...preview.selection.segments] },
+    snapshotId: preview.snapshotId, revision: preview.revision, observedAt: preview.observedAt,
+    checksPassed: preview.checksPassed, requiredBytes: preview.requiredBytes, availableBytes: preview.availableBytes,
+    capacitySufficient: preview.capacitySufficient, activeFileCount: preview.activeFileCount,
+    skippedAssetIds: skipped, assets
+  };
 }
 
 export function parseOrganizationAlbumTargetPreflight(
@@ -539,6 +622,37 @@ export const api = {
         method: "POST", body: JSON.stringify({ rootId, segments })
       }), albumId, rootId, segments
     ),
+  organizationMovePreview: async (albumId: string) => parseOrganizationMovePreview(
+    await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`), albumId
+  ),
+  createOrganizationMovePreview: async (albumId: string, selection: { rootId: string; segments: string[] },
+    expectedRevision: string | null) => {
+    const stable = { rootId: selection.rootId, segments: [...selection.segments] };
+    const preview = parseOrganizationMovePreview(await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`, {
+      method: "POST", body: JSON.stringify({ ...stable, expectedRevision })
+    }), albumId);
+    if (!preview || preview.selection.rootId !== stable.rootId ||
+        JSON.stringify(preview.selection.segments) !== JSON.stringify(stable.segments) || preview.skippedAssetIds.length) {
+      throw new Error("Vorschau gehört nicht zur angeforderten neuen Zielauswahl");
+    }
+    return preview;
+  },
+  updateOrganizationMovePreview: async (albumId: string, expectedRevision: string, skippedAssetIds: string[]) => {
+    const stable = [...skippedAssetIds].sort();
+    const preview = parseOrganizationMovePreview(
+      await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`, {
+        method: "PUT", body: JSON.stringify({ expectedRevision, skippedAssetIds: stable })
+      }), albumId);
+    if (!preview || JSON.stringify(preview.skippedAssetIds) !== JSON.stringify(stable)) {
+      throw new Error("Vorschau enthält nicht die angeforderten Überspringen-Entscheidungen");
+    }
+    return preview;
+  },
+  deleteOrganizationMovePreview: async (albumId: string, expectedRevision: string) => parseOrganizationMovePreview(
+    await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`, {
+      method: "DELETE", body: JSON.stringify({ expectedRevision })
+    }), albumId
+  ),
   organizationAlbumOverlaps: async (albumIds: string[]) => parseOrganizationAlbumOverlaps(
     await request<unknown>("/api/admin/album-organization/album-overlaps", {
       method: "POST", body: JSON.stringify({ albumIds })

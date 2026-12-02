@@ -3,6 +3,7 @@
   import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationAlbumFileEvidence, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
   import OrganizationAlbumOverlaps from "./OrganizationAlbumOverlaps.svelte";
+  import OrganizationMovePreview from "./OrganizationMovePreview.svelte";
   import type { OrganizationAlbumTargetPreflight } from "./api.js";
 
   let { albumId, albumName }: { albumId: string; albumName: string } = $props();
@@ -114,7 +115,9 @@
       target_library_change: "Verschieben zwischen Bibliotheken wird in dieser Version nicht unterstützt",
       target_internal_asset: "Übergang eines verwalteten Uploads in eine externe Bibliothek ist noch nicht freigegeben",
       target_excluded: "Zieldatei wird durch ein Ausschlussmuster ignoriert",
-      target_unchanged: "Original liegt bereits am gewählten Ziel"
+      target_unchanged: "Original liegt bereits am gewählten Ziel",
+      target_occupied: "Zieldateiname bereits belegt",
+      target_name_collision: "Mehrere geplante Dateien mit demselben Zielnamen"
     };
     return labels[reason] ?? reason;
   }
@@ -319,7 +322,7 @@
   <OrganizationAlbumOverlaps {albumId} {albumName} />
   <section class="folders" aria-labelledby="folder-title">
     <h3 id="folder-title">Zielordner ansehen</h3>
-    <p>Nur freigegebene Ordner werden angezeigt. Die Auswahl ist vorläufig und wird nicht gespeichert; Vorschau, Schreibprüfung und Verschieben sind noch nicht verfügbar.</p>
+    <p>Nur freigegebene Ordner werden angezeigt. Die Auswahl bleibt zunächst vorläufig; erst die Dateivorschau unten speichert den gewählten Stand. Schreibprüfung und Verschieben sind noch nicht verfügbar.</p>
     {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
     {#if folderLoading}<p role="status">Ordner werden geladen ...</p>{/if}
     {#if roots && roots.length === 0}<p>Es sind keine Ordner freigegeben.</p>{/if}
@@ -378,6 +381,8 @@
     {/if}
     <p><button type="button" disabled={folderLoading || capacityLoading} onclick={loadRoots}>Freigaben erneut laden</button></p>
   </section>
+  <OrganizationMovePreview {albumId} selection={selected} reasonLabel={eligibilityReason}
+    disabled={folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} />
   <ul>
     <li><strong>Alben verschieben:</strong> Noch nicht verfügbar.</li>
     <li><strong>Ordner zu Alben:</strong> Noch nicht verfügbar.</li>

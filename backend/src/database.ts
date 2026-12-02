@@ -174,5 +174,14 @@ export async function openDatabase(config: AppConfig) {
   if (!albumColumns.some((column) => column.name === "metadata_json")) {
     database.exec("ALTER TABLE albums ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'");
   }
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS organization_previews (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      album_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      PRIMARY KEY (user_id, album_id)
+    );
+  `);
   return database;
 }

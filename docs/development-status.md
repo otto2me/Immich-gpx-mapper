@@ -148,6 +148,83 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
+### Lokaler Teilstand vom 02.12.2026: gespeicherte Dateivorschau
+
+Die bestehende Album-Zielvorprüfung ist intern in einen wiederverwendbaren
+Detail-Inspector und die unveränderte bisherige Zählerantwort aufgeteilt.
+Darauf baut eine neue einzelne Albumvorschau auf: Originale und referenzierte
+Sidecars mit Immich-Quell-/Zielpfaden, Größen, SHA-256, unveränderter Library
+und konkreten Datei-Blockern. Hostpfade und Secrets bleiben serverseitig.
+Die bestehende vollständige Quellevidenz ist Voraussetzung; blockierte
+Quellen können in dieser Teilvorschau noch nicht aufgelöst werden.
+
+Der Zielordner wird vor und nach der Vorschau mit sicheren Linux-Handles
+auf Verzeichnisidentität und Mount-ID geprüft. Der verfügbare Speicher
+wird lesend ermittelt und exakt mit der Summe aller nicht übersprungenen
+Original-/Sidecar-Bytes verglichen. Dies ist bewusst ein konservativer
+Kopierbedarf ohne Same-Filesystem-Abzug, ohne Backup-Reserve und ohne
+Quoten-/Schreibberechtigungsnachweis.
+
+Administratoren können ganze geprüfte Assets samt Sidecars ausdrücklich
+überspringen; Live-Photo-Paare müssen gemeinsam behandelt werden.
+Geplante Namenskollisionen werden für die verbleibenden Dateien erneut
+berechnet. Alle Assets übersprungen bedeutet kein Move-Plan, nicht Erfolg.
+Entscheidungen werden an einen SHA-256-Snapshot und die Vorschau-Version
+gebunden. Anwenden liest sämtliche Quellen und Ziele erneut, auch
+übersprungene Assets; geänderte Evidenz oder gleichzeitige Änderungen
+am gespeicherten Stand werden mit 409 abgewiesen. Freie Blöcke sind
+nicht Teil des Snapshot-Hashes, werden aber bei jeder Prüfung frisch
+bewertet. Nach Fehlern bleibt der alte gespeicherte Stand unverändert,
+wird aber nicht als aktueller Erfolg angezeigt.
+
+Neue Admin-API mit `GET/POST/PUT/DELETE` für
+`/api/admin/album-organization/albums/:albumId/preview`, jeweils `no-store`.
+POST berechnet einen neuen Stand und setzt Entscheidungen zurück; PUT
+wendet nur verifizierte Überspringen-Entscheidungen an; DELETE entfernt nur
+den eigenen Mapper-Stand mit passender Version. Das bestehende persönliche
+Key-, Versions-, Schema-, Operations- und Admin-Modell bleibt erhalten.
+Adminrolle, Key und Operationsstatus werden vor dem Speichern nochmals
+geprüft. Die vorhandenen Mapper-Schreib-/Backup-Sperren gelten auch für
+das Speichern und Verwerfen der Vorschau.
+
+Neue Tabelle `organization_previews` mit Benutzer-FK und einem aktuellen
+Stand je Konto/Album. AES-GCM verwendet den bestehenden Mapper-Key;
+der verschlüsselte Inhalt ist zusätzlich an Konto und Album gebunden.
+Grenzen: 100 Vorschau-Alben je Konto, 16 MiB Klartext je Stand.
+Optimistische Versionsprüfung und Speichern erfolgen atomar in SQLite.
+Wiederöffnen der Datenbank, Kontentrennung, Löschkaskade, beschädigte
+Verschlüsselung und exakt die Speichergrenzen sind getestet.
+Mapper-Backup/-Restore berücksichtigt die Tabelle und prüft importierte
+Vorschauen mit dem gesicherten Key. Ältere Sicherungen ohne diese Tabelle
+bleiben importierbar und entfernen aktuelle Vorschauen. Die gespeicherten
+Vorschauen gelten nach einem Restore weiterhin nur als alte Momentaufnahmen.
+
+Die Album-UI zeigt den eigenen gespeicherten Stand auch nach Neuladen,
+kennzeichnet ihn dann als nicht erneut geprüft und sperrt Entscheidungen
+bei abweichender Ordnerauswahl. Ungespeicherte Checkbox-Änderungen,
+Fehler und verspätete Antworten werden getrennt behandelt.
+56 gezielte Linux-Tests als Nicht-Root bestanden (0 übersprungen), darunter
+echte synthetische Original-/Sidecar-Fingerprints, Kapazitätsgrenzen,
+Konfliktauflösung, API-Kontentrennung, konkurrierende Speicherungen,
+Adminentzug während der Prüfung, Backup-/Restore-Kompatibilität und
+Ablehnung beschädigter verschlüsselter Vorschauen vor einem Restore.
+Frontend-/Backend-Build erfolgreich. Ein zusätzlicher strikter
+TypeScript-Abgleich der Frontend-API gegen HEAD zeigte keine neuen
+Diagnosen; die bereits bestehende Diagnose zu `value.counts` bleibt
+unverändert und wurde nicht fachfremd korrigiert.
+
+Isolierte Browserproben mit echter Admin-API/SQLite-Speicherung und
+synthetisch injizierter Quellevidenz bestätigten Desktop (1440 x 1000),
+schmale Darstellung ohne horizontalen Überlauf, Tastaturbedienung,
+Konflikt -> Überspringen -> konfliktfreier Stand, Reload,
+Ablehnung geänderter Quellen, alte Antworten bei Ordnerwechsel,
+komplett übersprungene Auswahl und Verwerfen des gespeicherten Standes.
+Temporärer Container und Testdatei wurden nach den Proben entfernt.
+Diese neue Dateivorschau ist noch nicht deployed. Die produktive
+Zielvorprüfung bleibt unverändert; keine Moves, Scans oder Immich-Schreibzugriffe.
+Mehralbum-Zielkonflikte, Quellen-Skip-Workflow und die ausführbare
+Gesamtplanung mit Wartung, Backup und Journal bleiben offen.
+
 Die interne Konfliktberechnung verlangt für eine Entscheidung inzwischen
 den vollständigen angezeigten Stand der Ziel- und Albumzuordnungen. Werden
 bei einer erneuten Berechnung andere Zuordnungen geliefert, wird die

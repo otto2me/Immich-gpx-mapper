@@ -121,6 +121,19 @@ export async function getOrganizationFolderCapacity(
   });
 }
 
+export async function inspectOrganizationPreviewFolder(
+  roots: readonly OrganizationRoot[], rootId: string, segments: readonly string[]
+): Promise<{ identity: OrganizationDirectoryIdentity; availableBytes: string }> {
+  return withOrganizationFolder(roots, rootId, [...segments], async (directory) => {
+    const before = await inspectOrganizationDirectoryIdentity(directory);
+    const capacity = await inspectOrganizationCapacity(directory, 0n);
+    const identity = await inspectOrganizationDirectoryIdentity(directory);
+    if (compareOrganizationDirectoryIdentities(before, identity) !== "matching_identity" ||
+        before.mountId !== identity.mountId) throw new Error("Vorschau-Zielverzeichnis wurde verändert");
+    return { identity, availableBytes: capacity.availableBytes.toString() };
+  });
+}
+
 export async function observeOrganizationFolderTargets(
   roots: readonly OrganizationRoot[], rootId: unknown, segments: unknown, names: readonly string[]
 ): Promise<TargetNameObservation[]> {

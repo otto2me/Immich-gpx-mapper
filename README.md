@@ -229,6 +229,42 @@ Ein Auswahlwechsel verwirft die Anzeige und verspätete Antworten.
 Das Ergebnis ist eine Momentaufnahme ohne Reservierung, keine vollständige
 Move-Vorschau oder Freigabe für Schreiben, Scans, Backup oder Wiederherstellung.
 
+Unter **Dateivorschau und Konfliktauflösung** kann anschließend eine
+Vorschau für das geöffnete Album berechnet und **im Mapper** gespeichert
+werden. Sie zeigt pro Original und referenziertem Sidecar die Immich-Quell-/
+Zielpfade, Bytezahl, SHA-256 und erkannte Zielkonflikte. Hostpfade und
+Zugangsdaten werden nicht ausgegeben. Die Bibliothek und der Eigentümer
+bleiben unverändert. Alle Quellen müssen die bestehende Evidenzprüfung
+bestehen; blockierte Quellen verhindern diese Vorschau.
+
+Namenskonflikte lassen sich durch ausdrückliches Überspringen ganzer
+Assets einschließlich aller Sidecars auflösen. Live-Photo-Paare werden
+gemeinsam behandelt. Die Entscheidung wird erst mit **Überspringen-Auswahl
+erneut prüfen und speichern** übernommen. Dabei werden Quellen und Ziele
+erneut gelesen; geänderte Evidenz oder eine zwischenzeitlich geänderte
+Vorschau-Version führt zum Fehler. Eine komplett übersprungene Auswahl
+ergibt keinen Move-Plan. **Neu berechnen** setzt Entscheidungen zurück.
+
+Der konservative Kopierbedarf enthält alle nicht übersprungenen Originale
+und Sidecars, auch bei möglichen Umbenennungen im selben Dateisystem.
+Er wird mit dem laut Dateisystem verfügbaren Platz verglichen; Quotas,
+Backup-Platz, Schreibrechte und spätere Änderungen bleiben unbestätigt.
+Gespeicherte Vorschauen sind ausdrücklich alte Momentaufnahmen, keine
+Reservierung oder Ausführungsfreigabe.
+
+Je Konto und Album bleibt ein aktueller Vorschau-Stand verschlüsselt in
+der Mapper-Datenbank erhalten (höchstens 100 Alben je Konto, 16 MiB
+unverschlüsselter Inhalt je Stand). **Gespeicherte Vorschau verwerfen**
+entfernt nur diesen Mapper-Stand, keine Medien oder Immich-Daten.
+Die vorhandene Mapper-Sicherung enthält Vorschauen und Verschlüsselungskey;
+beim Restore älterer Sicherungen ohne Vorschautabelle bleiben keine
+Vorschauen aus dem vorherigen Mapper-Zustand übrig. Ein Restore macht eine
+Vorschau nicht wieder aktuell. Sicherungen mit Vorschautabelle benötigen
+zum Restore eine Programmversion mit Vorschau-Unterstützung; ältere
+Versionen akzeptieren diese Tabelle nicht.
+Mehralbum-Zielentscheidungen und eine
+ausführbare Gesamtplanung fehlen weiterhin; es gibt keinen Move-Start.
+
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig
 50 GB, einstellbar von 1 bis 200 GB. Das Limit umfasst Originale und Sidecars
 zusammen; die spätere Vorschau muss bei Überschreitung vollständig abbrechen.

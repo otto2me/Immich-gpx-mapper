@@ -12,6 +12,9 @@ import { OrganizationOperations } from "../dist/organization-operations.js";
 import { defaultSettings, readSettings, writeSettings } from "../dist/settings.js";
 import { loadEncryptionKey } from "../dist/crypto.js";
 import { testConfig } from "./support.mjs";
+import { buildOrganizationMovePreview } from "../dist/organization-move-preview.js";
+import { readOrganizationMovePreview, saveOrganizationMovePreview } from "../dist/organization-preview-store.js";
+import { previewFixture, albumId, assetId } from "./organization-preview-fixture.mjs";
 
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), "mapper-backup-"));
@@ -67,6 +70,48 @@ test("retention deletes only named mapper archives and write locks block competi
     assert.equal((await manager.list()).length, 2);
     assert.equal(await readFile(join(backupDir, "unrelated.zip"), "utf8"), "leave me");
     await assert.rejects(manager.archivePath("../unrelated.zip"));
+  });
+});
+
+test("restores encrypted previews with their account/key and accepts older backups without preview tables", async () => {
+  await fixture(async ({ dataDir, config, database, manager }) => {
+    const key = await loadEncryptionKey(dataDir);
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const { inspection, folder } = previewFixture();
+    const preview = buildOrganizationMovePreview(inspection, folder);
+    saveOrganizationMovePreview(database, key, "admin", preview, null);
+    const saved = await manager.create();
+    const changed = buildOrganizationMovePreview(inspection, folder, [assetId]);
+    saveOrganizationMovePreview(database, key, "admin", changed, preview.revision);
+    await manager.restore(await manager.archivePath(saved.name), config.backupPassphrase);
+    assert.deepEqual(readOrganizationMovePreview(database, await loadEncryptionKey(dataDir), "admin", albumId), preview);
+    database.exec("DROP TABLE organization_previews");
+    const older = await manager.create();
+    database.exec(`CREATE TABLE organization_previews (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, album_id TEXT NOT NULL,
+      revision TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id, album_id))`);
+    saveOrganizationMovePreview(database, key, "admin", preview, null);
+    await manager.restore(await manager.archivePath(older.name), config.backupPassphrase);
+    assert.equal(readOrganizationMovePreview(database, key, "admin", albumId), null);
+    assert.equal(database.prepare("SELECT role FROM users WHERE id = 'admin'").get().role, "admin");
+  });
+});
+
+test("rejects a backup with corrupted encrypted preview data before altering current Mapper state", async () => {
+  await fixture(async ({ dataDir, config, database, manager }) => {
+    const key = await loadEncryptionKey(dataDir);
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const { inspection, folder } = previewFixture();
+    const preview = buildOrganizationMovePreview(inspection, folder);
+    saveOrganizationMovePreview(database, key, "admin", preview, null);
+    database.prepare("UPDATE organization_previews SET payload = 'corrupt'").run();
+    const corrupted = await manager.create();
+    saveOrganizationMovePreview(database, key, "admin", preview, preview.revision);
+    await assert.rejects(manager.restore(await manager.archivePath(corrupted.name), config.backupPassphrase),
+      /Vorschau konnte nicht sicher gelesen/);
+    assert.deepEqual(readOrganizationMovePreview(database, key, "admin", albumId), preview);
+    assert.equal((await manager.list()).length, 1);
+    assert.equal(manager.status().operation, null);
   });
 });
 

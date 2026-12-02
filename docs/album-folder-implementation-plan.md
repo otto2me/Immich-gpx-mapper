@@ -1734,9 +1734,26 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    innerhalb derselben externen Library; auch ein Wechsel zwischen Libraries
    desselben Eigentümers bleibt gesperrt. Eigentümerwechsel und interne
    Upload-Konvertierung gehören ebenfalls nicht zum freigegebenen Umfang.
-   Als Nächstes die begrenzte Zielvorprüfung in eine
-   reproduzierbare, persistierte Gesamtvorschau mit Konfliktauflösung
-   überführen; kein Live-Start aus dem aktuellen Teilergebnis.
+   Die nächste lokale Teilstufe ist inzwischen implementiert:
+   versionierte, verschlüsselt gespeicherte Dateivorschau für ein Album,
+   mit Original-/Sidecar-Pfaden, Größen, SHA-256, konservativem
+   Kapazitätsvergleich und explizitem Überspringen ganzer geprüfter Assets.
+   Live-Photo-Paare werden gemeinsam behandelt; Namenskollisionen werden
+   nach Entscheidungen neu berechnet. Entscheidungen werden nur nach
+   erneutem Lesen aller Quellen/Ziele und passendem Snapshot/Versionsstand
+   gespeichert. Ein leeres Restprogramm ist keine Move-Freigabe.
+   Eigene Vorschauen sind nach Neuladen als alte Momentaufnahmen sichtbar,
+   können aber gezielt verworfen werden. Die bestehende Mapper-
+   Sicherungs-/Restore-Logik ist einschließlich älterer Sicherungen
+   ohne Vorschautabelle angebunden.
+   Frontend-/Backend-Build, 56 gezielte Linux-Tests als Nicht-Root und
+   isolierte Desktop-/Tastatur-/Fehler-/Reload-Proben bestanden.
+   Diese Dateivorschau ist noch nicht deployed; vor einem Live-Test ist
+   eine neue Freigabe für Mapper-Update und lokale Vorschau-Speicherung
+   am synthetischen Testalbum einzuholen.
+   Danach Mehralbum-Zielkonflikte und den Quellen-Skip-Workflow in
+   eine reproduzierbare Gesamtvorschau überführen. Kein Live-Start
+   aus dem aktuellen Teilergebnis.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen

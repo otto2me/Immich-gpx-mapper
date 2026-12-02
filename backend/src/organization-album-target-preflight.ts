@@ -9,7 +9,7 @@ import { verifyOrganizationAlbumSnapshotMarker } from "./organization-album-snap
 import { normalizeOrganizationSidecarReferences } from "./organization-sidecar-references.js";
 import { collectPostgresSidecarReferences } from "./organization-postgres-sidecars.js";
 
-export async function collectOrganizationAlbumTargetPreflight(
+export async function collectOrganizationAlbumTargetInspection(
   config: AppConfig, postgres: OrganizationPostgresConfig, apiKey: string, version: string,
   albumId: string, selection: { rootId: string; segments: string[] }, maxBytes: number, signal?: AbortSignal,
   collectEvidence = collectOrganizationAlbumFileEvidence,
@@ -18,10 +18,10 @@ export async function collectOrganizationAlbumTargetPreflight(
   readSidecars = collectPostgresSidecarReferences
 ) {
   const stable = structuredClone({ selection, roots: config.organizationRoots, mappings: config.organizationSourceMappings });
-  const evidence = await collectEvidence(
+  const evidence = structuredClone(await collectEvidence(
     config, postgres, apiKey, version, [{ albumId, targetId: "target" }],
     stable.roots, stable.mappings, maxBytes, [], signal
-  );
+  ));
   if (!evidence.eligibility.ready || evidence.eligibility.partial || evidence.assets.length === 0) {
     throw Object.assign(new Error("Zielprüfung benötigt ein nicht leeres Album ohne blockierte oder übersprungene Assets"),
       { statusCode: 409 });
@@ -57,8 +57,15 @@ export async function collectOrganizationAlbumTargetPreflight(
   }
   for (const album of evidence.albums) await verifyOrganizationAlbumSnapshotMarker(config, apiKey, album, signal);
   signal?.throwIfAborted();
+  return { albumId, selection: stable.selection, evidence, files, result };
+}
+
+export async function collectOrganizationAlbumTargetPreflight(
+  ...args: Parameters<typeof collectOrganizationAlbumTargetInspection>
+) {
+  const { albumId, selection, files, result } = await collectOrganizationAlbumTargetInspection(...args);
   return {
-    albumId, selection: stable.selection, checksPassed: result.checksPassed,
+    albumId, selection, checksPassed: result.checksPassed,
     fileCount: files.length, plannedCollisionCount: result.targets.plannedCollisions.length,
     occupiedTargetCount: result.targets.occupiedTargets.length,
     libraryBlockers: result.libraryInspection.files.filter((file) => file.reasons.length > 0)

@@ -564,6 +564,19 @@ und die Umwandlung interner Uploads sind nicht Teil dieses Umfangs.
 Die Vorprüfung muss solche Ziele ausdrücklich blockieren, nicht
 stillschweigend konvertieren oder einem anderen Eigentümer zuordnen.
 
+Die aktuelle einzelne Album-Dateivorschau wird getrennt vom Operationsjournal
+als verschlüsselter, versionierter Mapper-Stand je Benutzer und Album
+gespeichert. Sie enthält Immich-Pfade, Datei-Fingerprints und explizite
+Überspringen-Entscheidungen, aber keine Ausführungsfreigabe.
+Entscheidungen erfordern erneute Quelle-/Zielprüfungen und einen passenden
+Snapshot- sowie gespeicherten Versionsstand; konkurrierende Änderungen
+werden abgewiesen. Gespeicherte Vorschauen nach Neuladen oder Mapper-Restore
+sind alte Momentaufnahmen. Backup und Restore übernehmen Vorschauen und
+den bestehenden Verschlüsselungskey gemeinsam; ältere Sicherungen ohne
+Vorschautabelle verwerfen den aktuellen Vorschau-Bestand.
+Ein späterer ausführbarer Gesamtplan muss zusätzlich Mehralbum-Konflikte,
+Wartung, tatsächliche Schreibprüfung, Backup und Recovery-Gates abdecken.
+
 Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares
 Operationsjournal angelegt. Es enthält mindestens eine Operations-ID,
 Initiator, Zeit, Ziel und pro Asset dessen ID, alten und neuen Pfad, alte und

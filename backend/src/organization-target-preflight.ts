@@ -36,6 +36,6 @@ export async function inspectOrganizationTargetPreflight(
   signal?.throwIfAborted();
   return {
     checksPassed: libraryInspection.ready && targets.plannedCollisions.length === 0 && targets.occupiedTargets.length === 0,
-    targets, libraryInspection
+    targets, libraryInspection, libraries
   };
 }

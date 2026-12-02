@@ -11,11 +11,12 @@ import { open as openZip, type Entry, type ZipFile } from "yauzl";
 import type { AppConfig } from "./config.js";
 import { readSettings, validateSettings } from "./settings.js";
 import type { OrganizationOperationKind, OrganizationOperations } from "./organization-operations.js";
+import { readOrganizationMovePreview } from "./organization-preview-store.js";
 
 const archivePattern = /^mapper-(backup|safety)-\d{8}T\d{9}Z-[a-f0-9-]{36}\.zip$/;
 const maxExtractedBytes = 4 * 1024 * 1024 * 1024;
 const maxArchiveEntries = 20000;
-const tables = ["app_settings", "tours", "comments", "reports", "report_shares", "users", "albums", "album_grants"];
+const tables = ["app_settings", "tours", "comments", "reports", "report_shares", "users", "albums", "album_grants", "organization_previews"];
 type ArchiveFile = { path: string; size: number; sha256: string };
 type Manifest = { format: string; version: number; createdAt: string; files: ArchiveFile[] };
 type BackupState = { dirty: boolean; lastBackupAt: string | null; lastBackupName: string | null; lastError: string | null };
@@ -354,10 +355,19 @@ export class BackupManager {
       if (!check || Object.values(check)[0] !== "ok" || source.prepare("PRAGMA foreign_key_check").all().length) failure("Sicherungsdatenbank ist beschädigt");
       const schema = source.prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all() as Array<{ name: string; type: string }>;
       if (schema.some((item) => item.type === "trigger" || item.type === "view" || item.type === "table" && !tables.includes(item.name))) failure("Unbekanntes Datenbankschema");
+      const importedTables = tables.filter((table) => schema.some((item) => item.type === "table" && item.name === table));
       for (const table of tables) {
+        if (table === "organization_previews" && !importedTables.includes(table)) continue;
         const current = this.database.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
         const imported = source.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name);
         if (JSON.stringify(current) !== JSON.stringify(imported)) failure("Sicherung passt nicht zu dieser Programmversion");
+      }
+      if (importedTables.includes("organization_previews")) {
+        const restoredKey = await readFile(restoredKeyPath);
+        for (const row of source.prepare("SELECT user_id, album_id FROM organization_previews").all()) {
+          if (typeof row.user_id !== "string" || typeof row.album_id !== "string") failure("Ungültige gespeicherte Vorschau in der Sicherung");
+          readOrganizationMovePreview(source, restoredKey, row.user_id, row.album_id);
+        }
       }
       const settings = source.prepare("SELECT value FROM app_settings WHERE key = 'settings'").get() as { value: string } | undefined;
       if (settings) validateSettings(JSON.parse(settings.value));
@@ -371,7 +381,7 @@ export class BackupManager {
       this.database.prepare("ATTACH DATABASE ? AS restored").run(join(work, "mapper.sqlite")); attached = true;
       this.database.exec("BEGIN IMMEDIATE"); transaction = true;
       for (const table of [...tables].reverse()) this.database.exec(`DELETE FROM main.${table}`);
-      for (const table of tables) this.database.exec(`INSERT INTO main.${table} SELECT * FROM restored.${table}`);
+      for (const table of importedTables) this.database.exec(`INSERT INTO main.${table} SELECT * FROM restored.${table}`);
       if (this.database.prepare("PRAGMA main.foreign_key_check").all().length) failure("Wiederhergestellte Beziehungen sind ungültig");
       await mkdir(join(work, "uploads"), { recursive: true });
       const targets = [

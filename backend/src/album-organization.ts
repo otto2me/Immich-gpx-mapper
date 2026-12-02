@@ -15,6 +15,8 @@ import { inspectOrganizationPostgresSchema } from "./organization-postgres-schem
 import { collectOrganizationAlbumFileEvidence } from "./organization-album-file-evidence.js";
 import { readSettings } from "./settings.js";
 import { collectOrganizationAlbumTargetPreflight } from "./organization-album-target-preflight.js";
+import { collectOrganizationMovePreview } from "./organization-move-preview.js";
+import { readOrganizationMovePreview, saveOrganizationMovePreview, deleteOrganizationMovePreview } from "./organization-preview-store.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -63,7 +65,8 @@ export function registerAlbumOrganizationRoutes(
   inspectTools = inspectPostgresTools,
   inspectSchema = inspectOrganizationPostgresSchema,
   collectFileEvidence = collectOrganizationAlbumFileEvidence,
-  collectTargetPreflight = collectOrganizationAlbumTargetPreflight
+  collectTargetPreflight = collectOrganizationAlbumTargetPreflight,
+  collectPreview = collectOrganizationMovePreview
 ) {
   app.get("/api/admin/album-organization/folder-roots", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
@@ -280,6 +283,103 @@ export function registerAlbumOrganizationRoutes(
       );
     });
   });
+
+  app.get<{ Params: { albumId: string } }>("/api/admin/album-organization/albums/:albumId/preview", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    if (!isOrganizationUuid(request.params.albumId)) return reply.code(400).send({ message: "Ungültige Albumkennung" });
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    return { preview: readOrganizationMovePreview(database, encryptionKey, user.id, request.params.albumId) };
+  });
+
+  app.delete<{ Params: { albumId: string } }>("/api/admin/album-organization/albums/:albumId/preview", {
+    bodyLimit: 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!isOrganizationUuid(request.params.albumId) || !body || typeof body !== "object" ||
+        !("expectedRevision" in body) || typeof body.expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(body.expectedRevision)) {
+      return reply.code(400).send({ message: "Ungültige Vorschau-Version" });
+    }
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    deleteOrganizationMovePreview(database, user.id, request.params.albumId, body.expectedRevision);
+    return { preview: null };
+  });
+
+  for (const method of ["POST", "PUT"] as const) {
+    app.route<{ Params: { albumId: string } }>({
+      method, url: "/api/admin/album-organization/albums/:albumId/preview", bodyLimit: 65536,
+      onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+      preHandler: async (request, reply) => requireAdmin(database, request, reply),
+      handler: async (request, reply) => {
+        const body = request.body;
+        if (!isOrganizationUuid(request.params.albumId) || !body || typeof body !== "object" ||
+            !("expectedRevision" in body) || !(body.expectedRevision === null ||
+              typeof body.expectedRevision === "string" && /^[0-9a-f]{64}$/.test(body.expectedRevision))) {
+          return reply.code(400).send({ message: "Ungültige Vorschau-Version" });
+        }
+        const user = getSession(request);
+        if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+        const current = readOrganizationMovePreview(database, encryptionKey, user.id, request.params.albumId);
+        if ((current?.revision ?? null) !== body.expectedRevision) {
+          return reply.code(409).send({ message: "Gespeicherte Vorschau wurde geändert; bitte erneut laden" });
+        }
+        let selection: { rootId: string; segments: string[] };
+        let skippedAssetIds: string[] = [];
+        if (method === "POST") {
+          if (!("rootId" in body) || typeof body.rootId !== "string" ||
+              !config.organizationRoots.some((root) => root.id === body.rootId) ||
+              !("segments" in body) || !Array.isArray(body.segments) || body.segments.length > 64 ||
+              !body.segments.every((segment: unknown): segment is string => typeof segment === "string" &&
+                segment.length > 0 && segment !== "." && segment !== ".." && !segment.includes("/") && !segment.includes("\0"))) {
+            return reply.code(400).send({ message: "Ungültige Vorschau-Zielauswahl" });
+          }
+          selection = { rootId: body.rootId, segments: [...body.segments] };
+        } else {
+          if (!current || !("skippedAssetIds" in body) || !Array.isArray(body.skippedAssetIds) ||
+              body.skippedAssetIds.length > current.assets.length || !body.skippedAssetIds.every(isOrganizationUuid) ||
+              new Set(body.skippedAssetIds).size !== body.skippedAssetIds.length ||
+              body.skippedAssetIds.some((id: string) => !current.assets.some((asset) => asset.assetId === id))) {
+            return reply.code(400).send({ message: "Ungültige Vorschau-Entscheidungen" });
+          }
+          selection = structuredClone(current.selection);
+          skippedAssetIds = [...body.skippedAssetIds];
+        }
+        if (!config.organizationPostgres || !config.organizationSourceMappings.length) {
+          return reply.code(503).send({ message: "PostgreSQL-Verbindung oder Quellpfadzuordnungen sind nicht konfiguriert" });
+        }
+        if (operations.unresolved()) return reply.code(409).send({ message: "Vorschau gesperrt: Ein Organisationsvorgang ist ungelöst" });
+        const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+        if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+        const postgres = config.organizationPostgres;
+        const expectedRevision = body.expectedRevision;
+        const maxBytes = readSettings(database).organizationPreviewMaxGb * 1_000_000_000;
+        return withOrganizationReadDeadline(async (signal) => {
+          const version = await requireOrganizationVersion(config, apiKey, signal);
+          await inspectSchema(postgres, version, signal);
+          const preview = await collectPreview(
+            config, postgres, apiKey, version, request.params.albumId, selection, maxBytes, skippedAssetIds, signal
+          );
+          if (method === "PUT" && current && preview.snapshotId !== current.snapshotId) {
+            throw Object.assign(new Error("Quellen oder Ziele haben sich geändert; Vorschau neu berechnen und Entscheidungen erneut treffen"),
+              { statusCode: 409 });
+          }
+          signal.throwIfAborted();
+          requireAdmin(database, request, reply);
+          if (reply.sent) return reply;
+          if (operations.unresolved() || getImmichApiKey(database, user.id, encryptionKey) !== apiKey) {
+            return reply.code(409).send({ message: "Operationsstatus oder persönlicher Key wurde während der Vorschau geändert" });
+          }
+          saveOrganizationMovePreview(database, encryptionKey, user.id, preview, expectedRevision);
+          return { preview };
+        });
+      }
+    });
+  }
 
   app.get("/api/admin/album-organization/status", {
     preHandler: async (request, reply) => requireAdmin(database, request, reply)
