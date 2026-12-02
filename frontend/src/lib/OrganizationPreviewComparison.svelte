@@ -15,6 +15,7 @@
   let choices = $state<Record<string, string>>({});
   let savedPlan = $state<OrganizationPlan | null>(null);
   let planLoaded = $state(false);
+  let confirmedSources = $state(false);
   const decisions = $derived.by((): OrganizationGlobalDecision[] => result?.conflicts.flatMap((conflict) => {
     const choice = choices[conflict.assetId];
     if (!choice) return [];
@@ -22,7 +23,9 @@
     return [choice === "skip" ? { ...base, action: "skip" as const } :
       { ...base, action: "move" as const, targetId: choice.slice("target:".length) }];
   }) ?? []);
-  const pendingChoices = $derived(JSON.stringify(decisions) !== JSON.stringify(result?.resolution?.decisions ?? []));
+  const sourceConfirmations = $derived(confirmedSources ? result?.sourceExclusions?.map((source) => source.assetId) ?? [] : []);
+  const pendingChoices = $derived(JSON.stringify(decisions) !== JSON.stringify(result?.resolution?.decisions ?? []) ||
+    JSON.stringify(sourceConfirmations) !== JSON.stringify(result?.resolution?.confirmedSourceExclusions ?? []));
 
   function reset() {
     requestId++;
@@ -33,18 +36,20 @@
     error = "";
     busy = false;
     choices = {};
+    confirmedSources = false;
     savedPlan = null;
     planLoaded = false;
   }
   $effect(() => { void preview.albumId; void preview.revision; untrack(reset); });
   $effect(() => () => { requestId++; });
 
-  async function run(action: "albums" | "previews" | "compare" | "resolve" | "save" | "delete") {
+  async function run(action: "albums" | "previews" | "compare" | "resolve" | "save" | "delete" | "refresh-sources") {
     const request = ++requestId;
     const ids = [...selected];
     const references = loaded?.map((item) => ({ albumId: item.albumId, expectedRevision: item.revision }));
-    const checkedChoices = (action === "resolve" || action === "save") && result ? {
-      expectedComparisonId: result.comparisonId, decisions: $state.snapshot(decisions)
+    const checkedChoices = (action === "resolve" || action === "save" || action === "refresh-sources") && result ? {
+      expectedComparisonId: result.comparisonId, decisions: action === "refresh-sources" ? [] : $state.snapshot(decisions),
+      ...(result.sourceExclusions?.length ? { confirmedSourceExclusions: [...sourceConfirmations] } : {})
     } : undefined;
     const stored = savedPlan;
     busy = true;
@@ -94,10 +99,13 @@
           }
           return;
         }
-        const comparison = await api.organizationPreviewComparison(references, checkedChoices);
+        const comparison = action === "refresh-sources" && checkedChoices ?
+          await api.refreshOrganizationSourceExclusions(references, checkedChoices) :
+          await api.organizationPreviewComparison(references, checkedChoices);
         if (request === requestId) {
           result = comparison;
-          if (action === "compare") choices = {};
+          if (action === "compare") { choices = {}; confirmedSources = false; }
+          if (action === "refresh-sources") { loaded = comparison.previews; choices = {}; confirmedSources = true; }
         }
       }
     } catch (reason) {
@@ -105,6 +113,7 @@
         error = reason instanceof Error ? reason.message : "Albumvorschau-Vergleich fehlgeschlagen";
         loaded = null;
         choices = {};
+        confirmedSources = false;
         savedPlan = null;
         planLoaded = false;
       }
@@ -118,6 +127,7 @@
     result = null;
     error = "";
     choices = {};
+    confirmedSources = false;
     savedPlan = null;
     planLoaded = false;
   }
@@ -125,6 +135,8 @@
     if (!savedPlan || !result || savedPlan.comparison.comparisonId !== result.comparisonId) return;
     choices = Object.fromEntries(savedPlan.resolution.decisions.map((decision) =>
       [decision.assetId, decision.action === "skip" ? "skip" : "target:" + decision.targetId]));
+    confirmedSources = !!savedPlan.comparison.sourceExclusions?.length &&
+      savedPlan.comparison.sourceExclusions.every((source) => savedPlan.resolution.confirmedSourceExclusions?.includes(source.assetId));
     result = { ...result, resolution: undefined };
   }
   function choose(assetId: string, value: string) {
@@ -218,8 +230,41 @@
     {:else}<p>Für diese Albumauswahl ist noch kein Gesamtentwurf gespeichert.</p>{/if}
   {/if}
   {#if result}
-    {#if result.filesystemChecked}
-      <p>Originale, Sidecars und Zielverzeichnisse wurden anhand der beobachteten Dateisystemidentitäten zwischen Alben verglichen.
+    {#if result.sourceExclusions?.length}
+      <article>
+        <h5>Quell-Ausschlüsse global klären</h5>
+        <p>Diese Quellen oder ihre Live-Photo-Partner sind in mindestens einer Vorschau ausgeschlossen.
+          Sie werden bis zur Klärung nicht eingeplant; dies ist keine automatische globale Skip-Entscheidung.
+          Auch eine andere Albumvorschau darf sie nicht stillschweigend wieder einplanen.</p>
+        <ul>{#each result.sourceExclusions as source (source.assetId)}
+          <li><code>{source.assetId}</code> · betroffen: {source.albumIds.map(name).join(" / ")}
+            · lokal ausgeschlossen: {source.excludedAlbumIds.map(name).join(" / ") || "Live-Photo-Partner"}
+            {#if source.excludedAlbumIds.length !== source.albumIds.length}
+              <strong> – widersprüchliche Quell-Auswahl</strong>
+            {/if}
+          </li>
+        {/each}</ul>
+        <label><input type="checkbox" checked={confirmedSources} disabled={busy || disabled}
+          onchange={(event) => { confirmedSources = event.currentTarget.checked; }} />
+          Alle aufgeführten Quellen samt Live-Photo-Partnern ausdrücklich für alle ausgewählten Alben ausschließen</label>
+        <p>Alternativ betroffene Einzelvorschauen ohne Quell-Ausschlüsse neu berechnen. Ein Einschluss kann hier keine fehlende
+          Datei-Evidenz ersetzen. Ausschlüsse bleiben ungeprüft, ohne Dateiplan oder Kapazitätsnachweis.
+          Nach einer Auswahländerung erneut lesend prüfen.</p>
+        {#if result.sourceExclusionsRequireRefresh}
+          <p class="warning" role="status">Widersprüchliche gespeicherte Momentaufnahmen, noch nicht erneut dateigeprüft.
+            Bestätigung allein genügt nicht: Alle ausgewählten Einzelvorschauen werden neu berechnet und nur gemeinsam
+            gespeichert. Veränderte oder geheilte Quellgründe brechen dies ohne Speicherung ab.</p>
+          <button type="button" disabled={busy || disabled || !confirmedSources} onclick={() => run("refresh-sources")}>
+            Quell-Ausschlüsse global übernehmen und alle ausgewählten Vorschauen neu berechnen und speichern
+          </button>
+        {/if}
+      </article>
+    {/if}
+    {#if result.sourceExclusionsRequireRefresh}
+      <p class="warning">Die folgenden Zuordnungen stammen aus gespeicherten Ständen, nicht aus einer aktuellen Dateiprüfung.</p>
+    {:else if result.filesystemChecked}
+      <p>Die dateigeprüften Originale, Sidecars und Zielverzeichnisse wurden anhand der beobachteten Dateisystemidentitäten zwischen Alben verglichen.
+        Ungeprüfte Quell-Ausschlüsse sind von dieser Aussage ausgenommen.
         Unterschiedliche Pfade mit gleicher Identität werden nicht automatisch zusammengeführt.
         Getrennte NFS-Exporte oder Gerätekennungen können Aliase verbergen; dies ist kein vollständiger Alias-Ausschluss und keine Move-Freigabe.</p>
     {:else}
@@ -245,13 +290,21 @@
     {#if result.conflicts.length}
       <p>Keine automatische Zielwahl. Live-Photo-Paare benötigen dasselbe Ziel oder gemeinsames Überspringen.
         Die Auswahl wird bei Konfliktpartnern soweit möglich gemeinsam gesetzt und serverseitig erneut geprüft.</p>
-      <button type="button" disabled={busy || disabled || (!pendingChoices && !!result.resolution)} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
+      <button type="button" disabled={busy || disabled || !!result.sourceExclusionsRequireRefresh || (!pendingChoices && !!result.resolution)} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
       {#if pendingChoices}<p class="warning" role="status">Globale Entscheidungen geändert, noch nicht erneut geprüft.</p>{/if}
     {/if}
-    {#if !result.conflicts.length && !result.resolution}
-      <button type="button" disabled={busy || disabled} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
+    {#if !result.conflicts.length && (!result.resolution || pendingChoices)}
+      <button type="button" disabled={busy || disabled || !!result.sourceExclusionsRequireRefresh} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
     {/if}
     {#if result.resolution && !pendingChoices}
+      {#if result.resolution.pendingSourceExclusions?.length}
+        <p class="warning" role="status">{result.resolution.pendingSourceExclusions.length} Quell-Ausschlüsse global noch unbestätigt.
+          Der Gesamtentwurf bleibt unvollständig; die ausgeschlossenen Quellen sind nicht konfliktfrei geprüft.</p>
+      {/if}
+      {#if result.resolution.confirmedSourceExclusions?.length}
+        <p class="warning">{result.resolution.confirmedSourceExclusions.length} Quellen ausdrücklich global ausgeschlossen,
+          weiterhin nicht dateigeprüft.</p>
+      {/if}
       <p role="status">Erneut geprüfte Zuordnung: {result.resolution.moves.length} aktive Assets ·
         {result.resolution.skipped.length} global übersprungen · {result.resolution.conflicts.length} ungelöste Zielkonflikte ·
         {result.resolution.fileCount} Dateien · {BigInt(result.resolution.requiredBytes).toLocaleString("de-DE")} Byte Kopierbedarf.</p>
@@ -267,19 +320,24 @@
       {#if result.resolution.capacity}
         <h5>Kapazität der aktiven, aufgelösten Zuordnungen</h5>
         {#each result.resolution.capacity.filesystems as filesystem, index (filesystem.filesystemId)}
-          <p class:warning={!filesystem.sufficient}>Beobachtetes Dateisystem {index + 1}:
+          <p class:warning={!filesystem.sufficient}>Kapazitätsgruppe {index + 1}:
             {BigInt(filesystem.requiredBytes).toLocaleString("de-DE")} Byte Kopierbedarf /
             {BigInt(filesystem.availableBytes).toLocaleString("de-DE")} Byte verfügbar –
             {filesystem.sufficient ? "gedeckt" : "nicht ausreichend"}.</p>
         {/each}
         {#if !result.resolution.capacity.filesystems.length}<p>Keine aktiven Zieldateien; keine Kapazitätsfreigabe.</p>{/if}
-        <p>Gleiche beobachtete Gerätekennung: Bedarf gemeinsam summiert, kleinste verfügbare Kapazität der Zielbeobachtungen verwendet.
-          Verschiedene Kennungen können denselben NFS-Speicherpool verbergen. Quotas, Schreibrechte, Dateisystem-Overhead
+        <p>Gleiche beobachtete Gerätekennung oder gleiche konfigurierte Poolkennung: Bedarf gemeinsam summiert,
+          auch über verkettete Zuordnungen; kleinste verfügbare Kapazität der Zielbeobachtungen verwendet.
+          Poolzuordnungen sind Betreiberangaben, kein physischer Nachweis.
+          Nicht zugeordnete verschiedene Kennungen können denselben NFS-Speicherpool verbergen. Quotas, Schreibrechte, Dateisystem-Overhead
           und Reserven sind nicht nachgewiesen; keine Speicherplatzreservierung.</p>
-        <p>Separater Datei-Backup-Grundbedarf: {BigInt(result.resolution.capacity.fileBackupBytes).toLocaleString("de-DE")} Byte
-          für je eine vollständige Kopie der aktiven Originale und Sidecars, zusätzlich zum Ziel-Kopierbedarf.
-          Nicht enthalten: Datenbank-Dump, Mapper-Sicherung, Journal, Verschlüsselungs-/Archiv-Overhead und Aufbewahrung.
-          Backupziel und dessen Kapazität sind nicht geprüft. Liegt es auf demselben Speicherpool, addiert sich der Bedarf.</p>
+        {#if result.previews.some(preview => !preview.filesystem?.capacityPoolId)}
+          <p class="warning">Nicht alle Ziele haben eine konfigurierte Poolzuordnung.
+            Gemeinsam genutzte Kapazität über verschiedene Gerätekennungen ist insoweit nicht nachgewiesen.</p>
+        {/if}
+        <p>Keine zusätzliche Bildersicherung durch den Mapper: Die unabhängige Bildersicherung bleibt Betreiberaufgabe.
+          Der Kopierbedarf ist möglicher temporärer Platz für das Verschieben, kein Backupbedarf.
+          Auch auf derselben HDD können getrennte Mounts Kopieren statt direktem Umbenennen erfordern.</p>
       {:else}
         <p class="warning">Gesamtkapazität nicht nachgewiesen: Gerätekennungen fehlen. Alle Einzelvorschauen neu berechnen;
           einzelne ausreichende Zielprüfungen reichen für den Gesamtbedarf nicht aus.</p>
@@ -289,10 +347,11 @@
         Pro Konto bleiben höchstens 100 verschlüsselte Gesamtentwürfe; je Auswahl nur der neueste Stand, keine Versionshistorie.
         Ungelöste Konflikte, Dateiblocker und leere Auswahl dürfen als Entwurf gespeichert werden, bleiben aber gesperrt.</p>
     {/if}
-    <p>Nur ein erneut geprüfter Vergleich der ausgewählten Zielzuordnungen, keine atomare Momentaufnahme oder Reservierung.
-      Der Gesamtentwurf ist dauerhaft versioniert, aber vollständiger Alias-Ausschluss und Speicherpool-Zuordnung über getrennte NFS-Exporte,
-      Backupziel-/Gesamtbackup-Kapazität,
-      Wartungs-/Recovery-Gates und ausführbares Journal fehlen weiterhin.
+    <p>Ein Vergleich ist keine atomare Dateisystem-Momentaufnahme oder Reservierung.
+      Der Gesamtentwurf ist dauerhaft versioniert, aber vollständiger Alias-Ausschluss und physischer Nachweis der Speicherpool-Zuordnung über getrennte NFS-Exporte,
+      Kapazität für DB-Sicherung und Journal, Wartungs-/Recovery-Gates und ausführbares Journal fehlen weiterhin.
+      Vor späteren Moves sind eine geprüfte Immich-DB-Sicherung und journalgestütztes Rückverschieben erforderlich;
+      ein DB-Restore allein setzt Dateien nicht zurück.
       Auch null Zielkonflikte und null Dateiblocker sind keine Move-Freigabe.</p>
   {/if}
 </section>

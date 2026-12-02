@@ -136,9 +136,9 @@ test("file-evidence endpoint is admin-only and returns only bounded, sanitized e
           eligibility: {
             ready: false, partial: false,
             assets: [{ assetId, reasons: ["offline_asset"], state: "blocked" }],
-            eligibleAssetIds: [], blockedAssetIds: [assetId], skippedAssetIds: []
+            eligibleAssetIds: [], blockedAssetIds: [assetId], skippedAssetIds: [], skipGroups: [[assetId]]
           },
-          fingerprints: [], sidecarFingerprints: []
+          fingerprints: [], sidecarFingerprints: [], revision: "a".repeat(64)
         };
       }
     );
@@ -168,6 +168,7 @@ test("file-evidence endpoint is admin-only and returns only bounded, sanitized e
     assert.deepEqual(response.json(), {
       albumId, immichVersion: "3.3.5", schemaChecked: "asset_file, asset, library",
       maxBytes: 50_000_000_000, ready: false, partial: false,
+      revision: "a".repeat(64), skipGroups: [[assetId]],
       eligibility: [{ assetId, reasons: ["offline_asset"], state: "blocked" }],
       counts: {
         assets: 1, eligible: 0, blocked: 1, skipped: 0,
@@ -176,6 +177,31 @@ test("file-evidence endpoint is admin-only and returns only bounded, sanitized e
     });
     assert.ok(!response.body.includes("/synthetic-private-root"));
     assert.ok(!response.body.includes("/run/secrets/private.pgpass"));
+    for (const payload of [
+      null, [], {}, { decisions: [], unknown: true }, { decisions: [], expectedRevision: null },
+      { decisions: [{ assetId, action: "skip", expectedReasons: ["offline_asset"] }] },
+      { expectedRevision: "a".repeat(64), decisions: [{ assetId, action: "move", expectedReasons: ["offline_asset"] }] },
+      { expectedRevision: "a".repeat(64), decisions: [{ assetId, action: "skip", expectedReasons: ["future_reason"] }] },
+      { expectedRevision: "a".repeat(64), decisions: [{ assetId, action: "skip", expectedReasons: [] }] },
+      { expectedRevision: "a".repeat(64), decisions: [{ assetId, action: "skip", expectedReasons: ["offline_asset", "offline_asset"] }] },
+      { expectedRevision: "a".repeat(64), decisions: Array(2).fill({ assetId, action: "skip", expectedReasons: ["offline_asset"] }) },
+      { expectedRevision: "a".repeat(64), decisions: [{ assetId, action: "skip", expectedReasons: ["offline_asset"], force: true }] },
+      { expectedRevision: "a".repeat(64), decisions: Array(1001).fill({ assetId, action: "skip", expectedReasons: ["offline_asset"] }) }
+    ]) {
+      const invalid = await app.inject({ method: "POST",
+        url: `/api/admin/album-organization/albums/${albumId}/file-evidence`,
+        payload: JSON.stringify(payload), headers: { ...headers, "content-type": "application/json" } });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+      assert.equal(schemaReads, 1);
+    }
+    const decision = { assetId, action: "skip", expectedReasons: ["offline_asset"] };
+    const selected = await app.inject({ method: "POST",
+      url: `/api/admin/album-organization/albums/${albumId}/file-evidence`, headers,
+      payload: { expectedRevision: "a".repeat(64), decisions: [decision] } });
+    assert.equal(selected.statusCode, 200, selected.body);
+    assert.deepEqual(evidenceArguments[12], [decision]);
+    assert.equal(evidenceArguments[13], "a".repeat(64));
+    assert.equal(schemaReads, 2);
     const postgres = config.organizationPostgres;
     config.organizationPostgres = null;
     const unavailable = await app.inject({
@@ -184,7 +210,7 @@ test("file-evidence endpoint is admin-only and returns only bounded, sanitized e
       headers
     });
     assert.equal(unavailable.statusCode, 503);
-    assert.equal(schemaReads, 1);
+    assert.equal(schemaReads, 2);
     config.organizationPostgres = postgres;
   } finally {
     globalThis.fetch = originalFetch;
@@ -490,9 +516,11 @@ test("album overlaps are admin-only, bounded and return grouped counts without a
   }
 });
 
-test("folder discovery is admin-only, uncached and returns no configured filesystem paths", async () => {
+test("folder discovery is admin-only, uncached and returns no configured filesystem paths or raw pool identifiers", async () => {
   const root = await mkdtemp(join(tmpdir(), "mapper-folder-api-"));
-  const config = testConfig(join(root, "data"), { organizationRoots: [{ id: "photos", label: "Fotos", path: "/synthetic-private-root" }] });
+  const config = testConfig(join(root, "data"), { organizationRoots: [{
+    id: "photos", label: "Fotos", path: "/synthetic-private-root", capacityPoolId: "private-pool-identifier"
+  }] });
   const database = await openDatabase(config);
   const operations = await OrganizationOperations.open(config.dataDir);
   const app = Fastify();
@@ -520,6 +548,7 @@ test("folder discovery is admin-only, uncached and returns no configured filesys
     assert.equal(result.headers["cache-control"], "no-store");
     assert.deepEqual(result.json(), { roots: [{ id: "photos", label: "Fotos" }] });
     assert.ok(!result.body.includes(config.organizationRoots[0].path));
+    assert.ok(!result.body.includes(config.organizationRoots[0].capacityPoolId));
     for (const [url, statusCode] of [
       [foldersUrl, 400],
       [`${foldersUrl}?rootId=photos&segments=%5B%22..%22%5D`, 400],

@@ -4,6 +4,7 @@ import { encryptSecret, decryptSecret } from "./crypto.js";
 import { isOrganizationUuid } from "./organization-album-snapshot.js";
 import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 import type { OrganizationMovePreview } from "./organization-move-preview.js";
+import { isOrganizationSourceExclusions } from "./organization-source-exclusions.js";
 
 const maxPreviewBytes = 16 * 1024 * 1024;
 const blockers = new Set(["target_library_missing", "target_library_ambiguous", "target_library_owner_mismatch",
@@ -64,9 +65,17 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
     if (originals !== 1) return false;
   }
   if (steps.size > 1000 || JSON.stringify([...skipped].sort()) !== JSON.stringify(value.skippedAssetIds)) return false;
+  if ("sourceExclusions" in value) {
+    if (!isOrganizationSourceExclusions(value.sourceExclusions) || ids.size + value.sourceExclusions.assets.length > 1000 ||
+        value.sourceExclusions.assets.some((asset) => ids.has(asset.assetId) ||
+          asset.livePhotoVideoId !== null && ids.has(asset.livePhotoVideoId))) return false;
+    const excluded = new Set(value.sourceExclusions.assets.map((asset) => asset.assetId));
+    if (value.assets.some((asset) => asset.livePhotoVideoId !== null && excluded.has(asset.livePhotoVideoId))) return false;
+  }
   if ("filesystem" in value) {
     if (!record(value.filesystem) || !hash(value.filesystem.targetId) || !Array.isArray(value.filesystem.sources) ||
         ("targetDeviceId" in value.filesystem && !hash(value.filesystem.targetDeviceId)) ||
+        ("capacityPoolId" in value.filesystem && (!hash(value.filesystem.capacityPoolId) || !hash(value.filesystem.targetDeviceId))) ||
         value.filesystem.sources.length !== steps.size) return false;
     const expected = [...steps].sort();
     if (!value.filesystem.sources.every((source: unknown, index: number) => record(source) &&
@@ -83,7 +92,7 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
     snapshotId: value.snapshotId, skippedAssetIds: value.skippedAssetIds
   })).digest("hex");
   return value.requiredBytes === required.toString() && value.activeFileCount === activeCount &&
-    value.capacitySufficient === capacity && value.checksPassed === (activeCount > 0 && capacity && !activeBlocked) &&
+    value.capacitySufficient === capacity && value.checksPassed === (!("sourceExclusions" in value) && activeCount > 0 && capacity && !activeBlocked) &&
     value.revision === revision;
 }
 
@@ -123,6 +132,7 @@ export function saveOrganizationMovePreview(
   if (Buffer.byteLength(plaintext) > maxPreviewBytes) {
     throw Object.assign(new Error("Vorschau überschreitet die Speichergrenze"), { statusCode: 422 });
   }
+
   const payload = encryptSecret(plaintext, key);
   database.exec("BEGIN IMMEDIATE");
   try {
@@ -146,4 +156,28 @@ export function saveOrganizationMovePreview(
     database.exec("ROLLBACK");
     throw error;
   }
+}
+
+export function saveOrganizationMovePreviewBatch(
+  database: DatabaseSync, key: Buffer, userId: string,
+  previews: readonly OrganizationMovePreview[], expected: ReadonlyMap<string, string>
+): void {
+  if (previews.length < 2 || previews.length > 10 || new Set(previews.map((preview) => preview.albumId)).size !== previews.length ||
+      expected.size !== previews.length || previews.some((preview) => !expected.has(preview.albumId) || !isOrganizationMovePreview(preview))) {
+    throw new Error("Ungültige gemeinsame Vorschauaktualisierung");
+  }
+  const rows = previews.map((preview) => {
+    const plaintext = JSON.stringify({ userId, albumId: preview.albumId, preview });
+    if (Buffer.byteLength(plaintext) > maxPreviewBytes) throw Object.assign(new Error("Vorschau überschreitet die Speichergrenze"), { statusCode: 422 });
+    return { preview, payload: encryptSecret(plaintext, key) };
+  });
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    for (const { preview, payload } of rows) {
+      const changed = database.prepare("UPDATE organization_previews SET revision=?, payload=? WHERE user_id=? AND album_id=? AND revision=?")
+        .run(preview.revision, payload, userId, preview.albumId, expected.get(preview.albumId) ?? "");
+      if (changed.changes !== 1) throw Object.assign(new Error("Albumvorschau wurde geändert; gesamte Auswahl erneut laden"), { statusCode: 409 });
+    }
+    database.exec("COMMIT");
+  } catch (error) { database.exec("ROLLBACK"); throw error; }
 }

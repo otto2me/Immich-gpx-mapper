@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { collectOrganizationPreviewComparison, resolveOrganizationPreviewCompari
 import { organizationPlanId, readOrganizationPlan, saveOrganizationPlan, deleteOrganizationPlan } from "../dist/organization-plan-store.js";
 import { encryptSecret } from "../dist/crypto.js";
 import { buildOrganizationMovePreview, collectOrganizationMovePreview } from "../dist/organization-move-preview.js";
-import { saveOrganizationMovePreview } from "../dist/organization-preview-store.js";
+import { readOrganizationMovePreview, saveOrganizationMovePreview } from "../dist/organization-preview-store.js";
 import { openDatabase } from "../dist/database.js";
 import { registerAccessRoutes } from "../dist/access.js";
 import { registerAlbumOrganizationRoutes } from "../dist/album-organization.js";
@@ -81,6 +81,146 @@ function resolve(previews, decisions = []) {
   return { comparison, resolution };
 }
 
+function poolFixtures(groups) {
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  return groups.map(([device, pool], index) => {
+    const preview = capacityFixtures()[0];
+    const id = `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    preview.albumId = id;
+    preview.selection = { rootId: `root-${index}`, segments: [`target-${index}`] };
+    preview.availableBytes = "1000";
+    preview.assets[0].assetId = id;
+    for (const file of preview.assets[0].files) {
+      if (file.kind === "sidecar") file.sidecarId = `20000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      file.stepId = `${file.kind}:${file.kind === "original" ? id : file.sidecarId}`;
+      file.sourcePath = `/external/source-${index}/${file.sourcePath.split("/").at(-1)}`;
+      file.targetPath = `/external/target-${index}/${file.targetPath.split("/").at(-1)}`;
+    }
+    preview.filesystem = { targetId: hash(`target-${index}`), targetDeviceId: device.repeat(64),
+      ...(pool !== undefined ? { capacityPoolId: pool.repeat(64) } : {}),
+      sources: preview.assets[0].files.map(file => ({
+        stepId: file.stepId, fileId: hash(file.stepId), parentId: hash(`parent-${index}`)
+      })).sort((a, b) => a.stepId.localeCompare(b.stepId)) };
+    return preview;
+  });
+}
+
+test("configured NAS pools sum distinct device requirements with exact boundaries and minimum observations", () => {
+  const previews = poolFixtures([["b", "f"], ["a", "f"]]);
+  for (const free of ["51", "52", "53"]) {
+    previews[1].availableBytes = free;
+    const { resolution } = resolve(previews);
+    assert.equal(resolution.requiredBytes, "52");
+    assert.deepEqual(resolution.capacity.filesystems, [{
+      filesystemId: "a".repeat(64), requiredBytes: "52", availableBytes: free, sufficient: BigInt(free) >= 52n
+    }]);
+    assert.equal(resolution.capacity.sufficient, BigInt(free) >= 52n);
+    assert.equal(previews.every(preview => preview.capacitySufficient), true);
+    assert.deepEqual(resolve([...previews].reverse()).resolution.capacity, resolution.capacity);
+  }
+  const independent = poolFixtures([["b", "e"], ["a", "f"]]);
+  assert.equal(resolve(independent).resolution.capacity.filesystems.length, 2);
+  const sameDevice = poolFixtures([["a", "e"], ["a", "f"]]);
+  assert.equal(resolve(sameDevice).resolution.capacity.filesystems.length, 1);
+});
+
+test("pool and device joins are transitive, order-independent, conservative for unlabelled targets and use exact BigInts", () => {
+  const previews = poolFixtures([["d", "e"], ["c", "e"], ["c", "f"], ["b", "f"], ["b", undefined]]);
+  const expected = resolve(previews).resolution.capacity;
+  assert.equal(expected.filesystems.length, 1);
+  assert.equal(expected.filesystems[0].filesystemId, "b".repeat(64));
+  assert.equal(expected.filesystems[0].requiredBytes, "130");
+  for (const order of [[4, 3, 2, 1, 0], [1, 4, 0, 3, 2], [2, 0, 4, 1, 3]]) {
+    assert.deepEqual(resolve(order.map(index => previews[index])).resolution.capacity, expected);
+  }
+  for (const preview of previews) {
+    for (const file of preview.assets[0].files) file.size = Number.MAX_SAFE_INTEGER;
+    preview.requiredBytes = (2n * BigInt(Number.MAX_SAFE_INTEGER)).toString();
+    preview.availableBytes = (10n * BigInt(Number.MAX_SAFE_INTEGER)).toString();
+  }
+  const capacity = resolve(previews).resolution.capacity;
+  assert.equal(capacity.filesystems[0].requiredBytes, (10n * BigInt(Number.MAX_SAFE_INTEGER)).toString());
+  assert.equal(capacity.sufficient, true);
+});
+
+test("inconsistent root or directory pool bindings and forged pool capacities are refused by server and frontend", () => {
+  const previews = poolFixtures([["b", "f"], ["a", "f"]]);
+  previews[1].availableBytes = "51";
+  const { comparison, resolution } = resolve(previews);
+  const forged = structuredClone(resolution);
+  forged.capacity.sufficient = true;
+  assert.throws(() => parseOrganizationPreviewComparison({ ...comparison, resolution: forged }, references(previews),
+    { expectedComparisonId: comparison.comparisonId, decisions: [] }), /Ungültige/);
+  const split = resolve(poolFixtures([["b", "e"], ["a", "f"]])).resolution.capacity;
+  assert.throws(() => parseOrganizationPreviewComparison({ ...comparison, resolution: { ...resolution, capacity: split } }, references(previews),
+    { expectedComparisonId: comparison.comparisonId, decisions: [] }), /Ungültige/);
+  for (const pool of ["e".repeat(64), undefined]) {
+    const inconsistent = structuredClone(previews);
+    inconsistent[1].selection.rootId = inconsistent[0].selection.rootId;
+    if (pool) inconsistent[1].filesystem.capacityPoolId = pool; else delete inconsistent[1].filesystem.capacityPoolId;
+    assert.throws(() => buildOrganizationPreviewComparison(inconsistent), { statusCode: 409 });
+    assert.throws(() => parseOrganizationPreviewComparison({ ...comparison, previews: inconsistent }, references(inconsistent)));
+  }
+  const shared = withDevices(fixtures());
+  shared[0].selection.rootId = "first";
+  shared[1].selection.rootId = "second";
+  shared[0].filesystem.capacityPoolId = "e".repeat(64);
+  shared[1].filesystem.capacityPoolId = "f".repeat(64);
+  assert.throws(() => buildOrganizationPreviewComparison(shared), { statusCode: 409 });
+});
+
+test("configured pools retain deduplication and global skip semantics and rechecks reject changed pool evidence", async () => {
+  const shared = withDevices(fixtures());
+  for (const preview of shared) preview.filesystem.capacityPoolId = "f".repeat(64);
+  assert.equal(resolve(shared).resolution.requiredBytes, "26");
+  const previews = withDevices(fixtures(true, true));
+  for (const preview of previews) preview.filesystem.capacityPoolId = "f".repeat(64);
+  const { comparison, resolution } = resolve(previews);
+  assert.deepEqual(resolution.capacity.filesystems, []);
+  const decision = { assetId, expectedTargets: comparison.conflicts[0].targets, action: "move", targetId: "/external/different" };
+  assert.equal(resolve(previews, [decision]).resolution.requiredBytes, "26");
+  assert.deepEqual(resolve(previews, [{ ...decision, action: "skip" }]).resolution.capacity.filesystems, []);
+  const changed = structuredClone(shared);
+  changed[0].snapshotId = "e".repeat(64);
+  changed[0].revision = createHash("sha256").update(JSON.stringify({
+    snapshotId: changed[0].snapshotId, skippedAssetIds: changed[0].skippedAssetIds
+  })).digest("hex");
+  changed[0].filesystem.capacityPoolId = "e".repeat(64);
+  await assert.rejects(collectOrganizationPreviewComparison({}, {}, "synthetic", "3.3.5", shared, 104,
+    undefined, async (...args) => structuredClone(changed.find(preview => preview.albumId === args[4]))), { statusCode: 409 });
+});
+
+test("pool evidence survives encrypted preview and plan roundtrips and rejects malformed or stripped group summaries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-pool-plan-"));
+  const database = await openDatabase(testConfig(root));
+  const key = Buffer.alloc(32, 7);
+  try {
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const { comparison, resolution } = resolve(poolFixtures([["b", "f"], ["a", "f"]]));
+    const preview = comparison.previews[0];
+    saveOrganizationMovePreview(database, key, "admin", preview, null);
+    assert.deepEqual(readOrganizationMovePreview(database, key, "admin", preview.albumId), preview);
+    const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", plan.planId), plan);
+    assert.deepEqual(parseOrganizationPlan({ plan }, comparison.previews.map(preview => preview.albumId)), plan);
+    for (const capacityPoolId of [null, "", "nas", "A".repeat(64), 7]) {
+      const malformed = structuredClone(preview);
+      malformed.filesystem.capacityPoolId = capacityPoolId;
+      assert.throws(() => saveOrganizationMovePreview(database, key, "admin", malformed, preview.revision), /Ungültige/);
+      const altered = structuredClone(comparison);
+      altered.previews[0] = malformed;
+      assert.throws(() => parseOrganizationPreviewComparison(altered, references(altered.previews)));
+    }
+    const missingDevice = structuredClone(preview);
+    delete missingDevice.filesystem.targetDeviceId;
+    assert.throws(() => saveOrganizationMovePreview(database, key, "admin", missingDevice, preview.revision), /Ungültige/);
+    const forged = structuredClone(plan);
+    forged.resolution.capacity.filesystems = resolve(poolFixtures([["b", "e"], ["a", "f"]])).resolution.capacity.filesystems;
+    database.prepare("UPDATE organization_plans SET payload=?").run(encryptSecret(JSON.stringify({ userId: "admin", plan: forged }), key));
+    assert.throws(() => readOrganizationPlan(database, key, "admin", plan.planId), /Evidenz/);
+  } finally { database.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test("combined capacity sums unique original/sidecar bytes per device, takes the minimum observation and tests exact boundaries", () => {
   const previews = capacityFixtures();
   for (const free of ["51", "52", "53"]) {
@@ -103,6 +243,19 @@ test("combined capacity sums unique original/sidecar bytes per device, takes the
   // Free bytes on another device cannot compensate for a shortage.
   previews[1].availableBytes = "25";
   previews[1].capacitySufficient = previews[1].checksPassed = false;
+  assert.equal(resolve(previews).resolution.capacity.sufficient, false);
+});
+
+test("capacity requires only move copy space, not an additional media backup, and retains the legacy snapshot field", () => {
+  const previews = withDevices(fixtures());
+  for (const preview of previews) preview.availableBytes = "26";
+  const { resolution } = resolve(previews);
+  assert.equal(resolution.requiredBytes, "26");
+  assert.equal(resolution.capacity.sufficient, true);
+  assert.equal(resolution.capacity.fileBackupBytes, "26");
+  assert.equal(resolution.capacity.filesystems[0].requiredBytes, "26");
+  previews[0].availableBytes = "25";
+  previews[0].capacitySufficient = previews[0].checksPassed = false;
   assert.equal(resolve(previews).resolution.capacity.sufficient, false);
 });
 

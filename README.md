@@ -229,6 +229,39 @@ Ein Auswahlwechsel verwirft die Anzeige und verspätete Antworten.
 Das Ergebnis ist eine Momentaufnahme ohne Reservierung, keine vollständige
 Move-Vorschau oder Freigabe für Schreiben, Scans, Backup oder Wiederherstellung.
 
+In der **Datei- und Datenbankevidenzprüfung** lassen sich blockierte Quellen
+jetzt ausdrücklich für eine erneute lesende Teilprüfung überspringen.
+Gültig verknüpfte blockierte Live-Photo-Assets werden gemeinsam ausgewählt.
+Die Auswahl ist an die zuvor geprüften Album-/Asset-/Librarydaten,
+Quellpfadkonfiguration und Blockiergründe gebunden. Geänderte Daten führen
+zu HTTP 409: ohne Überspringen neu prüfen und die Auswahl erneut treffen.
+Originale und Sidecars übersprungener Assets werden nicht gelesen; die
+übrigen Dateien durchlaufen weiterhin die vollständigen Prüfungen und dasselbe
+Leselimit. Eine leere aktive Auswahl ist kein Move-Nachweis.
+Die diagnostische Auswahl bleibt zunächst flüchtig und wird bei Albumwechsel/
+Reload verworfen. Nur die separate Aktion **Geprüfte Quell-Ausschlüsse
+ausdrücklich übernehmen und Teilvorschau speichern** übernimmt sie nach
+erneuter Prüfung in eine verschlüsselte Dateivorschau. Ausgeschlossene Quellen
+werden mit Kennung, aktuellen Gründen und Evidenzrevision getrennt gespeichert,
+ohne erfundene Dateien, Größen, Fingerprints oder Aliasnachweise. Mindestens
+eine geeignete Quelle muss verbleiben. Eine Teilvorschau bleibt immer blockiert
+(`checksPassed=false`); die normale Zielvorprüfung verweigert Teil-Evidenz weiterhin.
+
+Im Mehralbum-Vergleich benötigen diese Quellen einschließlich ausgewählter
+Live-Photo-Partner eine zusätzliche ausdrückliche **globale** Bestätigung.
+Unbestätigte Ausschlüsse bleiben sichtbar offen, nicht automatisch global
+übersprungen oder konfliktfrei. Widersprüchliche gespeicherte Quell-Auswahlen
+werden zunächst ausdrücklich als alte, noch nicht erneut dateigeprüfte Stände
+angezeigt. Nach Bestätigung berechnet eine separate Aktion alle ausgewählten
+Einzelvorschauen neu und speichert sie nur gemeinsam, versionsgebunden und
+atomar im Mapper. Geänderte/geheilte Gründe, neue Blocker oder konkurrierende
+Änderungen brechen ohne Teilübernahme ab. Diese Neuprüfung hat ein gemeinsames
+Leselimit und eine 120-Sekunden-Frist einschließlich abschließender zweier
+Dateiprüfdurchläufe. Alternativ alle betroffenen Vorschauen ohne Ausschlüsse
+neu berechnen. Gespeicherte Gesamtentscheidungen werden nach erneutem Laden
+nicht automatisch übernommen. Ausschlüsse bleiben auch nach Bestätigung
+ungeprüft und ohne Kopierbedarf. Keine Move-Freigabe.
+
 Unter **Dateivorschau und Konfliktauflösung** kann anschließend eine
 Vorschau für das geöffnete Album berechnet und **im Mapper** gespeichert
 werden. Sie zeigt pro Original und referenziertem Sidecar die Immich-Quell-/
@@ -323,22 +356,31 @@ neu berechnet werden. Getrennte NFS-Exporte können trotz verschiedener
 Gerätekennungen dieselben Dateien bezeichnen: die Prüfung erkennt
 beobachtete Aliase, beweist aber keinen vollständigen Alias-Ausschluss.
 Nach erneuter Prüfung globaler Entscheidungen wird der konservative
-Kopierbedarf der aktiven, aufgelösten Originale und Sidecars pro beobachteter
-Ziel-Gerätekennung summiert. Gemeinsame Assets zählen einmal; lokale Skips
-sind keine globalen Skips. Pro Gerätekennung gilt die kleinste verfügbare
+Kopierbedarf der aktiven, aufgelösten Originale und Sidecars pro
+Kapazitätsgruppe summiert. Gleiche beobachtete Ziel-Gerätekennung oder
+gleiche serverseitige `capacityPoolId` verbinden Ziele, auch transitiv über
+mehrere Freigaben. Gemeinsame Assets zählen einmal; lokale Skips
+sind keine globalen Skips. Pro Gruppe gilt die kleinste verfügbare
 Kapazität der Zielbeobachtungen. Einzeln ausreichende Albumziele können
 zusammen zu wenig Platz haben. Alte Vorschauen ohne Gerätekennung bleiben
 lesbar, haben aber keinen Gesamtkapazitätsnachweis und müssen neu berechnet werden.
-Die UI nennt separat den Datei-Backup-Grundbedarf für je eine vollständige
-Kopie der aktiven Originale und Sidecars. Datenbank-Dump, Mapper-Sicherung,
-Journal, Archiv-/Verschlüsselungs-Overhead und Aufbewahrung kommen hinzu;
-Backupziel und dessen Kapazität sind nicht geprüft. Bei gemeinsamem
-Speicherpool addieren sich Ziel- und Backupbedarf.
+Der Mapper erstellt und verlangt keine zusätzliche Sicherung der Originale
+oder Sidecars. Die unabhängige Bildersicherung bleibt Betreiberaufgabe.
+Vor späteren Moves sind eine geprüfte Immich-DB-Sicherung und ein dauerhaftes
+Dateijournal mit geprüftem Rückverschieben erforderlich. Ein DB-Restore allein
+stellt verschobene Dateien nicht zurück. Diese Ausführungs-/Recovery-Gates
+sind noch nicht vollständig implementiert; Moves bleiben gesperrt.
+Der konservative Kopierbedarf ist temporärer Platz für einen sicheren Move,
+keine zusätzliche Backupkopie. Dieselbe HDD garantiert über Mount-/
+Exportgrenzen hinweg kein direktes Umbenennen. DB-Sicherung, Journal und
+Mapper-Sicherung benötigen getrennt zu prüfenden Platz; sie sind nicht im
+Medien-Kopierbedarf enthalten. Bestehende Mapper-ZIP-Sicherungen bleiben
+unverändert und enthalten weder Immich-Originale noch die Immich-Datenbank.
 Getrennte NFS-Gerätekennungen können denselben Speicherpool verbergen.
 Quotas, Schreibrechte, Overhead und Reserven sind nicht nachgewiesen;
 die Beobachtung reserviert keinen Platz. Ungelöste und global übersprungene
-Assets sind nicht im aktiven Bedarf enthalten. Vollständige Speicherpool-/
-Backupplanung und eine ausführbare Gesamtplanung samt Wartungs-/Recovery-Gates
+Assets sind nicht im aktiven Bedarf enthalten. Physischer Nachweis der Speicherpool-Zuordnung,
+DB-Sicherungsplanung und eine ausführbare Gesamtplanung samt Wartungs-/Recovery-Gates
 fehlen weiterhin.
 Auch null Konflikte und null Dateiblocker sind keine Move-Freigabe.
 
@@ -400,6 +442,28 @@ Die Ordnerorganisation enthält einen **rein lesenden Ordnerbrowser**. Ohne
 explizite Freigaben zeigt er keine Bereiche. Für eine Testkonfiguration kann
 der Betreiber `ORGANIZATION_ROOTS` als JSON-Array serverseitig setzen, zum
 Beispiel `[{"id":"fotos","label":"Fotos","path":"/freigaben/fotos"}]`.
+Freigaben auf demselben physischen Speicherpool erhalten optional dieselbe
+`capacityPoolId` (1–64 Zeichen aus Buchstaben, Ziffern, `_` und `-`):
+
+```json
+[
+  {"id":"bilder","label":"Bilder","path":"/freigaben/bilder","capacityPoolId":"nas-hdd"},
+  {"id":"weitere","label":"Weitere Bilder","path":"/freigaben/weitere","capacityPoolId":"nas-hdd"}
+]
+```
+
+Diese Beispielpfade sind Mapper-Containerpfade, keine Änderung bestehender
+Mounts. Die Zuordnung ist eine vertrauenswürdige Betreiberangabe, kein
+automatischer Nachweis physischer Platten. Gleiche beobachtete Geräte bleiben
+auch bei unterschiedlichen Poolkennungen gemeinsam bilanziert. Freier Platz
+verschiedener Ziele wird nie addiert. Ohne Poolzuordnung bleibt die bisherige
+Gerätegruppierung erhalten; die UI warnt vor verstecktem gemeinsamem
+NFS-Speicher. Konfigurierte Kennungen erscheinen in Vorschauen nur als
+SHA-256-Wert. Änderungen erfordern Neustart und Neuberechnung aller
+betroffenen Einzelvorschauen; alte Entwürfe bleiben lesbar, sind aber keine
+aktuelle Kapazitätsprüfung. Poolzuordnung ersetzt weder Aliasprüfung noch
+Quota-/Schreibnachweis und erlaubt keine zusätzlichen Moves zwischen Libraries.
+
 Die Pfade beziehen sich auf das Dateisystem **im Mapper-Container**; die
 Ordner müssen dort gesondert zugänglich sein. Nur vertrauenswürdig
 konfigurierte Wurzeln und deren Vorfahren verwenden: Vorfahren der

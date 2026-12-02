@@ -17,6 +17,35 @@ import { readOrganizationMovePreview, saveOrganizationMovePreview } from "../dis
 import { previewFixture, albumId, assetId } from "./organization-preview-fixture.mjs";
 import { buildOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
 import { saveOrganizationPlan, readOrganizationPlan } from "../dist/organization-plan-store.js";
+import { sourceExclusionPreviews } from "./organization-exclusion-fixture.mjs";
+import { encryptSecret } from "../dist/crypto.js";
+
+test("restores unverified source exclusions and confirmed global plans, rejecting forged exclusion payloads before changing current state", async () => {
+  await fixture(async ({ dataDir, config, database, manager }) => {
+    const key = await loadEncryptionKey(dataDir);
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const previews = sourceExclusionPreviews(true);
+    for (const preview of previews) saveOrganizationMovePreview(database, key, "admin", preview, null);
+    const comparison = buildOrganizationPreviewComparison(previews);
+    const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, [],
+      comparison.sourceExclusions.map(source => source.assetId));
+    const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
+    const saved = await manager.create();
+    database.exec("DELETE FROM organization_previews; DELETE FROM organization_plans");
+    await manager.restore(await manager.archivePath(saved.name), config.backupPassphrase);
+    for (const preview of previews) assert.deepEqual(readOrganizationMovePreview(database, key, "admin", preview.albumId), preview);
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", plan.planId), plan);
+    const invalid = structuredClone(previews[0]);
+    invalid.sourceExclusions.assets[0].assetId = invalid.assets[0].assetId;
+    database.prepare("UPDATE organization_previews SET payload=? WHERE album_id=?")
+      .run(encryptSecret(JSON.stringify({ userId: "admin", albumId: invalid.albumId, preview: invalid }), key), invalid.albumId);
+    const corrupted = await manager.create();
+    saveOrganizationMovePreview(database, key, "admin", previews[0], invalid.revision);
+    await assert.rejects(manager.restore(await manager.archivePath(corrupted.name), config.backupPassphrase), /Vorschau/);
+    for (const preview of previews) assert.deepEqual(readOrganizationMovePreview(database, key, "admin", preview.albumId), preview);
+    assert.deepEqual(readOrganizationPlan(database, key, "admin", plan.planId), plan);
+  });
+});
 
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), "mapper-backup-"));
@@ -117,11 +146,12 @@ test("rejects a backup with corrupted encrypted preview data before altering cur
   });
 });
 
-test("restores encrypted complete plan snapshots, rejects corruption and accepts backups predating plans", async () => {
+test("restores encrypted complete plan snapshots with configured pools, rejects corruption and accepts backups predating plans", async () => {
     await fixture(async ({ dataDir, config, database, manager }) => {
       const key = await loadEncryptionKey(dataDir);
       database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
       const { inspection, folder } = previewFixture();
+      folder.capacityPoolId = "f".repeat(64);
       inspection.evidence.fingerprints[0].identity = { fileId: "a".repeat(64), parentId: "c".repeat(64) };
       inspection.evidence.sidecarFingerprints[0].identity = { fileId: "b".repeat(64), parentId: "c".repeat(64) };
       const preview = buildOrganizationMovePreview(inspection, folder);
@@ -133,6 +163,7 @@ test("restores encrypted complete plan snapshots, rejects corruption and accepts
       assert.equal(resolution.capacity.fileBackupBytes, "26");
       assert.equal(resolution.capacity.filesystems.length, 1);
       assert.equal(resolution.capacity.sufficient, true);
+      assert.equal(comparison.previews[0].filesystem.capacityPoolId, folder.capacityPoolId);
       const plan = saveOrganizationPlan(database, key, "admin", comparison, resolution, null);
       const saved = await manager.create();
       database.prepare("UPDATE organization_plans SET payload = 'corrupt'").run();

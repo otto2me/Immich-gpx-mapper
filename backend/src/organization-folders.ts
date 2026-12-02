@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import { lstat, open, opendir, type FileHandle } from "node:fs/promises";
 import { posix } from "node:path";
 import { inspectOrganizationCapacity } from "./organization-capacity.js";
@@ -8,7 +9,7 @@ import { observeOrganizationTargetNames, type TargetNameObservation } from "./or
 import { fingerprintOrganizationFile } from "./organization-file-fingerprint.js";
 import { sameFileSnapshot } from "./organization-file-snapshot.js";
 
-export type OrganizationRoot = { id: string; label: string; path: string };
+export type OrganizationRoot = { id: string; label: string; path: string; capacityPoolId?: string };
 export type FolderEntry = { name: string; available: boolean; reason: "unreadable" | "mount" | null };
 export type FolderListing = { rootId: string; segments: string[]; entries: FolderEntry[] };
 
@@ -28,11 +29,14 @@ export function parseOrganizationRoots(value: string | undefined): OrganizationR
         typeof item.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(item.id) || ids.has(item.id) ||
         typeof item.label !== "string" || !item.label.trim() || item.label.length > 128 ||
         typeof item.path !== "string" || !posix.isAbsolute(item.path) || item.path.includes("\0") ||
-        posix.normalize(item.path) !== item.path || item.path.endsWith("/")) {
+        posix.normalize(item.path) !== item.path || item.path.endsWith("/") ||
+        ("capacityPoolId" in item && (typeof item.capacityPoolId !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,64}$/.test(item.capacityPoolId)))) {
       throw new Error("Ungültige oder doppelte Ordnerfreigabe in ORGANIZATION_ROOTS");
     }
     ids.add(item.id);
-    return { id: item.id, label: item.label, path: item.path };
+    return { id: item.id, label: item.label, path: item.path,
+      ...("capacityPoolId" in item && typeof item.capacityPoolId === "string" ? { capacityPoolId: item.capacityPoolId } : {}) };
   });
 }
 
@@ -123,14 +127,19 @@ export async function getOrganizationFolderCapacity(
 
 export async function inspectOrganizationPreviewFolder(
   roots: readonly OrganizationRoot[], rootId: string, segments: readonly string[]
-): Promise<{ identity: OrganizationDirectoryIdentity; availableBytes: string }> {
+): Promise<{ identity: OrganizationDirectoryIdentity; availableBytes: string; capacityPoolId?: string }> {
   return withOrganizationFolder(roots, rootId, [...segments], async (directory) => {
     const before = await inspectOrganizationDirectoryIdentity(directory);
     const capacity = await inspectOrganizationCapacity(directory, 0n);
     const identity = await inspectOrganizationDirectoryIdentity(directory);
     if (compareOrganizationDirectoryIdentities(before, identity) !== "matching_identity" ||
         before.mountId !== identity.mountId) throw new Error("Vorschau-Zielverzeichnis wurde verändert");
-    return { identity, availableBytes: capacity.availableBytes.toString() };
+    const root = roots.find((item) => item.id === rootId);
+    if (!root) throw new Error("Vorschau-Ordnerfreigabe fehlt");
+    return { identity, availableBytes: capacity.availableBytes.toString(),
+      ...(root.capacityPoolId !== undefined ? {
+        capacityPoolId: createHash("sha256").update(`capacity-pool:${root.capacityPoolId}`).digest("hex")
+      } : {}) };
   });
 }
 

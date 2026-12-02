@@ -12,12 +12,15 @@ import { collectAlbumAssignmentAnalysis } from "./organization-album-assignments
 import { collectOrganizationAlbumAssetInventory } from "./organization-album-assets.js";
 import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
 import { inspectOrganizationPostgresSchema } from "./organization-postgres-schema.js";
-import { collectOrganizationAlbumFileEvidence } from "./organization-album-file-evidence.js";
+import { collectOrganizationAlbumFileEvidence, collectOrganizationAlbumEligibility } from "./organization-album-file-evidence.js";
+import { isOrganizationAssetBlocker, type OrganizationAssetSkipDecision } from "./organization-asset-eligibility.js";
+import { parseOrganizationSourceSelection, type OrganizationSourceSelection } from "./organization-source-exclusions.js";
 import { readSettings } from "./settings.js";
 import { collectOrganizationAlbumTargetPreflight } from "./organization-album-target-preflight.js";
 import { collectOrganizationMovePreview } from "./organization-move-preview.js";
-import { readOrganizationMovePreview, saveOrganizationMovePreview, deleteOrganizationMovePreview } from "./organization-preview-store.js";
-import { collectOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "./organization-preview-comparison.js";
+import { readOrganizationMovePreview, saveOrganizationMovePreview, deleteOrganizationMovePreview, saveOrganizationMovePreviewBatch } from "./organization-preview-store.js";
+import { buildOrganizationPreviewComparison, collectOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "./organization-preview-comparison.js";
+import { refreshOrganizationSourceExclusions } from "./organization-source-exclusion-refresh.js";
 import type { ConflictDecision } from "./organization-conflicts.js";
 import { organizationPlanId, isOrganizationGlobalDecision, readOrganizationPlan, saveOrganizationPlan,
   deleteOrganizationPlan } from "./organization-plan-store.js";
@@ -70,7 +73,8 @@ export function registerAlbumOrganizationRoutes(
   inspectSchema = inspectOrganizationPostgresSchema,
   collectFileEvidence = collectOrganizationAlbumFileEvidence,
   collectTargetPreflight = collectOrganizationAlbumTargetPreflight,
-  collectPreview = collectOrganizationMovePreview
+  collectPreview = collectOrganizationMovePreview,
+  collectEligibility = collectOrganizationAlbumEligibility
 ) {
   app.get("/api/admin/album-organization/folder-roots", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
@@ -199,12 +203,39 @@ export function registerAlbumOrganizationRoutes(
   });
 
   app.post<{ Params: { albumId: string } }>("/api/admin/album-organization/albums/:albumId/file-evidence", {
-    bodyLimit: 1024,
+    bodyLimit: 524288,
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
     preHandler: async (request, reply) => requireAdmin(database, request, reply)
   }, async (request, reply) => {
     const { albumId } = request.params;
     if (!isOrganizationUuid(albumId)) return reply.code(400).send({ message: "Ungültige Albumkennung" });
+    const body = request.body;
+    const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+    const decisions: OrganizationAssetSkipDecision[] = [];
+    let expectedRevision: string | undefined;
+    if (body !== undefined) {
+      if (!record(body) || Object.keys(body).some((key) => key !== "decisions" && key !== "expectedRevision") ||
+          !Array.isArray(body.decisions) || body.decisions.length > 1000 ||
+          ("expectedRevision" in body && (typeof body.expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(body.expectedRevision)))) {
+        return reply.code(400).send({ message: "Ungültige Quell-Überspringauswahl" });
+      }
+      expectedRevision = typeof body.expectedRevision === "string" ? body.expectedRevision : undefined;
+      const ids = new Set<string>();
+      for (const choice of body.decisions) {
+        if (!record(choice) || !isOrganizationUuid(choice.assetId) || choice.action !== "skip" || ids.has(choice.assetId) ||
+            Object.keys(choice).some((key) => key !== "assetId" && key !== "action" && key !== "expectedReasons") ||
+            !Array.isArray(choice.expectedReasons) || choice.expectedReasons.length === 0 || choice.expectedReasons.length > 12 ||
+            !choice.expectedReasons.every(isOrganizationAssetBlocker) ||
+            new Set(choice.expectedReasons).size !== choice.expectedReasons.length) {
+          return reply.code(400).send({ message: "Ungültige Quell-Überspringauswahl" });
+        }
+        ids.add(choice.assetId);
+        decisions.push({ assetId: choice.assetId, action: "skip", expectedReasons: choice.expectedReasons });
+      }
+      if (decisions.length > 0 && expectedRevision === undefined) {
+        return reply.code(400).send({ message: "Geprüfte Quell-Evidenzversion für Überspringauswahl erforderlich" });
+      }
+    }
     if (!config.organizationPostgres) {
       return reply.code(503).send({ message: "PostgreSQL-Verbindung für die Albumprüfung ist nicht konfiguriert" });
     }
@@ -227,7 +258,8 @@ export function registerAlbumOrganizationRoutes(
       const result = await collectFileEvidence(
         config, postgres, apiKey, version,
         [{ albumId, targetId: "evidence-only" }],
-        config.organizationRoots, config.organizationSourceMappings, maxBytes, [], signal
+        config.organizationRoots, config.organizationSourceMappings, maxBytes, [], signal,
+        undefined, undefined, decisions, expectedRevision
       );
       return { version, schema, result };
     });
@@ -240,6 +272,7 @@ export function registerAlbumOrganizationRoutes(
     return {
       albumId, immichVersion: evidence.version, schemaChecked: evidence.schema.checked,
       maxBytes, ready: evidence.result.eligibility.ready, partial: evidence.result.eligibility.partial,
+      revision: evidence.result.revision, skipGroups: evidence.result.eligibility.skipGroups,
       eligibility: evidence.result.eligibility.assets.map(({ assetId, reasons, state }) => ({ assetId, reasons, state })),
       counts: {
         assets: evidence.result.eligibility.assets.length,
@@ -316,7 +349,7 @@ export function registerAlbumOrganizationRoutes(
 
   for (const method of ["POST", "PUT"] as const) {
     app.route<{ Params: { albumId: string } }>({
-      method, url: "/api/admin/album-organization/albums/:albumId/preview", bodyLimit: 65536,
+      method, url: "/api/admin/album-organization/albums/:albumId/preview", bodyLimit: 524288,
       onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
       preHandler: async (request, reply) => requireAdmin(database, request, reply),
       handler: async (request, reply) => {
@@ -334,6 +367,7 @@ export function registerAlbumOrganizationRoutes(
         }
         let selection: { rootId: string; segments: string[] };
         let skippedAssetIds: string[] = [];
+        let sourceSelection: OrganizationSourceSelection | undefined;
         if (method === "POST") {
           if (!("rootId" in body) || typeof body.rootId !== "string" ||
               !config.organizationRoots.some((root) => root.id === body.rootId) ||
@@ -343,6 +377,7 @@ export function registerAlbumOrganizationRoutes(
             return reply.code(400).send({ message: "Ungültige Vorschau-Zielauswahl" });
           }
           selection = { rootId: body.rootId, segments: [...body.segments] };
+          if ("sourceSelection" in body) sourceSelection = parseOrganizationSourceSelection(body.sourceSelection);
         } else {
           if (!current || !("skippedAssetIds" in body) || !Array.isArray(body.skippedAssetIds) ||
               body.skippedAssetIds.length > current.assets.length || !body.skippedAssetIds.every(isOrganizationUuid) ||
@@ -352,6 +387,13 @@ export function registerAlbumOrganizationRoutes(
           }
           selection = structuredClone(current.selection);
           skippedAssetIds = [...body.skippedAssetIds];
+          if ("sourceSelection" in body) return reply.code(400).send({ message: "Quell-Ausschlüsse nur durch neue Vorschau ändern" });
+          if (current.sourceExclusions) sourceSelection = {
+            revision: current.sourceExclusions.revision,
+            decisions: current.sourceExclusions.assets.map((asset) => ({
+              assetId: asset.assetId, action: "skip", expectedReasons: asset.reasons
+            }))
+          };
         }
         if (!config.organizationPostgres || !config.organizationSourceMappings.length) {
           return reply.code(503).send({ message: "PostgreSQL-Verbindung oder Quellpfadzuordnungen sind nicht konfiguriert" });
@@ -366,7 +408,8 @@ export function registerAlbumOrganizationRoutes(
           const version = await requireOrganizationVersion(config, apiKey, signal);
           await inspectSchema(postgres, version, signal);
           const preview = await collectPreview(
-            config, postgres, apiKey, version, request.params.albumId, selection, maxBytes, skippedAssetIds, signal
+            config, postgres, apiKey, version, request.params.albumId, selection, maxBytes, skippedAssetIds, signal,
+            undefined, undefined, maxBytes, sourceSelection
           );
           if (method === "PUT" && current && preview.snapshotId !== current.snapshotId) {
             throw Object.assign(new Error("Quellen oder Ziele haben sich geändert; Vorschau neu berechnen und Entscheidungen erneut treffen"),
@@ -413,7 +456,8 @@ export function registerAlbumOrganizationRoutes(
     return { plan: null };
   });
 
-  for (const url of ["/api/admin/album-organization/preview-comparison", "/api/admin/album-organization/plans"]) {
+  for (const url of ["/api/admin/album-organization/preview-comparison", "/api/admin/album-organization/plans",
+    "/api/admin/album-organization/source-exclusions"]) {
     app.post(url, {
       bodyLimit: 1024 * 1024,
       onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
@@ -429,6 +473,15 @@ export function registerAlbumOrganizationRoutes(
         return reply.code(400).send({ message: "Zwei bis zehn eindeutige Albumvorschauen mit gültigen Versionen erforderlich" });
       }
       const hasDecisions = "decisions" in body;
+      let confirmedSourceExclusions: string[] = [];
+      if ("confirmedSourceExclusions" in body) {
+        if (!hasDecisions || !Array.isArray(body.confirmedSourceExclusions) || body.confirmedSourceExclusions.length > 1000 ||
+            !body.confirmedSourceExclusions.every(isOrganizationUuid) ||
+            new Set(body.confirmedSourceExclusions).size !== body.confirmedSourceExclusions.length) {
+          return reply.code(400).send({ message: "Ungültige globale Quell-Ausschlussbestätigung" });
+        }
+        confirmedSourceExclusions = [...body.confirmedSourceExclusions];
+      }
       let decisions: ConflictDecision[] = [];
       let expectedComparisonId = "";
       if (hasDecisions) {
@@ -443,6 +496,10 @@ export function registerAlbumOrganizationRoutes(
         return reply.code(400).send({ message: "Globale Zielentscheidungen fehlen" });
       }
       const persist = url.endsWith("/plans");
+      const refreshSources = url.endsWith("/source-exclusions");
+      if (refreshSources && (!hasDecisions || decisions.length !== 0 || confirmedSourceExclusions.length === 0)) {
+        return reply.code(400).send({ message: "Ausdrückliche globale Quell-Bestätigung ohne Zielentscheidungen erforderlich" });
+      }
       let expectedPlanRevision: string | null = null;
       if (persist) {
         if (!hasDecisions || !("expectedPlanRevision" in body) || !(body.expectedPlanRevision === null ||
@@ -478,9 +535,12 @@ export function registerAlbumOrganizationRoutes(
       return withOrganizationReadDeadline(async (signal) => {
         const version = await requireOrganizationVersion(config, apiKey, signal);
         await inspectSchema(postgres, version, signal);
-        const result = await collectOrganizationPreviewComparison(
-          config, postgres, apiKey, version, previews, maxBytes, signal, collectPreview
-        );
+        const storedComparison = buildOrganizationPreviewComparison(previews);
+        const result = refreshSources ? await refreshOrganizationSourceExclusions(
+          config, postgres, apiKey, version, previews, expectedComparisonId, confirmedSourceExclusions,
+          maxBytes, signal, collectEligibility, collectPreview
+        ) : storedComparison.sourceExclusionsRequireRefresh ? storedComparison :
+          await collectOrganizationPreviewComparison(config, postgres, apiKey, version, previews, maxBytes, signal, collectPreview);
         signal.throwIfAborted();
         requireAdmin(database, request, reply);
         if (reply.sent) return reply;
@@ -489,8 +549,16 @@ export function registerAlbumOrganizationRoutes(
               readOrganizationMovePreview(database, encryptionKey, user.id, albumId)?.revision !== expectedRevision)) {
           return reply.code(409).send({ message: "Operationsstatus, persönlicher Key oder gespeicherte Vorschauen wurden während des Vergleichs geändert" });
         }
+        if (refreshSources) {
+          saveOrganizationMovePreviewBatch(database, encryptionKey, user.id, result.previews,
+            new Map(references.map((reference) => [reference.albumId, reference.expectedRevision])));
+          return result;
+        }
+        if (result.sourceExclusionsRequireRefresh && hasDecisions) {
+          return reply.code(409).send({ message: "Widersprüchliche Quell-Auswahl zuerst ausdrücklich für alle Alben neu berechnen" });
+        }
         if (!hasDecisions) return result;
-        const resolution = resolveOrganizationPreviewComparison(result, expectedComparisonId, decisions);
+        const resolution = resolveOrganizationPreviewComparison(result, expectedComparisonId, decisions, confirmedSourceExclusions);
         return persist ? { plan: saveOrganizationPlan(database, encryptionKey, user.id, result, resolution, expectedPlanRevision) } :
           { ...result, resolution };
       });

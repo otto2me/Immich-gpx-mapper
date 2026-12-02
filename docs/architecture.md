@@ -545,6 +545,45 @@ Backup-Prozesse bleiben serverseitige Secrets und sind von UI-Profilen
 getrennt. Normale Mapper-Benutzer sehen den Administrationsbereich nicht und
 können dessen API-Routen auch nicht direkt aufrufen.
 
+Die lesende Quell-Evidenzprüfung bietet einen getrennten, flüchtigen
+Überspringworkflow. `POST .../albums/:albumId/file-evidence` akzeptiert
+weiterhin keinen Body für die vollständige Prüfung. Optionaler Body:
+`{expectedRevision, decisions:[{assetId, action:"skip", expectedReasons}]}`.
+Höchstens 1.000 eindeutige Entscheidungen und 512 KiB, nur bekannte Gründe,
+keine unbekannten Eingabefelder. Jede nicht leere Auswahl benötigt die
+vorherige 64-stellige Hex-Revision. Ungültige Eingaben ergeben HTTP 400,
+geänderte Evidenz oder Gründe HTTP 409. Bestehende Admin-/Key-/Schema-/
+Operationsprüfungen und 120-Sekunden-/Bytegrenzen bleiben erhalten.
+
+Der Collector bildet die Revision vor dem Fingerprinting aus Immich-Version,
+Album-Markern/Metadaten, nach ID sortierten PostgreSQL-Asset-/Librarydaten
+und der serverseitigen Root-/Quellpfadkonfiguration. Der Hash enthält keine
+Entscheidungen und ist kein Dateiinhalts- oder atomarer Snapshotnachweis.
+Ein erwarteter abweichender Stand wird vor dem Dateizugriff verweigert;
+API-/DB-/Album-Rechecks prüfen weiterhin auch übersprungene Assets.
+Nur geeignete Quellen und deren referenzierte Sidecars werden gelesen;
+ihre bestehenden Fingerprint-, Alias- und gemeinsamen Budgetprüfungen
+werden nicht abgeschwächt. Die Antwort ergänzt `revision` und `skipGroups`:
+eine Partition aller blockierten/übersprungenen Assets; gültige ausgewählte
+Live-Photo-Verknüpfungen bilden gemeinsame Gruppen. Eignungsanalyse erzwingt
+die paarweise Entscheidung serverseitig. Gruppen und Gründe sind keine
+vom Client selbst zu definierenden Ausnahmen.
+
+Frontend-Parser prüfen Gruppenmitgliedschaften, eindeutige Gründe,
+Zähler/Teilstatus und die genaue angeforderte Auswahl/Revision.
+UI unterscheidet geänderte Auswahl vom letzten Prüfstand und kennzeichnet
+`partial=true` ausdrücklich als ungeprüfte ausgeschlossene Quellen.
+Auch `ready=true` bei vollständig übersprungener Auswahl bedeutet keine
+aktive Quelle oder Move-Freigabe. Auswahlwechsel zwischen Alben, Reload
+und Fehler verwerfen den Stand; verspätete Evidenzantworten werden über
+Requestkennung und Albumbindung ignoriert. Keine automatische Persistenz
+oder Übernahme in die Dateivorschau und keine neue Backuptabelle.
+Die normale Zielvorprüfung verweigert Teil-Evidenz weiterhin.
+Die separate ausdrückliche Vorschauübernahme verwendet den unten beschriebenen
+versionierten Ausschlussvertrag mit Inventar-/Grundbindung und Mehralbum-Semantik;
+ausgeschlossene Quellen dürfen niemals als fingerprintgeprüfte Dateien
+oder als global konfliktfrei dargestellt werden.
+
 Jeder Lauf folgt derselben UI-Abfolge: Eingaben, Vorprüfung, Vorschau,
 Konfliktauflösung, ausdrückliche Bestätigung, Fortschritt und Ergebnis. Die
 Vorprüfung zeigt verständlich erkannte Immich-Version, Datenbankschema,
@@ -577,13 +616,59 @@ Vorschautabelle verwerfen den aktuellen Vorschau-Bestand.
 Ein späterer ausführbarer Gesamtplan muss zusätzlich Mehralbum-Konflikte,
 Wartung, tatsächliche Schreibprüfung, Backup und Recovery-Gates abdecken.
 
+Explizit erneut geprüfte Quell-Ausschlüsse sind separat und optional als
+`sourceExclusions: {revision, assets: [{assetId, livePhotoVideoId, reasons}]}`
+snapshotgebunden gespeichert. `assets` enthält weiterhin nur echte,
+fingerprintgeprüfte Originale/Sidecars. Ausschlüsse haben keine erfundenen
+Dateieinträge, Größen, Hashes, Dateisystemidentitäten oder Librarynachweise.
+`checksPassed` bleibt bei Teilvorschauen immer `false`; mindestens eine
+geeignete Quelle ist erforderlich. Nur Preview-POST akzeptiert die gebundene
+`sourceSelection`; PUT übernimmt die gespeicherten Ausschlüsse unverändert
+und prüft Revision/Gründe erneut. Normale Zielvorprüfung bleibt vollprüfend.
+Legacy-Vorschauen ohne optionales Feld bleiben unverändert lesbar.
+
+Der Vergleich bildet die Vereinigung ausgeschlossener Quellen samt transitiv
+ausgewählten Live-Photo-Partnern, ohne nicht ausgewählte Phantompartner.
+Betroffene und lokal ausschließende Alben bleiben separat sichtbar.
+Diese Quellen sind weder aktive Dateizuordnungen noch normale globale
+Ziel-Skips. `confirmedSourceExclusions` und `pendingSourceExclusions` trennen
+ausdrücklich bestätigte von offenen Ausschlüssen; halbe Paare sind unzulässig.
+Der Kapazitätsbedarf enthält nur verbleibende echte Dateien.
+Die Vergleichsgrenze von 1.000 zählt Dateizuordnungen einschließlich
+Mehrfachzählungen und zusätzlich jeden ungeprüften Ausschlusseintrag.
+
+Bei widersprüchlichen gespeicherten Quell-Auswahlen liefert die read-only
+Vergleichs-API zunächst eine ausdrücklich alte Momentaufnahme mit
+`sourceExclusionsRequireRefresh=true`, keine behauptete erfolgreiche
+Dateineuprüfung. Direkte Zielauflösung/Planspeicherung ist dann gesperrt.
+Die separate, schreibende Admin-API
+`POST /api/admin/album-organization/source-exclusions` verlangt die exakten
+Albumrevisionen, Vergleichskennung und Bestätigung aller aufgeführten Quellen.
+Sie prüft zuerst ausschließlich Metadaten/DB-Eignung ohne Medienzugriffe,
+damit auch inzwischen geheilte ausgeschlossene Quellen vor jedem Dateizugriff
+verweigert werden. Danach berechnet sie Vorschauen für alle ausgewählten Alben neu und
+führt anschließend zwei vollständige Vergleichsprüfdurchläufe aus.
+Sämtliche Dateilesezugriffe teilen ein Bytebudget und die bestehende
+120-Sekunden-Frist; das snapshotgebundene konfigurierte Limit bleibt getrennt.
+Geheilte/geänderte Ausschlussgründe, neue Blocker, fehlende aktive Quellen
+oder veränderte Versionen/Rollen/Keys/Operationsstände führen zum Fehler.
+Erst danach ersetzt eine einzige SQLite-Transaktion alle verschlüsselten
+Vorschauen mit Compare-and-Swap; ein späterer Versionskonflikt rollt auch
+frühere Aktualisierungen zurück. Bestehende Zielentscheidungen werden nicht
+automatisch auf neue Snapshots übertragen. Dieser Endpunkt unterliegt dem
+vorhandenen Backup-Schreibschutz/Dirty-Tracking; die Medien bleiben unverändert.
+Gesamtentwurf und verschlüsseltes Mapper-Backup/Restore behalten die optionalen
+Ausschlüsse/Bestätigungen, validieren Zusammenfassungen erneut und bleiben
+`draft`/`executionAllowed=false`.
+
 Ein separater read-only Vergleich verbindet jetzt zwei bis zehn eigene
 gespeicherte Albumvorschauen über deren erwartete Revisionen. Alle
 Quellen und Ziele werden in zwei vollständigen Durchläufen unter einer
-gemeinsamen Frist und einem gemeinsamen Bytebudget neu gelesen.
+gemeinsamen Frist und einem gemeinsamen Bytebudget neu gelesen
+(ausgenommen der oben beschriebenen, ausdrücklich alten Konfliktanzeige).
 Das verbleibende Lesebudget ist getrennt vom unveränderten konfigurierten
 Limit, das die Einzelalbum-Snapshots bindet. Höchstens 1000 Dateizuordnungen,
-einschließlich Sidecars und Mehrfachzählungen. Geänderte Snapshots, Rollen,
+einschließlich Sidecars, Mehrfachzählungen und Quell-Ausschlusseinträgen. Geänderte Snapshots, Rollen,
 Keys, Operationsstatus oder gespeicherte Revisionen führen zum Fehler;
 es werden weder Einzelalbum-Entscheidungen noch Gesamtpläne gespeichert.
 Gemeinsame Assets benötigen übereinstimmende Quellevidenz. Die vorhandene
@@ -664,8 +749,8 @@ Frontend-Parser und gespeicherte Entwürfe behalten die Evidenz und prüfen
 den Vergleichsstatus; ein unbegründetes `filesystemChecked` wird abgewiesen.
 Getrennte NFS-Exporte können abweichende Device/Inode-Kennungen für dasselbe
 Objekt liefern. Die beobachteten Identitäten beweisen daher keinen
-vollständigen Alias-Ausschluss. Export-/Mount-/Speicherpool-Zuordnung,
-vollständige Backupkapazität,
+vollständigen Alias-Ausschluss. Physischer Nachweis der Export-/Mount-/Speicherpool-Zuordnung,
+Kapazität für DB-Sicherung und Journal,
 ausführbare Gesamtplanung und Wartungs-/Recovery-Gates stehen weiter aus.
 Der Vergleich bleibt nicht atomar und liefert keine Ausführungsfreigabe.
 
@@ -680,9 +765,9 @@ validierbar und restorefähig bleiben.
 Nur wenn sämtliche Vorschauen diese Gerätekennung haben, enthält die
 globale Resolution `capacity`: sortierte `filesystems` mit `filesystemId`,
 `requiredBytes`, `availableBytes`, `sufficient`, den gemeinsamen Status
-`sufficient` und den separaten `fileBackupBytes`-Grundbedarf.
+`sufficient` und aus Kompatibilitätsgründen weiterhin `fileBackupBytes`.
 Der Resolver gruppiert die bereits deduplizierten aktiven Dateizuordnungen
-nach Ziel-Gerätekennung, summiert mit BigInt und verwendet pro Gruppe die
+nach Ziel-Gerätekennung und konfiguriertem Speicherpool, summiert mit BigInt und verwendet pro Gruppe die
 kleinste freie Kapazität sämtlicher zugehöriger Zielbeobachtungen.
 Kapazität einer anderen Gruppe kompensiert keinen Fehlbetrag.
 Keine Zusatz-Reads, keine automatische Rename-/Same-Device-Ersparnis;
@@ -691,11 +776,38 @@ Globale Skips und ungelöste Konflikte zählen nicht zum aktiven Teilbedarf,
 lokale Skips dagegen weiterhin. Auch Dateiblocker reduzieren den Bedarf nicht.
 Leere aktive Auswahl ergibt keine Gruppen/0 Byte und bleibt unausführbar.
 
-`fileBackupBytes` beschreibt eine zusätzliche vollständige Kopie derselben
-aktiven Dateien, nicht die Gesamtsicherung: DB-Dump, Mapper-Sicherung,
-Journal, Verschlüsselung/Archiv, Aufbewahrung und Overhead fehlen ebenso
-wie die Prüfung des Backupziels. Bei gemeinsamem Speicherpool addieren
-sich Ziel- und Backupbedarf. Verschiedene Gerätekennungen sind kein Beweis
+`ORGANIZATION_ROOTS` akzeptiert optional je Freigabe `capacityPoolId`:
+1–64 ASCII-Buchstaben/Ziffern, `_` oder `-`; ungültige Werte einschließlich
+`null` und Leerstring verweigern den Start. Gleiche physische Pools erhalten
+dieselbe Kennung. `inspectOrganizationPreviewFolder` gibt ausschließlich
+`SHA256("capacity-pool:" + capacityPoolId)` weiter. Der optionale Hash
+`filesystem.capacityPoolId` setzt eine Ziel-Gerätekennung voraus und wird
+zusammen mit der Rootkonfiguration an Snapshot/Revision gebunden. Keine neue
+DB-Tabelle oder Migration, keine Rohkennung in der Ordnerfreigaben-API.
+
+Gleiche Geräte oder gleiche Poolhashes verbinden Kapazitätsgruppen transitiv:
+Gerät A/Pool X und Gerät B/Pool X sowie Gerät B/Pool Y und Gerät C/Pool Y
+ergeben eine gemeinsame Gruppe. Unterschiedliche konfigurierte Pools können
+eine beobachtete Gerätegleichheit nicht aufteilen. Gruppen-ID ist die
+lexikografisch kleinste Gerätekennung der verbundenen Vorschauen; ohne
+Poolfelder bleiben Ausgabe und historische Revisionen unverändert.
+Pro Gruppe zählt nur die kleinste freie Beobachtung, niemals die Summe.
+Widersprüchliche optionale Poolzuordnungen derselben Root-ID oder desselben
+Zielverzeichnisses werden mit HTTP 409 abgewiesen, auch vorhanden/fehlend
+gemischt. Änderung der Konfiguration erfordert neue Einzelvorschauen;
+gespeicherte Altstände bleiben sichtbar alte Momentaufnahmen.
+Backend, strikter Frontendparser und verschlüsselte Plan-/Backupvalidierung
+rechnen dieselbe Gruppierung nach. Die UI zeigt Kapazitätsgruppen und warnt
+bei fehlender Zuordnung. Betreiberangaben beweisen weder physische Trennung
+noch Aliasfreiheit, Quotas, Schreibrechte oder atomaren Rename.
+
+`fileBackupBytes` bleibt ausschließlich als historischer, exakt validierter
+Snapshotwert erhalten, damit gespeicherte Entwürfe samt Revision und
+verschlüsselte Mapper-Backups lesbar bleiben. Er wird nicht mehr in der UI
+angezeigt und weder zu `requiredBytes` addiert noch als Medienbackup-Gate
+verwendet. Eine zweite Sicherung der Originale/Sidecars ist nicht gefordert.
+DB-Dump, Mapper-Sicherung und Journal einschließlich Aufbewahrung und Overhead
+benötigen separat zu prüfenden Platz. Verschiedene Gerätekennungen sind kein Beweis
 getrennter NFS-Speicherpools; gleiche Kennungen mit unterschiedlichen Quotas
 bleiben ebenfalls nur konservative Beobachtungen, keine Schreib-/Quota-
 Freigabe. Gespeicherte Werte sind alte Momentaufnahmen. Freie Blöcke bleiben
@@ -753,6 +865,15 @@ fortzusetzen. Ein Abbruch stoppt an einer sicheren Asset-Grenze und lässt
 Journal und Wiederanlaufstatus bestehen. Diese Entscheidung allein gibt
 keinen produktiven Lauf frei.
 
+**Verbindlicher Sicherungsvertrag nach Betreiberklarstellung:** Der Mapper
+erstellt und verlangt keine zusätzliche Bilddatei-/Sidecarsicherung und
+keine entsprechende Backupzielkonfiguration. Das unabhängige Medienbackup
+liegt beim Betreiber; es wird nicht als durch den Mapper geprüft dargestellt.
+Datei-Recovery bedeutet hier journalgestütztes Rückverschieben, nicht
+Wiederherstellung aus einer vom Mapper erzeugten Medienkopie. Bei Verlust
+oder Beschädigung der benötigten Dateien wird angehalten und auf die
+unabhängige Sicherung verwiesen, niemals erfolgreicher Rollback behauptet.
+
 Vor dem Lauf entstehen ein PostgreSQL-Pre-Flight-Backup und ein
 Integritätsnachweis für das Move-Journal. Eine Datenbankwiederherstellung
 allein stellt verschobene Dateien nicht wieder her: Wiederherstellung muss
@@ -763,6 +884,18 @@ Immich-Schreibvorgängen. Die UI weist darauf hin, dass ein vollständiger
 Immich-DB-Restore auch Änderungen außerhalb dieses Tools zurücksetzen kann.
 Journal und Sicherung werden nicht gelöscht, bevor DB- und Dateizustand
 erfolgreich geprüft wurden.
+
+Ein direkter Rename darf nur bei nachgewiesener Unterstützung des konkreten
+Quell-/Zielwegs verwendet werden, stets ohne Überschreiben und mit
+kompensierendem Rückweg. Gleiche physische HDD oder unterschiedliche
+Verzeichnisse beweisen dies über Mount-/NFS-Exportgrenzen nicht (`EXDEV`).
+Beim Kopierweg wird die Quelle erst nach vollständig geschriebener,
+dauerhaft gespeicherter und per Größe/Hash geprüfter Zielkopie, passendem
+DB-Commit und persistiertem Journalnachweis entfernt. Unterbrechungen an
+diesen Grenzen müssen eindeutig rekonstruierbar bleiben; unbekannte
+Zustände und belegte Rückziele erfordern manuelle Auflösung.
+Der konservative Kopierplatzbedarf bleibt bis zum Nachweis eines sicheren
+Rename-Wegs bestehen und ist keine zusätzliche Backupanforderung.
 
 Der Betreiber hat entschieden, Immich-Backup und den ausdrücklich bestätigten
 Restore in den Mapper zu integrieren. Backup- und Restore-Identitäten bleiben

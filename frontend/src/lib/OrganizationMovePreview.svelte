@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, type OrganizationMovePreview } from "./api.js";
+  import { api, type OrganizationMovePreview, type OrganizationAlbumFileEvidence } from "./api.js";
   import OrganizationPreviewComparison from "./OrganizationPreviewComparison.svelte";
 
-  let { albumId, albumName, selection, disabled, reasonLabel }: {
+  let { albumId, albumName, selection, disabled, reasonLabel, sourceEvidence = null }: {
     albumId: string; albumName: string; selection: { rootId: string; segments: string[] } | null; disabled: boolean;
     reasonLabel: (reason: string) => string;
+    sourceEvidence?: OrganizationAlbumFileEvidence | null;
   } = $props();
   let preview = $state<OrganizationMovePreview | null>(null);
   let knownRevision = $state<string | null>(null);
@@ -49,13 +50,15 @@
   });
   $effect(() => () => { requestId++; });
 
-  async function calculate(action: "create" | "update" | "delete") {
-    if (action === "create" && !selection || action !== "create" && !knownRevision) return;
+  async function calculate(action: "create" | "createPartial" | "update" | "delete") {
+    if ((action === "create" || action === "createPartial") && !selection ||
+        action !== "create" && action !== "createPartial" && !knownRevision) return;
     const request = ++requestId;
     const id = albumId;
     const revision = knownRevision;
     const selected = selection ? { rootId: selection.rootId, segments: [...selection.segments] } : null;
     const skipped = [...skippedAssetIds].sort();
+    const sources = action === "createPartial" && sourceEvidence ? $state.snapshot(sourceEvidence) : undefined;
     preview = null;
     freshlyChecked = false;
     loading = true;
@@ -63,6 +66,7 @@
     try {
       let result: OrganizationMovePreview | null;
       if (action === "create" && selected) result = await api.createOrganizationMovePreview(id, selected, revision);
+      else if (action === "createPartial" && selected && sources) result = await api.createOrganizationMovePreview(id, selected, revision, sources);
       else if (action === "update" && revision) result = await api.updateOrganizationMovePreview(id, revision, skipped);
       else if (action === "delete" && revision) result = await api.deleteOrganizationMovePreview(id, revision);
       else throw new Error("Vorschau-Auswahl fehlt");
@@ -99,17 +103,35 @@
   <h3 id="move-preview-title">Dateivorschau und Konfliktauflösung</h3>
   <p>Vorschau für dieses Album innerhalb derselben externen Bibliothek, mit unveränderten Dateinamen im vorhandenen Zielordner.
     Originale und referenzierte Sidecars werden vollständig gelesen. Maximal 1.000 Zieldateien, globales Leselimit und 120 Sekunden.</p>
-  <p>Alle Quellen müssen die bestehende Datei-/Datenbankevidenzprüfung bestehen. Offline-, gelöschte oder sonst blockierte Quellen
-    verhindern diese Vorschau; die Überspringen-Auswahl unten löst nur Konflikte bereits geprüfter Assets.</p>
+  <p>Aktive Quellen müssen die vollständige Datei-/Datenbankevidenzprüfung bestehen. Für blockierte Quellen kann eine oben ausdrücklich
+    geprüfte Quell-Ausschlussauswahl separat übernommen werden. Diese Quellen bleiben ungeprüft und ohne Dateiplan.
+    Die Überspringen-Auswahl unten gilt dagegen nur für bereits geprüfte Assets.</p>
   <p>Es werden keine Medien oder Immich-Daten verändert. Die Vorschau und Entscheidungen werden verschlüsselt im Mapper gespeichert
     (ein aktueller Stand je Konto und Album), nicht in Immich. Neu berechnen setzt Überspringen-Entscheidungen zurück.</p>
   <button type="button" disabled={disabled || loading || !selection || !!error} onclick={() => calculate("create")}>Vorschau berechnen und im Mapper speichern</button>
+  {#if sourceEvidence?.ready && sourceEvidence.partial && sourceEvidence.counts.eligible > 0}
+    <button type="button" disabled={disabled || loading || !selection || !!error}
+      onclick={() => calculate("createPartial")}>Geprüfte Quell-Ausschlüsse ausdrücklich übernehmen und Teilvorschau speichern</button>
+    <p>Nur diese Schaltfläche übernimmt die geprüften Ausschlüsse. Normales Neuberechnen prüft wieder ohne Ausschlüsse.
+      Im Mehralbum-Entwurf ist eine zusätzliche globale Bestätigung nötig.</p>
+  {/if}
   <button type="button" disabled={loading} onclick={load}>Gespeicherte Vorschau erneut laden</button>
   {#if !selection}<p>Für eine neue Vorschau zuerst einen Zielordner vorläufig auswählen.</p>{/if}
   {#if loading}<p role="status">Vorschau wird geladen oder lesend neu geprüft ...</p>{/if}
   {#if error}<p class="error" role="alert">{error} Erneut laden zeigt nur den gespeicherten alten Stand; für aktuelle Evidenz neu berechnen.</p>{/if}
   {#if preview}
+    {#if preview.sourceExclusions}
+      <p class="warning">Teilvorschau: {preview.sourceExclusions.assets.length} Quellen ausdrücklich ausgeschlossen und nicht dateigeprüft.
+        Keine Aussage zu Größe, Hash, Sidecars oder Dateisystemaliasen dieser Quellen; nicht im Kopierbedarf enthalten.</p>
+      <ul>{#each preview.sourceExclusions.assets as source (source.assetId)}
+        <li><code>{source.assetId}</code>: {source.reasons.map(reasonLabel).join("; ")}</li>
+      {/each}</ul>
+      <p>Die Auswahl ist gespeichert, nicht automatisch global bestätigt. Für Wiedereinschluss oben ohne Überspringen prüfen
+        und die Vorschau normal neu berechnen. Geänderte Gründe verweigern alte Ausschlüsse.</p>
+    {/if}
     <p>Gespeicherte Zielauswahl: <strong>{preview.selection.rootId}{#each preview.selection.segments as segment} / {segment}{/each}</strong></p>
+    <p>Speicherpool-Zuordnung: {preview.filesystem?.capacityPoolId ? "serverseitig konfiguriert; Betreiberangabe" : "nicht konfiguriert; getrennte NFS-Kennungen können denselben Pool verbergen"}.
+      Änderungen erfordern neue Einzelvorschauen für alle betroffenen Alben.</p>
     {#if !matchingSelection}<p class="warning">Die gespeicherte Vorschau gehört nicht zur aktuellen Ordnerauswahl. Entscheidungen sind gesperrt.</p>{/if}
     <p>Prüfzeit: {new Date(preview.observedAt).toLocaleString("de-DE")} · Version: <code>{preview.revision}</code></p>
     {#if !freshlyChecked}<p class="warning">Nur gespeicherter Stand, nicht erneut gegen Immich oder Dateien geprüft.</p>{/if}

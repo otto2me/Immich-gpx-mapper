@@ -148,6 +148,204 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
+### Aktueller lokaler Folgeschritt: gemeinsame Speicherpools in der Vorschau
+
+Optionale serverseitige `capacityPoolId` je `ORGANIZATION_ROOTS`-Freigabe
+implementiert: 1–64 ASCII-Buchstaben/Ziffern, `_` und `-`; ungültige Werte
+verhindern den Start. Nur ein SHA-256-Wert gelangt in die Dateivorschau,
+kein Rohwert in die Ordnerfreigaben-API. Rootkonfiguration und Poolhash sind
+snapshot-/revisionsgebunden; Änderungen erfordern neue Einzelvorschauen.
+Keine Migration, Legacy-Vorschauen/Entwürfe bleiben lesbar.
+
+Gleiche beobachtete Geräte oder konfigurierte Pools verbinden Ziele transitiv.
+Pro Gruppe aktiven deduplizierten BigInt-Kopierbedarf summieren und kleinste
+freie Zielbeobachtung verwenden; nie freie Kapazitäten addieren.
+Unterschiedliche Poolkennungen teilen gleiche Geräte nicht auf.
+Widersprüchliche Root-/Zielzuordnungen einschließlich vorhanden/fehlend
+verweigern den Vergleich mit HTTP 409. Backend, Frontendparser, verschlüsselte
+Entwürfe und Mapper-Backup/Restore behalten und validieren die Evidenz.
+UI nennt Kapazitätsgruppen, Betreiberangabe statt physischem Nachweis und
+warnt vor fehlenden Zuordnungen. Keine zusätzliche Medienbackupanforderung.
+
+Validierung: Frontend-/Backendbuild und strikter Frontend-API-Typecheck
+bestanden. Insgesamt 101 unterschiedliche gezielte Linux-Tests in
+gekoppelten Teilmengen ohne Fehler/Skips: Konfigurationsgrenzen, echte
+read-only Ordnerbeobachtung, 51/52/53 Byte für 52 Byte gemeinsamen Bedarf,
+transitive und reihenfolgeunabhängige Gruppierung, exakte große BigInts,
+Dedup-/Skipregeln, Konfigurationsbindung, widersprüchliche Zuordnungen,
+Frontendparser, verschlüsselte Vorschau-/Planpersistenz, Mapper-Backup/
+Restore und gekoppelte Quell-/Ziel-/Ausschluss-APIs. Abschließender
+41-Test-Lauf prüfte zusätzlich die Rohwertauslassung der Admin-API.
+
+Isolierte Browserprobe mit echter Vergleichskomponente und APIparsern,
+ausschließlich synthetischen HTTP-Antworten: zwei unterschiedliche
+Gerätekennungen mit gemeinsamem Pool zeigen eine Gruppe; 52/51 Byte
+unzureichend, exakt 52/52 Byte gedeckt. Ohne Poolzuordnung zwei
+Gerätegruppen und ausdrückliche Warnung. Keine Medienbackupanforderung;
+409 entfernt die alte Kapazitätsanzeige. Tastaturauswahl und 390-Pixel-
+Ansicht ohne horizontalen Überlauf bestanden. Temporäre Route entfernt,
+Testserver beendet und Probetab auf leerer Seite; keine Live-Anmeldung.
+
+Die vom Betreiber gemeldeten NAS-Medienverzeichnisse gehören auf dessen
+Angabe hin in einen gemeinsamen Pool. Es wurde keine produktive
+Konfiguration, kein Mount und kein Deployment geändert. Physischer
+Alias-/Poolnachweis, Quotas, Schreib-/Renamefähigkeit sowie DB-Sicherungs-,
+Journal- und Recovery-End-to-End-Gates bleiben offen.
+
+### Vorherige Klarstellung: keine zusätzliche Bildersicherung durch den Mapper
+
+Betreiber hat den Vertrag ausdrücklich bestätigt: unabhängige Bildersicherung
+in eigener Verantwortung; der Mapper verlangt/erstellt keine zusätzliche
+Original-/Sidecarkopie als Backup und kein Medienbackupziel. Für spätere
+Moves bleiben geprüfte Immich-DB-Sicherung, dauerhaftes Dateijournal und
+geprüftes Rückverschieben Pflicht. DB-Restore allein setzt Dateien nicht
+zurück. Mapper-ZIP-Sicherungen bleiben unverändert und davon getrennt.
+Dies ersetzt ältere Aussagen zum zusätzlichen Datei-Backup-Grundbedarf.
+
+Die UI zeigt diesen Bedarf nicht mehr und unterscheidet temporären
+Move-Kopierplatz von Backup. `fileBackupBytes` bleibt ausschließlich für
+Snapshot-/Revisions-/Backupkompatibilität erhalten, unverändert validiert
+und ohne zusätzliches Kapazitätsgate. Gleiche HDD beweist über getrennte
+Mounts keinen Rename; konservativer Kopierplatz bleibt erforderlich.
+Beim späteren Kopierweg Quelle erst nach dauerhaft gespeicherter und
+geprüfter Zielkopie, DB-Commit und Journalnachweis entfernen. Unbekannte
+Zustände, belegte Rückziele oder Dateiänderungen stoppen die Recovery.
+
+Die gemeldeten NAS-Medienverzeichnisse teilen laut Betreiber dieselbe HDD;
+logische Poolzuordnung war zu diesem Zwischenstand noch offen. Kein Deployment, keine Mountänderung,
+keine Moves, Scans oder produktiven DB-Schreib-/Restorezugriffe.
+Ausführbare Datei-Recovery und vollständige Wartungs-/Sicherungsgates
+bleiben Implementierungsarbeit, nicht bereits nachgewiesene Funktionen.
+
+Validierung dieser Anpassung: Frontend-/Backendbuild und strikter
+Frontend-API-Typecheck bestanden. 45 gezielte Linux-Tests ohne Fehler/Skips
+für Gesamtkapazität, verschlüsselte Entwürfe, Ausschlüsse und Mapper-
+Backup/Restore bestanden. Zusätzliche Grenze geprüft: 26 Byte freier
+Zielplatz für 26 Byte Original/Sidecar genügen ohne weitere Medienbackup-
+Reserve; 25 Byte werden als unzureichend erkannt. Dies prüft die Vorschau,
+nicht die noch ausstehende Move-/Recovery-Ausführung.
+
+### Lokaler Folgeschritt vom 02.12.2026: persistierte Quell-Ausschlüsse und globale Klärung
+
+Auf ausdrückliche Betreiberentscheidung keine automatische globale Skip-/
+Moveentscheidung bei widersprüchlicher Quell-Auswahl. Separate UI-Aktion
+übernimmt die geprüfte diagnostische Auswahl in eine gespeicherte
+Teilvorschau. Ausgeschlossene IDs, Gründe, Live-Photo-Verweise und
+Evidenzrevision bleiben getrennt von echten Dateien. Kein Dateilesen,
+Fingerprint, Aliasnachweis oder Kopierbedarf für Ausschlüsse.
+Aktive Quellen behalten sämtliche bisherigen Prüfungen. Teilvorschau immer
+`checksPassed=false`; vollständig ausgeschlossene Alben weiterhin HTTP 409.
+POST erstellt, GET lädt; PUT behält bestehende Ausschlüsse unverändert.
+Veraltete Evidenzrevision/Gründe verweigern die Übernahme.
+
+Mehralbum-Vergleich zeigt die Union ausgeschlossener Quellen samt ausgewählten
+Live-Photo-Partnern, betroffenen und ausschließenden Alben. Explizite globale
+Bestätigung oder Neubearbeitung aller betroffenen Einzelvorschauen ohne
+Ausschlüsse erforderlich. Unbestätigte Ausschlüsse sind offen, keine
+normalen globalen Ziel-Skips. Bei widersprüchlichen alten Einzelständen wird
+keine erfolgreiche Dateineuprüfung behauptet; zunächst Konfliktanzeige,
+Zielauflösung/Planspeicherung gesperrt. Eine ausdrücklich schreibende
+Globalausschluss-Aktion prüft zuerst nur Metadaten/DB-Eignung ohne Medienzugriff
+(auch bei inzwischen geheilten ausgeschlossenen Quellen), berechnet alle ausgewählten Einzelvorschauen neu,
+prüft sie abschließend zweimal und ersetzt erst danach sämtliche Stände
+atomar mit Compare-and-Swap. Gemeinsames Bytebudget und 120-Sekunden-Frist
+gelten auch für vorbereitende Vorschaulesungen. Geänderte/geheilte
+Gründe, neue Blocker, konkurrierende Änderungen oder Prüfungsausfälle
+verhindern jede Teilübernahme.
+
+Gesamtentwürfe speichern bestätigte/offene Quellen explizit. Vorschau-/Plan-
+Validierung und verschlüsseltes Backup/Restore bleiben abwärtskompatibel;
+keine Schemamigration. Höchstens 1.000 Dateizuordnungen einschließlich
+Mehrfachzählungen plus ungeprüfter Ausschlusseinträge pro Vergleich.
+Gespeicherte Bestätigungen werden nach erneutem Vergleich erst ausdrücklich
+übernommen und erneut geprüft. Keine Ausführungsfreigabe.
+
+Validierung: 83 gekoppelte Linux-Tests als Nicht-Root bestanden, 0 Fehler/Skips:
+echte Teilprüfung mit Original/Sidecar und nicht lesbarer Offlinequelle,
+Reason-/Revisionbindung, POST/GET/PUT, Admin-/Operationsgates, gemischte
+Quell-Konflikte, gültige Live-Photo-Ausschlüsse, 1.000er-Grenze,
+exaktes gemeinsames Bytebudget (156 bestanden / 155 verweigert),
+geheilte/geänderte Gründe, Batch-CAS-Rollback, Planspeicherung/-Reload/
+Versionskonflikte und verschlüsseltes Backup/Restore samt Ablehnung
+gefälschter Ausschlüsse vor Änderung des aktuellen Zustands.
+
+Isolierte Browserprobe mit echten Svelte-Komponenten/API-Parsern und
+ausschließlich synthetischen HTTP-Antworten bestanden: ausdrückliche
+Teilvorschau, ungeprüfte Quellen ohne Dateiplatzhalter, Konfliktanzeige/
+gesperrte Direktauflösung, anfangs unbestätigte Checkbox, Tastaturbestätigung,
+globale Neuberechnung mit exakten IDs und aktualisierten Einzelrevisionen,
+Planspeicherung, Reload ohne automatische Übernahme, ausdrückliche
+Wiederübernahme mit Recheck, offene Bestätigungen, Auswahländerung ohne alte
+Zusammenfassung, 409-Fehler, Albumwechsel und Legacy-Vorschau ohne Ausschlüsse.
+390-Pixel-Ansicht ohne horizontalen Überlauf. Temporäre Fixture entfernt
+und lokaler Server beendet. Keine Live-Anmeldung/Medienzugriffe.
+
+Weiter lokal offen: Export-/Mount-/Speicherpool-Zuordnung, vollständige
+Kapazität für DB-Sicherung und Journal, Wartungs-/Journal-/Recovery-End-to-End-Gates und eigener
+Admin-Haupteinstieg „Ordner zu Alben“. Kein eigener Commit/Push und kein
+Deployment. Live bleibt `immich-gpx-mapper:overall-drafts-20261202-111615`;
+Update erst nach neuer Freigabe und verschlüsselter Sicherung.
+Keine Moves, Scans, PostgreSQL-Schreibzugriffe oder produktiven Restores.
+
+### Vorheriger lokaler Folgeschritt vom 02.12.2026: explizite Quell-Skips in der Evidenzprüfung
+
+Nach lokalem Kapazitätsbaustein selbstständig weitergearbeitet. Neue
+Quell-Auswahl in der Datei-/Datenbankevidenzprüfung: blockierte Quellen
+explizit überspringen, gültig verknüpfte blockierte Live-Photo-Assets als
+gemeinsame Gruppe. Auswahl und Zurücksetzen lösen vollständige neue
+read-only Prüfungen der verbleibenden geeigneten Originale/Sidecars aus.
+Übersprungene Dateien werden nicht gelesen und sind ausdrücklich ungeprüft;
+Metadaten-/Album-/DB-Rechecks umfassen weiterhin das ganze Inventar.
+
+API akzeptiert höchstens 1.000 eindeutige Entscheidungen/512 KiB mit
+bekannten erwarteten Gründen und vorheriger Evidenzrevision. Die Revision
+bindet Immich-Version, Album-/Asset-/Librarydaten und Quellpfadkonfiguration,
+nicht Dateiinhalte oder Entscheidungen. Veraltete Stände und Gründe werden
+vor Dateizugriff mit HTTP 409 verweigert. Fehlerhafte Eingaben/halbe
+Live-Photo-Paare ergeben HTTP 400. Ohne Body weiterhin Vollprüfung.
+API gibt nur den Hash, Gruppenkennungen, Gründe und bestehende Zähler aus;
+keine Hostpfade oder Zugangsdaten.
+
+Wichtige Grenze: **nur flüchtige diagnostische Teilprüfung**, keine
+Überspring-Freigabe für Moveplanung. Zielprüfung, gespeicherte Dateivorschau
+und Gesamtentwurf übernehmen die Auswahl nicht und verweigern blockierte/
+teilweise geprüfte Quellen weiterhin. Auch vollständig übersprungene
+Auswahl ist kein Move-Nachweis. UI markiert noch ungeprüfte Auswahländerung,
+Teilprüfung und fehlende aktive Quellen. Albumwechsel/Reload/Fehler
+verwerfen den Stand; verspätete alte Albumantworten werden ignoriert.
+Keine Migration, Persistenz oder Änderung bestehender Entwürfe/Backups.
+
+Isolierte Browserprobe mit echter Svelte-Komponente/API-Parsern und
+ausschließlich injizierten synthetischen HTTP-Antworten: gemeinsame
+Live-Photo-Auswahl, gebundene Revision und zwei Entscheidungen, sichtbare
+Teilprüfung, Verwerfen/Vollprüfung, verspätete erfolgreiche Antwort des
+alten Albums, HTTP-409 ohne alte Zusammenfassung, Reload und Tastaturauswahl
+bestanden; 390-Pixel-Ansicht ohne horizontalen Überlauf.
+Temporäre UI-Fixture entfernt, Server beendet; keine Live-Anmeldung,
+produktiven Dateien, Freigaben oder Mounts verwendet.
+
+Abschlussvalidierung: vollständiger Frontend-/Backend-Build und strikter
+Frontend-API-Typecheck bestanden. Das bisherige `value.counts`-Narrowingproblem
+wurde im direkt bearbeiteten Evidenzparser durch eine lokale, geprüfte
+Record-Referenz behoben. 48 gezielte Linux-Tests als Nicht-Root bestanden,
+0 Fehler/Skips: API-Admin-/Bodygrenzen, ungültige/doppelte Entscheidungen,
+veraltete Revision/Gründe, Live-Photo-Gruppen, Parser-/Requestbindung,
+gemischtes Album mit echtem geeignetem Original/Sidecar und nicht lesbarer
+Offlinequelle, unveränderte Bytegrenzen, Reset und weiterhin verweigerte
+Zielplanung bei Teil-Evidenz sowie Vorschau-/Gesamtentwurfregressionen.
+`git diff --check` sauber. Kein eigener Commit/Push.
+
+Damals nächster Vertrag, inzwischen im obigen Folgeschritt umgesetzt: persistierte
+Quell-Ausschlüsse mit Inventar-/Grundbindung vor der Dateivorschau und
+eindeutiger Mehralbum-Semantik. Ausgeschlossene Quellen dürfen dabei
+niemals als fingerprintgeprüft oder global konfliktfrei erscheinen.
+Export-/Mount-/Speicherpool-Zuordnung, vollständige Backupzielkapazität,
+Wartungs-/Journal-/Recovery-Gates bleiben ebenfalls offen.
+Noch kein Deployment: laufendes Image unverändert
+`immich-gpx-mapper:overall-drafts-20261202-111615`; für ein gemeinsames
+Mapper-Update neue Freigabe und verschlüsselte Sicherung erforderlich.
+Keine Moves, Scans, PostgreSQL-Schreibzugriffe oder produktiven Restores.
+
 ### Lokaler Folgeschritt vom 02.12.2026: Gesamtkapazität und Datei-Backup-Grundbedarf
 
 Auf Wunsch lokal weitergearbeitet; keine neue Deploymentfreigabe erteilt.

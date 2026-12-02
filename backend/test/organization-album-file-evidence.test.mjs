@@ -94,6 +94,9 @@ test(`combines ${external ? "external" : "internal"} original and sidecar observ
         );
       const preflight = await targetCheck();
       assert.equal(preflight.checksPassed, true);
+      await assert.rejects(targetCheck(assetSnapshot, read, {
+        ...result, eligibility: { ...result.eligibility, ready: true, partial: true }
+      }), { statusCode: 409 });
       assert.equal(preflight.fileCount, 2);
       assert.ok(!JSON.stringify(preflight).includes(root));
       assert.ok(!JSON.stringify(preflight).includes("/immich"));
@@ -207,6 +210,7 @@ test(`combines ${external ? "external" : "internal"} original and sidecar observ
 }
 
 test("reports an offline asset before attempting to fingerprint its unavailable original", async () => {
+  let updatedAt = "2026-01-01T10:00:00Z";
   const album = "11111111-1111-4111-8111-111111111111";
   const asset = "22222222-2222-4222-8222-222222222222";
   const owner = "33333333-3333-4333-8333-333333333333";
@@ -225,14 +229,14 @@ test("reports an offline asset before attempting to fingerprint its unavailable 
     if (url.includes("/albums/")) return Response.json({ id: album, assetCount: 1, updatedAt: "2026-01-01T10:00:00Z" });
     return Response.json({ id: asset, ownerId: owner, originalPath: "/not-mapped/offline.jpg",
       originalFileName: "offline.jpg", libraryId: null, livePhotoVideoId: null,
-      updatedAt: "2026-01-01T10:00:00Z", isTrashed: false, isOffline: true });
+      updatedAt, isTrashed: false, isOffline: true });
   };
   const assetSnapshot = async () => ({
     assets: [{
       id: asset, ownerId: owner, type: "IMAGE", originalPath: "/not-mapped/offline.jpg",
       checksum: "00", checksumAlgorithm: "sha1", libraryId: null, isExternal: false,
       deletedAt: null, isOffline: true, status: "active", livePhotoVideoId: null,
-      isEdited: false, updatedAt: "2026-01-01T10:00:00Z"
+      isEdited: false, updatedAt
     }],
     libraries: []
   });
@@ -248,6 +252,29 @@ test("reports an offline asset before attempting to fingerprint its unavailable 
     assert.deepEqual(result.eligibility.assets[0].reasons, ["offline_asset"]);
     assert.equal(result.eligibility.ready, false);
     assert.deepEqual(result.fingerprints, []);
+    assert.match(result.revision, /^[0-9a-f]{64}$/);
+    const decisions = [{ assetId: asset, action: "skip", expectedReasons: ["offline_asset"] }];
+    const inspect = (choices, revision) => collectOrganizationAlbumFileEvidence(
+      config, postgres, "key", "3.3.5", [{ albumId: album, targetId: "target" }],
+      roots, mappings, 0, [], undefined,
+      async (_config, _version, assetIds) => {
+        assert.deepEqual(assetIds, []);
+        return [];
+      }, assetSnapshot, choices, revision
+    );
+    const skipped = await inspect(decisions, result.revision);
+    assert.equal(skipped.revision, result.revision);
+    assert.equal(skipped.eligibility.ready, true);
+    assert.equal(skipped.eligibility.partial, true);
+    assert.deepEqual(skipped.eligibility.skipGroups, [[asset]]);
+    assert.deepEqual(skipped.fingerprints, []);
+    assert.deepEqual(skipped.sidecarFingerprints, []);
+    await assert.rejects(inspect(decisions), { statusCode: 409 });
+    await assert.rejects(inspect([{ ...decisions[0], expectedReasons: ["trashed_asset"] }], result.revision), { statusCode: 409 });
+    updatedAt = "2026-01-02T10:00:00Z";
+    await assert.rejects(inspect(decisions, result.revision), { statusCode: 409 });
+    const refreshed = await inspect([], undefined);
+    assert.notEqual(refreshed.revision, result.revision);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(root, { recursive: true, force: true });

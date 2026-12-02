@@ -1,4 +1,5 @@
 import type { AppConfig } from "./config.js";
+import { createHash } from "node:crypto";
 import {
   collectAlbumAssignmentAnalysisWithMetadata, type AlbumTargetSelection
 } from "./organization-album-assignments.js";
@@ -23,19 +24,19 @@ import {
   findOrganizationSourcePathCollisions, resolveOrganizationSourcePaths, type OrganizationSourceMapping
 } from "./organization-source-paths.js";
 
-export async function collectOrganizationAlbumFileEvidence(
+export async function collectOrganizationAlbumEligibility(
   config: AppConfig, postgres: OrganizationPostgresConfig, apiKey: string, version: string,
   selections: readonly AlbumTargetSelection[], roots: readonly OrganizationRoot[],
-  mappings: readonly OrganizationSourceMapping[], maxBytes: number,
+  mappings: readonly OrganizationSourceMapping[],
   decisions: readonly ConflictDecision[] = [], signal?: AbortSignal,
-  readSidecars: typeof collectPostgresSidecarReferences = collectPostgresSidecarReferences,
   readAssets?: typeof collectOrganizationPostgresAssetSnapshot,
-  eligibilityDecisions: readonly OrganizationAssetSkipDecision[] = []
+  eligibilityDecisions: readonly OrganizationAssetSkipDecision[] = [],
+  expectedRevision?: string
 ) {
   const stableRoots = structuredClone(roots);
   const stableMappings = structuredClone(mappings);
   const stablePostgres = structuredClone(postgres);
-  const identities = new Set<string>();
+  const stableDecisions = structuredClone(eligibilityDecisions);
   const inventory = await collectAlbumAssignmentAnalysisWithMetadata(
     config, apiKey, version, selections, decisions, signal
   );
@@ -46,8 +47,38 @@ export async function collectOrganizationAlbumFileEvidence(
   if (inventory.assets.some((asset) => !matchesDatabaseAsset(asset, databaseAssets.get(asset.id)))) {
     throw Object.assign(new Error("Immich-API- und PostgreSQL-Assetdaten stimmen nicht überein"), { statusCode: 409 });
   }
+  const revision = createHash("sha256").update(JSON.stringify({
+    version, albums: inventory.albums, assets: inventory.assets,
+    databaseSnapshot: canonicalDatabaseSnapshot(databaseSnapshot), roots: stableRoots, mappings: stableMappings
+  })).digest("hex");
+  if ((stableDecisions.length > 0 && expectedRevision === undefined) ||
+      expectedRevision !== undefined && expectedRevision !== revision) {
+    throw Object.assign(new Error("Quell-Evidenz hat sich geändert; ohne Überspringen neu prüfen und Auswahl erneut treffen"), { statusCode: 409 });
+  }
   const eligibility = analyzeOrganizationAssetEligibility(
-    databaseSnapshot.assets, eligibilityDecisions, databaseSnapshot.libraries
+    databaseSnapshot.assets, stableDecisions, databaseSnapshot.libraries
+  );
+  signal?.throwIfAborted();
+  return { inventory, databaseSnapshot, revision, eligibility };
+}
+
+export async function collectOrganizationAlbumFileEvidence(
+  config: AppConfig, postgres: OrganizationPostgresConfig, apiKey: string, version: string,
+  selections: readonly AlbumTargetSelection[], roots: readonly OrganizationRoot[],
+  mappings: readonly OrganizationSourceMapping[], maxBytes: number,
+  decisions: readonly ConflictDecision[] = [], signal?: AbortSignal,
+  readSidecars: typeof collectPostgresSidecarReferences = collectPostgresSidecarReferences,
+  readAssets?: typeof collectOrganizationPostgresAssetSnapshot,
+  eligibilityDecisions: readonly OrganizationAssetSkipDecision[] = [],
+  expectedRevision?: string
+) {
+  const stableRoots = structuredClone(roots);
+  const stableMappings = structuredClone(mappings);
+  const stablePostgres = structuredClone(postgres);
+  const identities = new Set<string>();
+  const { inventory, databaseSnapshot, revision, eligibility } = await collectOrganizationAlbumEligibility(
+    config, stablePostgres, apiKey, version, selections, stableRoots, stableMappings,
+    decisions, signal, readAssets, eligibilityDecisions, expectedRevision
   );
   const eligibleAssetIds = new Set(eligibility.eligibleAssetIds);
   const eligibleAssets = inventory.assets.filter((asset) => eligibleAssetIds.has(asset.id));
@@ -93,7 +124,7 @@ export async function collectOrganizationAlbumFileEvidence(
   const finalDatabaseSnapshot = await (readAssets ?? collectOrganizationPostgresAssetSnapshot)(
     stablePostgres, version, inventory.assets.map((asset) => asset.id), signal
   );
-  if (!sameDatabaseSnapshot(databaseSnapshot, finalDatabaseSnapshot)) {
+  if (canonicalDatabaseSnapshot(databaseSnapshot) !== canonicalDatabaseSnapshot(finalDatabaseSnapshot)) {
     throw Object.assign(new Error("Immich-Asset- oder Library-Daten haben sich während der Dateiprüfung geändert"), { statusCode: 409 });
   }
   for (const album of source.albums) await verifyOrganizationAlbumSnapshotMarker(config, apiKey, album, signal);
@@ -104,7 +135,7 @@ export async function collectOrganizationAlbumFileEvidence(
   }
   for (const album of source.albums) await verifyOrganizationAlbumSnapshotMarker(config, apiKey, album, signal);
   signal?.throwIfAborted();
-  return { ...source, databaseSnapshot, eligibility, sidecars, sidecarFingerprints };
+  return { ...source, databaseSnapshot, eligibility, sidecars, sidecarFingerprints, revision };
 }
 
 function matchesDatabaseAsset(
@@ -119,14 +150,13 @@ function matchesDatabaseAsset(
     Date.parse(databaseAsset.updatedAt) === Date.parse(asset.updatedAt);
 }
 
-function sameDatabaseSnapshot(first: {
+function canonicalDatabaseSnapshot(snapshot: {
   assets: readonly OrganizationDatabaseAsset[];
   libraries: readonly { id: string; ownerId: string; importPaths: readonly string[];
     exclusionPatterns: readonly string[]; deletedAt: string | null }[];
-}, second: typeof first): boolean {
-  const canonical = (snapshot: typeof first) => JSON.stringify({
+}): string {
+  return JSON.stringify({
     assets: [...snapshot.assets].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     libraries: [...snapshot.libraries].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   });
-  return canonical(first) === canonical(second);
 }

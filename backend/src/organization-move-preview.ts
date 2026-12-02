@@ -8,6 +8,7 @@ import type { OrganizationSourceFileIdentity } from "./organization-referenced-f
 import { normalizeOrganizationSidecarReferences } from "./organization-sidecar-references.js";
 import { findPlannedFileTargetCollisions } from "./organization-conflicts.js";
 import type { OrganizationTargetLibraryBlocker } from "./organization-target-libraries.js";
+import type { OrganizationSourceExclusions } from "./organization-source-exclusions.js";
 
 export type OrganizationMovePreviewBlocker = OrganizationTargetLibraryBlocker | "target_occupied" | "target_name_collision";
 
@@ -21,9 +22,11 @@ export type OrganizationMovePreview = {
   snapshotId: string; revision: string; observedAt: string; checksPassed: boolean;
   requiredBytes: string; availableBytes: string; capacitySufficient: boolean;
   activeFileCount: number; skippedAssetIds: string[];
+  sourceExclusions?: OrganizationSourceExclusions;
   filesystem?: {
     targetId: string;
     targetDeviceId?: string;
+    capacityPoolId?: string;
     sources: Array<OrganizationSourceFileIdentity & { stepId: string }>;
   };
   assets: Array<{
@@ -44,7 +47,16 @@ export function buildOrganizationMovePreview(
   inspection: Inspection, folder: Folder, skippedAssetIds: readonly string[] = []
 ): OrganizationMovePreview {
   const { albumId, selection, evidence, files, result } = inspection;
-  const byId = new Map(evidence.databaseSnapshot.assets.map((asset) => [asset.id, asset]));
+  const excludedIds = new Set(evidence.eligibility.skippedAssetIds);
+  const sourceExclusions: OrganizationSourceExclusions | undefined = excludedIds.size ? {
+    revision: evidence.revision,
+    assets: evidence.eligibility.assets.filter((asset) => excludedIds.has(asset.assetId)).map((asset) => {
+      const row = evidence.databaseSnapshot.assets.find((row) => row.id === asset.assetId);
+      if (!row) throw new Error("Datenbankevidenz für ausgeschlossene Quelle fehlt");
+      return { assetId: asset.assetId, reasons: [...asset.reasons], livePhotoVideoId: row.livePhotoVideoId };
+    })
+  } : undefined;
+  const byId = new Map(evidence.databaseSnapshot.assets.filter((asset) => !excludedIds.has(asset.id)).map((asset) => [asset.id, asset]));
   if (!Array.isArray(skippedAssetIds) || skippedAssetIds.length > byId.size ||
       skippedAssetIds.some((id) => !byId.has(id)) || new Set(skippedAssetIds).size !== skippedAssetIds.length) {
     throw Object.assign(new Error("Ungültige oder unbekannte Überspringen-Auswahl"), { statusCode: 400 });
@@ -110,6 +122,7 @@ export function buildOrganizationMovePreview(
   const filesystem = identities.every((identity) => identity !== null) ? {
     targetId: organizationFilesystemIdentityId(folder.identity),
     targetDeviceId: organizationFilesystemDeviceId(folder.identity.device),
+    ...(folder.capacityPoolId !== undefined ? { capacityPoolId: folder.capacityPoolId } : {}),
     sources: identities.sort((a, b) => a.stepId.localeCompare(b.stepId))
   } : undefined;
   // Capacity fluctuates independently; decisions bind to file/DB/target evidence, not free blocks.
@@ -118,15 +131,16 @@ export function buildOrganizationMovePreview(
     database: evidence.databaseSnapshot, fingerprints: evidence.fingerprints,
     sidecarFingerprints: evidence.sidecarFingerprints, sidecars: rows,
     libraries: result.libraries, targets: result.targets, libraryFiles: result.libraryInspection,
-    identity: folder.identity, ...(filesystem ? { filesystem } : {})
+    identity: folder.identity, ...(filesystem ? { filesystem } : {}), ...(sourceExclusions ? { sourceExclusions } : {})
   });
   const sortedSkipped = [...skipped].sort();
   return {
     schemaVersion: 1, immichVersion: "3.3.5", albumId, selection: structuredClone(selection),
     snapshotId, revision: digest({ snapshotId, skippedAssetIds: sortedSkipped }), observedAt: new Date().toISOString(),
-    checksPassed: activeFiles.length > 0 && capacitySufficient && activeFiles.every((file) => file.blockers.length === 0),
+    checksPassed: !sourceExclusions && activeFiles.length > 0 && capacitySufficient && activeFiles.every((file) => file.blockers.length === 0),
     requiredBytes: requiredBytes.toString(), availableBytes: folder.availableBytes, capacitySufficient,
-    activeFileCount: activeFiles.length, skippedAssetIds: sortedSkipped, assets, ...(filesystem ? { filesystem } : {})
+    activeFileCount: activeFiles.length, skippedAssetIds: sortedSkipped, assets, ...(filesystem ? { filesystem } : {}),
+    ...(sourceExclusions ? { sourceExclusions } : {})
   };
 }
 
@@ -135,20 +149,22 @@ export async function collectOrganizationMovePreview(
   albumId: string, selection: { rootId: string; segments: string[] }, maxBytes: number,
   skippedAssetIds: readonly string[] = [], signal?: AbortSignal,
   inspectAlbum = collectOrganizationAlbumTargetInspection, inspectFolder = inspectOrganizationPreviewFolder,
-  readMaxBytes = maxBytes
+  readMaxBytes = maxBytes,
+  sourceSelection?: { revision: string; decisions: readonly import("./organization-asset-eligibility.js").OrganizationAssetSkipDecision[] }
 ): Promise<OrganizationMovePreview> {
   if (!Number.isSafeInteger(readMaxBytes) || readMaxBytes < 0 || readMaxBytes > maxBytes) {
     throw Object.assign(new Error("Ungültiges verbleibendes Vorschau-Leselimit"), { statusCode: 422 });
   }
   const stable = structuredClone({ roots: config.organizationRoots, mappings: config.organizationSourceMappings, selection,
-    skippedAssetIds });
+    skippedAssetIds, sourceSelection });
   signal?.throwIfAborted();
   const before = await inspectFolder(stable.roots, stable.selection.rootId, stable.selection.segments);
   signal?.throwIfAborted();
-  const inspection = await inspectAlbum(
-    { ...config, organizationRoots: stable.roots, organizationSourceMappings: stable.mappings },
-    postgres, apiKey, version, albumId, stable.selection, readMaxBytes, signal
-  );
+  const inspectionConfig = { ...config, organizationRoots: stable.roots, organizationSourceMappings: stable.mappings };
+  const inspection = stable.sourceSelection ? await inspectAlbum(
+    inspectionConfig, postgres, apiKey, version, albumId, stable.selection, readMaxBytes, signal,
+    undefined, undefined, undefined, undefined, stable.sourceSelection
+  ) : await inspectAlbum(inspectionConfig, postgres, apiKey, version, albumId, stable.selection, readMaxBytes, signal);
   const after = await inspectFolder(stable.roots, stable.selection.rootId, stable.selection.segments);
   signal?.throwIfAborted();
   if (compareOrganizationDirectoryIdentities(before.identity, after.identity) !== "matching_identity" ||

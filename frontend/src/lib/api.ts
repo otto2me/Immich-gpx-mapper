@@ -134,7 +134,8 @@ export type OrganizationMovePreview = {
   selection: { rootId: string; segments: string[] }; snapshotId: string; revision: string;
   observedAt: string; checksPassed: boolean; requiredBytes: string; availableBytes: string;
   capacitySufficient: boolean; activeFileCount: number; skippedAssetIds: string[];
-  filesystem?: { targetId: string; targetDeviceId?: string; sources: Array<{ stepId: string; fileId: string; parentId: string }> };
+  sourceExclusions?: { revision: string; assets: Array<{ assetId: string; livePhotoVideoId: string | null; reasons: string[] }> };
+  filesystem?: { targetId: string; targetDeviceId?: string; capacityPoolId?: string; sources: Array<{ stepId: string; fileId: string; parentId: string }> };
   assets: Array<{
     assetId: string; libraryId: string; livePhotoVideoId: string | null; skipped: boolean;
     files: Array<{
@@ -149,6 +150,8 @@ export type OrganizationAlbumAssetDetails = {
 };
 export type OrganizationAlbumFileEvidence = {
   albumId: string;
+  revision: string;
+  skipGroups: string[][];
   immichVersion: string;
   schemaChecked: "asset_file, asset, library";
   maxBytes: number;
@@ -172,10 +175,13 @@ export type OrganizationComparisonResolution = {
   skipped: string[];
   fileCount: number;
   requiredBytes: string;
+  confirmedSourceExclusions?: string[];
+  pendingSourceExclusions?: string[];
   blockers: Array<{ assetId: string; stepId: string; targetPath: string; reasons: string[] }>;
   capacity?: {
     filesystems: Array<{ filesystemId: string; requiredBytes: string; availableBytes: string; sufficient: boolean }>;
     sufficient: boolean;
+    /** @deprecated Legacy snapshot field; not a media backup requirement or capacity gate. */
     fileBackupBytes: string;
   };
 };
@@ -186,7 +192,12 @@ export type OrganizationPreviewComparison = {
   conflicts: Array<{ assetId: string; targets: Array<{ targetId: string; albumIds: string[] }> }>;
   comparisonId: string;
   filesystemChecked?: true;
+  sourceExclusions?: Array<{ assetId: string; albumIds: string[]; excludedAlbumIds: string[] }>;
+  sourceExclusionsRequireRefresh?: true;
   resolution?: OrganizationComparisonResolution;
+};
+export type OrganizationComparisonChoices = {
+  expectedComparisonId: string; decisions: OrganizationGlobalDecision[]; confirmedSourceExclusions?: string[];
 };
 export type OrganizationPlan = {
   schemaVersion: 1; planId: string; revision: string; versionId: string; savedAt: string;
@@ -209,7 +220,7 @@ function parseOrganizationGlobalDecision(item: unknown): OrganizationGlobalDecis
 }
 
 export function parseOrganizationPlan(value: unknown, albumIds: readonly string[],
-  expected?: { references: OrganizationPreviewReference[]; choices: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] } }
+  expected?: { references: OrganizationPreviewReference[]; choices: OrganizationComparisonChoices }
 ): OrganizationPlan | null {
   const invalid = () => new Error("Ungültige Antwort zur gespeicherten Gesamtplanung");
   if (!isRecord(value) || !("plan" in value)) throw invalid();
@@ -231,7 +242,10 @@ export function parseOrganizationPlan(value: unknown, albumIds: readonly string[
   if (JSON.stringify(references.map((item) => item.albumId).sort()) !== JSON.stringify([...albumIds].sort())) throw invalid();
   const decisions = plan.resolution.decisions.map(parseOrganizationGlobalDecision);
   if (typeof plan.comparison.comparisonId !== "string") throw invalid();
-  const choices = expected?.choices ?? { expectedComparisonId: plan.comparison.comparisonId, decisions };
+  if ("confirmedSourceExclusions" in plan.resolution && (!Array.isArray(plan.resolution.confirmedSourceExclusions) ||
+      !plan.resolution.confirmedSourceExclusions.every(isUuid))) throw invalid();
+  const choices = expected?.choices ?? { expectedComparisonId: plan.comparison.comparisonId, decisions,
+    confirmedSourceExclusions: Array.isArray(plan.resolution.confirmedSourceExclusions) ? plan.resolution.confirmedSourceExclusions : [] };
   const checked = parseOrganizationPreviewComparison({ ...plan.comparison, resolution: plan.resolution }, expected?.references ?? references, choices);
   if (!checked.resolution) throw invalid();
   const { resolution, ...comparison } = checked;
@@ -241,7 +255,7 @@ export function parseOrganizationPlan(value: unknown, albumIds: readonly string[
 
 export function parseOrganizationPreviewComparison(
   value: unknown, references: readonly OrganizationPreviewReference[],
-  choices?: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] }
+  choices?: OrganizationComparisonChoices
 ): OrganizationPreviewComparison {
   const invalid = () => new Error("Ungültige Antwort zum Albumvorschau-Vergleich");
   const expected = new Map(references.map((reference) => [reference.albumId, reference.expectedRevision]));
@@ -256,8 +270,16 @@ export function parseOrganizationPreviewComparison(
     return preview;
   });
   const assets = new Map<string, Map<string, Set<string>>>();
+  const exclusions = comparisonSourceExclusions(previews);
+  const excludedIds = new Set(exclusions.map((source) => source.assetId));
+  if (exclusions.length ? JSON.stringify(value.sourceExclusions) !== JSON.stringify(exclusions) : "sourceExclusions" in value) throw invalid();
+  const requireRefresh = exclusions.some((source) => source.albumIds.length !== source.excludedAlbumIds.length);
+  if (requireRefresh ? value.sourceExclusionsRequireRefresh !== true : "sourceExclusionsRequireRefresh" in value) throw invalid();
+  if (previews.reduce((total, preview) => total + preview.assets.reduce((count, asset) => count + asset.files.length, 0) +
+      (preview.sourceExclusions?.assets.length ?? 0), 0) > 1000) throw invalid();
   for (const preview of previews) {
     for (const asset of preview.assets) {
+      if (excludedIds.has(asset.assetId)) continue;
       const original = asset.files.find((file) => file.kind === "original");
       if (!original) throw invalid();
       const targetId = original.targetPath.slice(0, original.targetPath.lastIndexOf("/")) || "/";
@@ -275,15 +297,24 @@ export function parseOrganizationPreviewComparison(
     }))
   }));
   const assignmentCount = [...assets.values()].reduce((total, targets) => total + targets.size, 0);
-  if (value.assetCount !== assets.size || value.assignmentCount !== assignmentCount ||
+  if (value.assetCount !== assets.size + excludedIds.size || value.assignmentCount !== assignmentCount ||
       typeof value.comparisonId !== "string" || !/^[0-9a-f]{64}$/.test(value.comparisonId) ||
       JSON.stringify(value.conflicts) !== JSON.stringify(conflicts)) throw invalid();
   const filesystemChecked = validateComparisonFilesystem(previews);
   if (filesystemChecked ? value.filesystemChecked !== true : "filesystemChecked" in value) throw invalid();
-  const result: OrganizationPreviewComparison = { previews, assetCount: assets.size, assignmentCount, conflicts, comparisonId: value.comparisonId };
+  const result: OrganizationPreviewComparison = { previews, assetCount: assets.size + excludedIds.size, assignmentCount, conflicts, comparisonId: value.comparisonId,
+    ...(exclusions.length ? { sourceExclusions: exclusions } : {}),
+    ...(requireRefresh ? { sourceExclusionsRequireRefresh: true } : {}) };
   if (filesystemChecked) result.filesystemChecked = true;
   if (choices) {
     if (value.comparisonId !== choices.expectedComparisonId || !isRecord(value.resolution)) throw invalid();
+    const confirmed = [...(choices.confirmedSourceExclusions ?? [])].sort();
+    if (requireRefresh && confirmed.length) throw invalid();
+    if (new Set(confirmed).size !== confirmed.length || confirmed.some((id) => !excludedIds.has(id))) throw invalid();
+    for (const preview of previews) for (const asset of [...preview.assets, ...(preview.sourceExclusions?.assets ?? [])]) {
+      if (asset.livePhotoVideoId && excludedIds.has(asset.assetId) && excludedIds.has(asset.livePhotoVideoId) &&
+          confirmed.includes(asset.assetId) !== confirmed.includes(asset.livePhotoVideoId)) throw invalid();
+    }
     const decisions = [...choices.decisions].sort((a, b) => compare(a.assetId, b.assetId));
     const byAsset = new Map(decisions.map((decision) => [decision.assetId, decision]));
     if (byAsset.size !== decisions.length || decisions.some((decision) => {
@@ -307,7 +338,7 @@ export function parseOrganizationPreviewComparison(
         unresolved.push(conflict);
       }
     }
-    for (const asset of previews.flatMap((preview) => preview.assets)) {
+    for (const asset of previews.flatMap((preview) => preview.assets).filter((asset) => !excludedIds.has(asset.assetId))) {
       if (asset.livePhotoVideoId) {
         const first = moves.find((move) => move.assetId === asset.assetId);
         const second = moves.find((move) => move.assetId === asset.livePhotoVideoId);
@@ -332,11 +363,13 @@ export function parseOrganizationPreviewComparison(
     const capacity = comparisonCapacity(previews, files);
     const resolution = { moves, conflicts: unresolved, skipped, decisions,
       fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers,
-      ...(capacity ? { capacity } : {}) };
+      ...(capacity ? { capacity } : {}),
+      ...(exclusions.length ? { confirmedSourceExclusions: confirmed,
+        pendingSourceExclusions: [...excludedIds].filter((id) => !confirmed.includes(id)).sort() } : {}) };
     if (!Array.isArray(value.resolution.decisions) ||
         JSON.stringify(value.resolution.decisions.map(parseOrganizationGlobalDecision)) !==
           JSON.stringify(decisions.map(parseOrganizationGlobalDecision))) throw invalid();
-    for (const key of ["moves", "conflicts", "skipped", "fileCount", "requiredBytes", "blockers"] as const) {
+    for (const key of ["moves", "conflicts", "skipped", "fileCount", "requiredBytes", "blockers", "confirmedSourceExclusions", "pendingSourceExclusions"] as const) {
       if (JSON.stringify(value.resolution[key]) !== JSON.stringify(resolution[key])) throw invalid();
     }
     const observed = value.resolution.capacity;
@@ -354,14 +387,36 @@ export function parseOrganizationPreviewComparison(
   return result;
 }
 
+function comparisonSourceExclusions(previews: readonly OrganizationMovePreview[]) {
+  const all = previews.flatMap((preview) => [...preview.assets, ...(preview.sourceExclusions?.assets ?? [])]);
+  const inventory = new Set(all.map((asset) => asset.assetId));
+  const excluded = new Set(previews.flatMap((preview) => preview.sourceExclusions?.assets.map((asset) => asset.assetId) ?? []));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const asset of all) if (asset.livePhotoVideoId && (excluded.has(asset.assetId) || excluded.has(asset.livePhotoVideoId))) {
+      for (const id of [asset.assetId, asset.livePhotoVideoId]) if (inventory.has(id) && !excluded.has(id)) { excluded.add(id); changed = true; }
+    }
+  }
+  return [...excluded].sort().map((assetId) => ({
+    assetId,
+    albumIds: previews.filter((preview) => preview.assets.some((asset) => asset.assetId === assetId) ||
+      preview.sourceExclusions?.assets.some((asset) => asset.assetId === assetId)).map((preview) => preview.albumId).sort(),
+    excludedAlbumIds: previews.filter((preview) => preview.sourceExclusions?.assets.some((asset) => asset.assetId === assetId))
+      .map((preview) => preview.albumId).sort()
+  }));
+}
+
 function comparisonCapacity(
   previews: readonly OrganizationMovePreview[], files: ReadonlyArray<{ targetPath: string; size: number }>
 ): OrganizationComparisonResolution["capacity"] {
   if (!previews.every((preview) => preview.filesystem?.targetDeviceId !== undefined)) return undefined;
+  const groups = comparisonCapacityGroups(previews);
   const available = new Map<string, bigint>(), required = new Map<string, bigint>();
   const devices = new Map<string, string>();
   for (const preview of previews) {
-    const id = preview.filesystem?.targetDeviceId;
+    const device = preview.filesystem?.targetDeviceId;
+    const id = device ? groups.get(device) : undefined;
     if (!id) throw new Error("Dateisystem-Gerätekennung fehlt");
     const bytes = BigInt(preview.availableBytes);
     const previous = available.get(id);
@@ -384,6 +439,33 @@ function comparisonCapacity(
     fileBackupBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString() };
 }
 
+function comparisonCapacityGroups(previews: readonly OrganizationMovePreview[]): Map<string, string> {
+  const groups = new Map<string, string>(), pools = new Map<string, string>();
+  const find = (id: string): string => {
+    let group = id;
+    while (groups.get(group) !== group) {
+      const parent = groups.get(group);
+      if (!parent) throw new Error("Kapazitätsgruppe fehlt");
+      group = parent;
+    }
+    return group;
+  };
+  for (const preview of previews) {
+    const device = preview.filesystem?.targetDeviceId;
+    if (!device) throw new Error("Dateisystem-Gerätekennung fehlt");
+    if (!groups.has(device)) groups.set(device, device);
+    const pool = preview.filesystem?.capacityPoolId;
+    if (pool === undefined) continue;
+    const previous = pools.get(pool);
+    if (previous !== undefined) {
+      const first = find(previous), second = find(device);
+      groups.set(first < second ? second : first, first < second ? first : second);
+    }
+    pools.set(pool, device);
+  }
+  return new Map([...groups.keys()].map((device) => [device, find(device)]));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -403,8 +485,11 @@ function validateComparisonFilesystem(previews: readonly OrganizationMovePreview
   const fileToStep = binding(), pathToFile = binding(), entryToPath = binding(), targetToDirectory = binding(), directoryToTarget = binding();
   const sources = new Map<string, string>(), targets = new Map<string, string>();
   const targetToDevice = binding();
+  const rootToPool = binding(), targetToPool = binding();
   for (const preview of previews) {
     if (!preview.filesystem) continue;
+    rootToPool(preview.selection.rootId, preview.filesystem.capacityPoolId ?? "");
+    targetToPool(preview.filesystem.targetId, preview.filesystem.capacityPoolId ?? "");
     if (preview.filesystem.targetDeviceId !== undefined) targetToDevice(preview.filesystem.targetId, preview.filesystem.targetDeviceId);
     const identities = new Map(preview.filesystem.sources.map((source) => [source.stepId, source]));
     for (const asset of preview.assets) for (const file of asset.files) {
@@ -429,6 +514,15 @@ function validateComparisonFilesystem(previews: readonly OrganizationMovePreview
 
 function isEligibilityState(value: unknown): value is OrganizationAlbumFileEvidence["eligibility"][number]["state"] {
   return value === "eligible" || value === "blocked" || value === "skipped";
+}
+
+function isOrganizationSourceBlocker(value: unknown): value is string {
+  return typeof value === "string" && [
+    "external_library_unavailable", "external_library_owner_mismatch", "external_source_outside_library",
+    "offline_asset", "trashed_asset", "deleted_asset", "inconsistent_asset_state", "unknown_asset_status",
+    "unsupported_asset_type", "live_photo_counterpart_not_selected", "invalid_live_photo_counterpart",
+    "live_photo_counterpart_not_movable"
+  ].includes(value);
 }
 
 function isSafeCount(value: unknown): value is number {
@@ -489,6 +583,24 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
       skipped: asset.skipped, files };
   });
   const skipped = assets.filter((asset) => asset.skipped).map((asset) => asset.assetId).sort();
+  let sourceExclusions: OrganizationMovePreview["sourceExclusions"];
+  if ("sourceExclusions" in preview) {
+    const source = preview.sourceExclusions;
+    if (!isRecord(source) || !hash(source.revision) || !Array.isArray(source.assets) || source.assets.length === 0 ||
+        source.assets.length + assets.length > 1000) throw invalid();
+    const excludedIds = new Set<string>();
+    const excluded = source.assets.map((item: unknown) => {
+      if (!isRecord(item) || !isUuid(item.assetId) || ids.has(item.assetId) || excludedIds.has(item.assetId) ||
+          !(item.livePhotoVideoId === null || isUuid(item.livePhotoVideoId)) ||
+          !Array.isArray(item.reasons) || item.reasons.length === 0 || item.reasons.length > 12 ||
+          !item.reasons.every(isOrganizationSourceBlocker) || new Set(item.reasons).size !== item.reasons.length ||
+          item.livePhotoVideoId !== null && ids.has(item.livePhotoVideoId)) throw invalid();
+      excludedIds.add(item.assetId);
+      return { assetId: item.assetId, livePhotoVideoId: item.livePhotoVideoId, reasons: [...item.reasons] };
+    });
+    if (assets.some((asset) => asset.livePhotoVideoId !== null && excludedIds.has(asset.livePhotoVideoId))) throw invalid();
+    sourceExclusions = { revision: source.revision, assets: excluded };
+  }
   const activeFiles = assets.filter((asset) => !asset.skipped).flatMap((asset) => asset.files);
   const required = activeFiles.reduce((total, file) => total + BigInt(file.size), 0n);
   const sufficient = BigInt(preview.availableBytes) >= required;
@@ -496,6 +608,7 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
   if ("filesystem" in preview) {
     if (!isRecord(preview.filesystem) || !hash(preview.filesystem.targetId) ||
         ("targetDeviceId" in preview.filesystem && !hash(preview.filesystem.targetDeviceId)) ||
+        ("capacityPoolId" in preview.filesystem && (!hash(preview.filesystem.capacityPoolId) || !hash(preview.filesystem.targetDeviceId))) ||
         !Array.isArray(preview.filesystem.sources) || preview.filesystem.sources.length !== steps.size) throw invalid();
     const expectedSteps = [...steps].sort();
     const sources = preview.filesystem.sources.map((source: unknown, index: number) => {
@@ -503,12 +616,13 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
       return { stepId: expectedSteps[index], fileId: source.fileId, parentId: source.parentId };
     });
     filesystem = { targetId: preview.filesystem.targetId,
-      ...(typeof preview.filesystem.targetDeviceId === "string" ? { targetDeviceId: preview.filesystem.targetDeviceId } : {}), sources };
+      ...(typeof preview.filesystem.targetDeviceId === "string" ? { targetDeviceId: preview.filesystem.targetDeviceId } : {}),
+      ...(typeof preview.filesystem.capacityPoolId === "string" ? { capacityPoolId: preview.filesystem.capacityPoolId } : {}), sources };
   }
   if (steps.size > 1000 || JSON.stringify(skipped) !== JSON.stringify(preview.skippedAssetIds) ||
       preview.activeFileCount !== activeFiles.length || preview.requiredBytes !== required.toString() ||
       preview.capacitySufficient !== sufficient ||
-      preview.checksPassed !== (activeFiles.length > 0 && sufficient && activeFiles.every((file) => !file.blockers.length)) ||
+      preview.checksPassed !== (!sourceExclusions && activeFiles.length > 0 && sufficient && activeFiles.every((file) => !file.blockers.length)) ||
       assets.some((asset) => asset.livePhotoVideoId !== null &&
         !assets.some((pair) => pair.assetId === asset.livePhotoVideoId && pair.skipped === asset.skipped))) throw invalid();
   return {
@@ -517,7 +631,7 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
     snapshotId: preview.snapshotId, revision: preview.revision, observedAt: preview.observedAt,
     checksPassed: preview.checksPassed, requiredBytes: preview.requiredBytes, availableBytes: preview.availableBytes,
     capacitySufficient: preview.capacitySufficient, activeFileCount: preview.activeFileCount,
-    skippedAssetIds: skipped, assets, ...(filesystem ? { filesystem } : {})
+    skippedAssetIds: skipped, assets, ...(filesystem ? { filesystem } : {}), ...(sourceExclusions ? { sourceExclusions } : {})
   };
 }
 
@@ -559,6 +673,7 @@ export function parseOrganizationAlbumTargetPreflight(
 export function parseOrganizationAlbumFileEvidence(value: unknown, albumId: string): OrganizationAlbumFileEvidence {
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   if (!isRecord(value) || value.albumId !== albumId ||
+      typeof value.revision !== "string" || !/^[0-9a-f]{64}$/.test(value.revision) || !Array.isArray(value.skipGroups) ||
       !("immichVersion" in value) || value.immichVersion !== "3.3.5" ||
       !("schemaChecked" in value) || value.schemaChecked !== "asset_file, asset, library" ||
       typeof value.maxBytes !== "number" || !Number.isSafeInteger(value.maxBytes) ||
@@ -568,8 +683,9 @@ export function parseOrganizationAlbumFileEvidence(value: unknown, albumId: stri
       !isRecord(value.counts)) {
     throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
   }
+  const rawCounts = value.counts;
   const count = (name: string) => {
-    const result = value.counts[name];
+    const result = rawCounts[name];
     if (!isSafeCount(result)) throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
     return result;
   };
@@ -585,7 +701,7 @@ export function parseOrganizationAlbumFileEvidence(value: unknown, albumId: stri
   };
   const eligibility = value.eligibility.map((item: unknown) => {
     if (!isRecord(item) || typeof item.assetId !== "string" || !uuid.test(item.assetId) ||
-        !isEligibilityState(item.state) || !Array.isArray(item.reasons) || item.reasons.length > 10) {
+        !isEligibilityState(item.state) || !Array.isArray(item.reasons) || item.reasons.length > 12) {
       throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
     }
     const reasons: string[] = [];
@@ -593,25 +709,55 @@ export function parseOrganizationAlbumFileEvidence(value: unknown, albumId: stri
       if (!isString(reason)) throw new Error("Ungültige Antwort zur Datei- und Datenbankprüfung");
       reasons.push(reason);
     }
+    if (new Set(reasons).size !== reasons.length || (item.state === "eligible") !== (reasons.length === 0)) {
+      throw new Error("Inkonsistente Gründe zur Datei- und Datenbankprüfung");
+    }
     return {
       assetId: item.assetId, state: item.state,
       reasons
     };
+  });
+  const grouped = new Set<string>();
+  const skipGroups = value.skipGroups.map((group: unknown) => {
+    if (!Array.isArray(group) || group.length === 0 || group.length > 1000) throw new Error("Ungültige Quell-Überspringgruppen");
+    const members = group.map((id: unknown) => {
+      if (typeof id !== "string" || grouped.has(id) || !eligibility.some((asset) => asset.assetId === id && asset.state !== "eligible")) {
+        throw new Error("Ungültige Quell-Überspringgruppen");
+      }
+      grouped.add(id);
+      return id;
+    });
+    const states = new Set(eligibility.filter((asset) => members.includes(asset.assetId)).map((asset) => asset.state));
+    if (states.size !== 1) throw new Error("Quell-Überspringgruppe wurde aufgeteilt");
+    return members;
   });
   if (new Set(eligibility.map((item) => item.assetId)).size !== eligibility.length ||
       counts.assets !== eligibility.length || counts.eligible + counts.blocked + counts.skipped !== counts.assets ||
       counts.eligible !== eligibility.filter((item) => item.state === "eligible").length ||
       counts.blocked !== eligibility.filter((item) => item.state === "blocked").length ||
       counts.skipped !== eligibility.filter((item) => item.state === "skipped").length ||
+      grouped.size !== counts.blocked + counts.skipped ||
       counts.originals > counts.eligible || counts.sidecars > counts.eligible * 2 ||
       counts.originalBytes + counts.sidecarBytes > value.maxBytes ||
       value.ready !== (counts.blocked === 0) || value.partial !== (counts.skipped > 0)) {
     throw new Error("Inkonsistente Antwort zur Datei- und Datenbankprüfung");
   }
   return {
-    albumId, immichVersion: value.immichVersion, schemaChecked: value.schemaChecked,
+    albumId, revision: value.revision, skipGroups, immichVersion: value.immichVersion, schemaChecked: value.schemaChecked,
     maxBytes: value.maxBytes, ready: value.ready, partial: value.partial, eligibility, counts
   };
+}
+
+export function organizationEvidenceSkipDecisions(evidence: OrganizationAlbumFileEvidence, selectedIds: readonly string[]) {
+  const selected = new Set(selectedIds);
+  if (selected.size !== selectedIds.length || selectedIds.some((id) =>
+    !evidence.eligibility.some((asset) => asset.assetId === id && asset.state !== "eligible")) ||
+      evidence.skipGroups.some((group) => group.some((id) => selected.has(id)) && !group.every((id) => selected.has(id)))) {
+    throw new Error("Ungültige oder aufgeteilte Quell-Überspringauswahl");
+  }
+  return evidence.eligibility.filter((asset) => selected.has(asset.assetId)).map((asset) => ({
+    assetId: asset.assetId, action: "skip" as const, expectedReasons: [...asset.reasons]
+  }));
 }
 
 export function parseOrganizationAlbumAssetDetails(value: unknown, albumId: string): OrganizationAlbumAssetDetails {
@@ -888,9 +1034,27 @@ export const api = {
   organizationAlbumAssetDetails: async (albumId: string) => parseOrganizationAlbumAssetDetails(
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/asset-details`), albumId
   ),
-  organizationAlbumFileEvidence: async (albumId: string) => parseOrganizationAlbumFileEvidence(
-    await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/file-evidence`, { method: "POST" }), albumId
-  ),
+  organizationAlbumFileEvidence: async (albumId: string,
+    selection?: { evidence: OrganizationAlbumFileEvidence; skippedAssetIds: readonly string[] }) => {
+    if (selection && selection.evidence.albumId !== albumId) throw new Error("Quell-Auswahl gehört zu einem anderen Album");
+    const skipped = selection ? [...selection.skippedAssetIds].sort() : [];
+    const choices = selection ? {
+      expectedRevision: selection.evidence.revision,
+      decisions: organizationEvidenceSkipDecisions(selection.evidence, skipped)
+    } : undefined;
+    const result = parseOrganizationAlbumFileEvidence(
+      await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/file-evidence`, {
+        method: "POST", ...(choices ? { body: JSON.stringify(choices) } : {})
+      }), albumId);
+    if (choices && (result.revision !== choices.expectedRevision || choices.decisions.some((decision) => {
+      const current = result.eligibility.find((asset) => asset.assetId === decision.assetId);
+      return !current || JSON.stringify([...current.reasons].sort()) !== JSON.stringify([...decision.expectedReasons].sort());
+    })) ||
+        JSON.stringify(result.eligibility.filter((asset) => asset.state === "skipped").map((asset) => asset.assetId).sort()) !== JSON.stringify(skipped)) {
+      throw new Error("Quell-Evidenz passt nicht zur angeforderten Überspringauswahl");
+    }
+    return result;
+  },
   organizationAlbumTargetPreflight: async (albumId: string, rootId: string, segments: string[]) =>
     parseOrganizationAlbumTargetPreflight(
       await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/target-preflight`, {
@@ -901,19 +1065,41 @@ export const api = {
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`), albumId
   ),
   organizationPreviewComparison: async (references: OrganizationPreviewReference[],
-    choices?: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] }) => {
+    choices?: OrganizationComparisonChoices) => {
     const stable = references.map((reference) => ({ ...reference }));
     const stableChoices = choices ? structuredClone(choices) : undefined;
     return parseOrganizationPreviewComparison(await request<unknown>("/api/admin/album-organization/preview-comparison", {
       method: "POST", body: JSON.stringify({ previews: stable, ...stableChoices })
     }), stable, stableChoices);
   },
+  refreshOrganizationSourceExclusions: async (references: OrganizationPreviewReference[], choices: OrganizationComparisonChoices) => {
+    const stable = structuredClone({ previews: references, ...choices });
+    const value = await request<unknown>("/api/admin/album-organization/source-exclusions", {
+      method: "POST", body: JSON.stringify(stable)
+    });
+    if (!isRecord(value) || !Array.isArray(value.previews) || typeof value.comparisonId !== "string") {
+      throw new Error("Ungültige Antwort zur globalen Quell-Aktualisierung");
+    }
+    const freshReferences = value.previews.map((preview: unknown) => {
+      if (!isRecord(preview) || !isUuid(preview.albumId) || typeof preview.revision !== "string") {
+        throw new Error("Ungültige globale Vorschauversionen");
+      }
+      return { albumId: preview.albumId, expectedRevision: preview.revision };
+    });
+    if (JSON.stringify(freshReferences.map((item) => item.albumId).sort()) !==
+        JSON.stringify(stable.previews.map((item) => item.albumId).sort())) throw new Error("Andere Albumauswahl aktualisiert");
+    const result = parseOrganizationPreviewComparison(value, freshReferences, {
+      expectedComparisonId: value.comparisonId, decisions: [], confirmedSourceExclusions: stable.confirmedSourceExclusions
+    });
+    if (result.sourceExclusionsRequireRefresh) throw new Error("Globale Quell-Auswahl weiterhin widersprüchlich");
+    return result;
+  },
   organizationPlan: async (albumIds: string[]) => {
     const ids = [...albumIds];
     return parseOrganizationPlan(await request<unknown>(`/api/admin/album-organization/plans?albumIds=${encodeURIComponent(JSON.stringify(ids))}`), ids);
   },
   saveOrganizationPlan: async (references: OrganizationPreviewReference[],
-    choices: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] }, expectedPlanRevision: string | null) => {
+    choices: OrganizationComparisonChoices, expectedPlanRevision: string | null) => {
     const stable = references.map((reference) => ({ ...reference }));
     const stableChoices = structuredClone(choices);
     const plan = parseOrganizationPlan(await request<unknown>("/api/admin/album-organization/plans", {
@@ -929,11 +1115,22 @@ export const api = {
     if (!isRecord(value) || value.plan !== null) throw new Error("Ungültige Antwort zum Verwerfen der Gesamtplanung");
   },
   createOrganizationMovePreview: async (albumId: string, selection: { rootId: string; segments: string[] },
-    expectedRevision: string | null) => {
+    expectedRevision: string | null, sourceEvidence?: OrganizationAlbumFileEvidence) => {
     const stable = { rootId: selection.rootId, segments: [...selection.segments] };
+    if (sourceEvidence && (sourceEvidence.albumId !== albumId || !sourceEvidence.ready || !sourceEvidence.partial ||
+        sourceEvidence.counts.eligible === 0)) throw new Error("Keine geeignete geprüfte Quell-Ausschlussauswahl");
+    const sourceSelection = sourceEvidence ? { revision: sourceEvidence.revision, decisions: organizationEvidenceSkipDecisions(sourceEvidence,
+      sourceEvidence.eligibility.filter((asset) => asset.state === "skipped").map((asset) => asset.assetId)) } : undefined;
     const preview = parseOrganizationMovePreview(await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`, {
-      method: "POST", body: JSON.stringify({ ...stable, expectedRevision })
+      method: "POST", body: JSON.stringify({ ...stable, expectedRevision, ...(sourceSelection ? { sourceSelection } : {}) })
     }), albumId);
+    if (sourceSelection ? !preview?.sourceExclusions || preview.sourceExclusions.revision !== sourceSelection.revision ||
+        JSON.stringify(preview.sourceExclusions.assets.map((asset) => ({ assetId: asset.assetId, reasons: [...asset.reasons].sort() }))
+          .sort((a, b) => a.assetId.localeCompare(b.assetId))) !==
+        JSON.stringify(sourceSelection.decisions.map((decision) => ({ assetId: decision.assetId, reasons: [...decision.expectedReasons].sort() }))
+          .sort((a, b) => a.assetId.localeCompare(b.assetId))) : preview?.sourceExclusions) {
+      throw new Error("Vorschau enthält nicht die angeforderten Quell-Ausschlüsse");
+    }
     if (!preview || preview.selection.rootId !== stable.rootId ||
         JSON.stringify(preview.selection.segments) !== JSON.stringify(stable.segments) || preview.skippedAssetIds.length) {
       throw new Error("Vorschau gehört nicht zur angeforderten neuen Zielauswahl");

@@ -18,6 +18,9 @@ export function previewFixture() {
   const inspection = {
     albumId, selection: structuredClone(selection), files,
     evidence: {
+      revision: "f".repeat(64),
+      eligibility: { ready: true, partial: false, assets: [{ assetId, reasons: [], state: "eligible" }],
+        eligibleAssetIds: [assetId], blockedAssetIds: [], skippedAssetIds: [], skipGroups: [] },
       albums: [{ albumId, updatedAt: "2026-01-01T00:00:00Z", assetIds: [assetId] }],
       databaseSnapshot: { assets: [asset], libraries: [library] },
       fingerprints: [{ assetId, size: 9, sha256: "a".repeat(64) }],

@@ -25,6 +25,7 @@ test("blocks unsafe assets by default and permits only explicit, reason-bound sk
   assert.equal(blocked.ready, false);
   assert.equal(blocked.partial, false);
   assert.deepEqual(blocked.blockedAssetIds, [extraId]);
+  assert.deepEqual(blocked.skipGroups, [[extraId]]);
   const reasons = blocked.assets.find((asset) => asset.assetId === extraId).reasons;
   assert.deepEqual(reasons, ["external_library_unavailable"]);
   const skipped = analyzeOrganizationAssetEligibility([commonAsset(), external], [
@@ -85,6 +86,7 @@ test("requires explicit skip of both selected live-photo assets when either is u
   const offlineVideo = { ...video, isOffline: true };
   const result = analyzeOrganizationAssetEligibility([photo, offlineVideo]);
   assert.equal(result.ready, false);
+  assert.deepEqual(result.skipGroups, [[imageId, videoId]]);
   const photoReasons = result.assets.find((asset) => asset.assetId === imageId).reasons;
   const videoReasons = result.assets.find((asset) => asset.assetId === videoId).reasons;
   assert.ok(photoReasons.includes("live_photo_counterpart_not_movable"));
@@ -99,6 +101,7 @@ test("requires explicit skip of both selected live-photo assets when either is u
   assert.equal(skipped.ready, true);
   assert.equal(skipped.partial, true);
   assert.deepEqual(skipped.skippedAssetIds, [imageId, videoId]);
+  assert.deepEqual(skipped.skipGroups, [[imageId, videoId]]);
 });
 
 test("requires live-photo pairs to move together to one target or be skipped together", () => {

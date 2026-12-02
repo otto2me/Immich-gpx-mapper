@@ -46,7 +46,10 @@ function validatePlan(value: unknown): OrganizationPlan {
     throw new Error("Gespeicherte Gesamtplanung ist ungültig");
   }
   const comparison = buildOrganizationPreviewComparison(value.comparison.previews);
-  const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, value.resolution.decisions);
+  if ("confirmedSourceExclusions" in value.resolution && (!Array.isArray(value.resolution.confirmedSourceExclusions) ||
+      !value.resolution.confirmedSourceExclusions.every(isOrganizationUuid))) throw new Error("Ungültige globale Quell-Ausschlüsse");
+  const resolution = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, value.resolution.decisions,
+    Array.isArray(value.resolution.confirmedSourceExclusions) ? value.resolution.confirmedSourceExclusions : []);
   const planId = organizationPlanId(comparison.previews.map((preview) => preview.albumId));
   const content = { schemaVersion: 1 as const, planId, versionId: value.versionId, savedAt: value.savedAt,
     state: "draft" as const, executionAllowed: false as const, comparison, resolution };

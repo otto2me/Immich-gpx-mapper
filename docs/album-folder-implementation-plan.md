@@ -19,6 +19,39 @@ Verbindliche Anforderungen und UI-/Architekturentscheidungen stehen in
 Die ursprüngliche Funktionsliste ist in
 [immich album to folder spec.docx](./immich%20album%20to%20folder%20spec.docx).
 
+### Verbindliche Klarstellung: Medienbackup und Move-Recovery
+
+Nach ausdrücklicher Betreiberbestätigung gilt: Die unabhängige Sicherung
+der Bilder bleibt Betreiberaufgabe. Der Mapper erstellt und verlangt keine
+zusätzliche Kopie der Originale/Sidecars als Backup und keine Konfiguration
+eines Medienbackupziels. Diese Klarstellung ersetzt frühere Planungsannahmen
+zum zusätzlichen Datei-Backup-Grundbedarf und dessen Zielkapazität.
+
+Für spätere Moves bleiben eine geprüfte Immich-DB-Sicherung vor dem Lauf,
+dauerhaftes Dateijournal und geprüftes Rückverschieben erforderlich.
+Ein DB-Restore allein stellt Dateien nicht zurück. Die bestehende
+Mapper-ZIP-Sicherung bleibt davon getrennt und unverändert.
+Beim Kopierweg Quelle erst nach dauerhaft gespeicherter, per Größe/Hash
+geprüfter Zielkopie, passendem DB-Commit und persistiertem Journal entfernen.
+No-Overwrite gilt vorwärts und rückwärts. Bei Verlust, veränderten Dateien
+oder uneindeutigem Zustand anhalten; die unabhängige Bildersicherung bleibt
+die Absicherung gegen Datei-/Datenträgerverlust.
+
+Die angegebenen NAS-Medienverzeichnisse liegen laut Betreiber auf derselben
+HDD. Unterschiedliche Mounts dürfen daher keinen zusätzlichen freien Pool
+vortäuschen, beweisen aber auch keinen atomaren Rename-Weg. `EXDEV` und
+NFS-Exportgrenzen bleiben zu prüfen. Konservativer temporärer Kopierplatz
+ist kein Medienbackupbedarf. Die logische Poolzuordnung ist lokal implementiert
+(optionale `capacityPoolId` je Root, siehe aktuellen Stand unten);
+aus dieser Angabe folgt weder eine Mountänderung noch eine Live-Freigabe.
+
+Die UI zeigt keinen separaten Medienbackupbedarf mehr. `fileBackupBytes`
+bleibt als historischer, validierter Vertragswert für alte Entwürfe,
+Revisionen und Mapper-Backup/Restore erhalten, ohne zusätzliche
+Kapazitätsanforderung. Kapazität für DB-Dump, Journal und deren Aufbewahrung
+ist separat nachzuweisen. Die folgenden datierten Abschnitte dokumentieren
+teils frühere Zwischenstände; dieser Sicherungsvertrag ist maßgeblich.
+
 ## Reihenfolge und Abhängigkeiten
 
 ```text
@@ -1549,11 +1582,18 @@ erforderlich, ohne fremde Änderungen technisch auszuschließen.
 5. UI-Fortschritt und Fehler je Album/Asset darstellen. Abbruch erfolgt an
    einer sicheren Asset-Grenze; nach Abbruch bleibt der Job auffindbar.
 6. Erst nach vollständiger Prüfung als abgeschlossen markieren. Retention von
-   Journal und Backups getrennt und nachvollziehbar anwenden.
+   Journal und DB-Sicherungen getrennt und nachvollziehbar anwenden.
+   Keine zusätzliche Medienbackupfunktion implementieren.
 
 **Abnahme:** Die in Phase 2 definierte Fehler-Injektionsmatrix besteht für
 Ausführung, Neustart, Resume und Rollback; Datenbankpfade, Library-IDs,
 Dateien, Sidecars und Prüfsummen stimmen überein.
+Insbesondere den Kopierweg vor/nach Zielprüfung, DB-Commit,
+Journalpersistierung und Quellentfernung unterbrechen; die Quelle darf nie
+ohne geprüfte Zielkopie entfernt werden. Rename und Rückverschieben ohne
+Überschreiben sowie belegte Rückziele und verlorene/veränderte Dateien
+testen. Fehlende/ungültige DB-Sicherung blockiert den Move; ein nicht
+konfiguriertes Medienbackupziel darf kein zusätzliches Gate sein.
 
 ## Phase 5 – Folder Album Creator
 
@@ -1875,11 +1915,61 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    nur mit bekannter `value.counts`-Diagnose. Grenzen, große Summen,
    Recheck-Frische, Parser, Legacy, verschlüsselte Entwürfe und
    Backup/Restore einschließlich Gerätekennung geprüft.
-   Danach Export-/Mount-/Speicherpool-Zuordnung, vollständigen Backupziel-/
-   Kapazitätsnachweis und Quellen-Skip-Workflow in die
+   Weiterer lokaler Baustein: Quell-Skip-Auswahl in der diagnostischen
+   Evidenzprüfung, gebunden an Inventar-/DB-/Konfigurationsrevision und
+   aktuelle Gründe. Gültige blockierte Live-Photo-Paare gemeinsam,
+   übersprungene Dateien ungeprüft; verbleibende Originale/Sidecars
+   behalten sämtliche Fingerprint-/Alias-/Budgetprüfungen.
+   HTTP 400 für fehlerhafte Eingaben, HTTP 409 bei veraltetem Stand.
+   Nur flüchtige Teilprüfung, keine Übernahme in Ziel-/Dateivorschau oder
+   Gesamtentwurf; deren Teil-Evidenzsperre bleibt bestehen.
+   Isolierte Browserprobe mit synthetischen Antworten: Gruppenauswahl,
+   Teilstatus, Reset, verspätete Albumantwort, 409, Reload, Tastatur und
+   390-Pixel-Ansicht bestanden; Fixture/Server entfernt.
+   Frontend-/Backend-Build, strikter Frontend-API-Typecheck und 48 gezielte
+   Linux-Tests ohne Fehler/Skips bestanden. Das im Evidenzparser direkt
+   betroffene `value.counts`-Narrowingproblem ist damit ebenfalls behoben.
+   Danach lokal umgesetzt: persistierter Ausschlussvertrag mit Inventar-/
+   Grundbindung. Separate ausdrückliche Übernahme in Teilvorschauen,
+   ungeprüfte Quellen getrennt ohne Dateiplatzhalter, immer
+   `checksPassed=false`; mindestens eine geeignete Quelle erforderlich.
+   PUT behält Ausschlüsse, normale Zielvorprüfung bleibt vollprüfend.
+   Betreiberentscheidung bei Mehralbum-Widerspruch: ausdrücklich global
+   bestätigen oder alle betroffenen Vorschauen ohne Ausschlüsse neu berechnen.
+   Union einschließlich ausgewählter Live-Photo-Partner; offene und bestätigte
+   Quellen separat von normalen globalen Ziel-Skips. Alte widersprüchliche
+   Momentaufnahmen ausdrücklich ungeprüft anzeigen; direkte Planspeicherung
+   sperren. Separate bestätigte Globalausschluss-Aktion berechnet alle
+   ausgewählten Einzelvorschauen neu, prüft abschließend zweimal und ersetzt
+   erst danach gemeinsam/atomar mit Versionsprüfung. Geheilte/geänderte
+   Gründe, neue Blocker oder Konflikte brechen ohne Teilübernahme ab.
+   Sämtliche Lesungen teilen ein Bytebudget und 120 Sekunden; Vergleich
+   höchstens 1.000 Dateien/Ausschlusseinträge einschließlich Mehrfachzählungen.
+   Legacy-/Backupkompatibilität ohne Migration, Bestätigungen nach Reload
+   nur ausdrücklich und nach Recheck wiederverwenden.
+   83 gekoppelte Linux-Tests ohne Fehler/Skips und isolierter synthetischer
+   Browserweg einschließlich globaler Neuberechnung, Versionsübernahme,
+   Planspeicherung/-Reload, offener Bestätigung, 409, Albumwechsel,
+   Tastatur und 390-Pixel-Ansicht bestanden. Kein Deployment.
+   Danach lokal umgesetzt: optionale `capacityPoolId` je `ORGANIZATION_ROOTS`-
+   Eintrag, streng validiert und in Vorschauen nur als snapshotgebundener Hash.
+   Gleiche Geräte oder konfigurierte Pools verbinden Kapazitätsgruppen
+   transitiv; BigInt-Bedarf gemeinsam summieren, kleinste freie Beobachtung
+   verwenden, nie Kapazitäten addieren. Unterschiedliche Poolkennungen
+   teilen gleiche Geräte nicht auf. Widersprüchliche Root-/Zielzuordnungen
+   einschließlich vorhanden/fehlend verweigern; Konfigurationsänderungen
+   verlangen neue Einzelvorschauen. Alte Stände ohne Pool bleiben exakt
+   lesbar, UI warnt bei fehlender Zuordnung. Keine Migration und keine
+   Änderung an produktiven Roots/Mounts. Build, strikter API-Typecheck,
+   101 unterschiedliche gezielte Linux-Tests in gekoppelten Teilmengen
+   sowie synthetische Browserprobe mit exakter Kapazitätsgrenze,
+   Legacy-Warnung, 409, Tastatur und 390-Pixel-Ansicht bestanden.
+   Physischer Nachweis der
+   Export-/Mount-/Speicherpool-Zuordnung und vollständigen Kapazitätsnachweis
+   für Move-Kopierplatz, DB-Sicherung und Journal ebenfalls in die
    reproduzierbare Gesamtvorschau überführen. Kein Live-Start
    aus einem gespeicherten Gesamtentwurf.
-5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
+5. Journal, DB-Sicherung, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen
    Unterbrechungsstellen prüfen. NFS-Caching, asynchroner Export und

@@ -11,6 +11,12 @@ test("folder root configuration is explicit and rejects unsafe or ambiguous valu
   assert.deepEqual(parseOrganizationRoots(undefined), []);
   const root = { id: "photos", label: "Fotos", path: "/photos" };
   assert.deepEqual(parseOrganizationRoots(JSON.stringify([root])), [root]);
+  for (const capacityPoolId of ["nas-hdd_1", "a", "Z".repeat(64)]) {
+    assert.deepEqual(parseOrganizationRoots(JSON.stringify([{ ...root, capacityPoolId }])), [{ ...root, capacityPoolId }]);
+  }
+  for (const capacityPoolId of [null, 1, {}, [], "", "with space", "nas/hdd", "x".repeat(65)]) {
+    assert.throws(() => parseOrganizationRoots(JSON.stringify([{ ...root, capacityPoolId }])), /Ordnerfreigabe/);
+  }
   for (const value of [
     "bad", "{}", JSON.stringify([root, root]), JSON.stringify([{ ...root, id: "../bad" }]),
     JSON.stringify([{ ...root, path: "/" }]), JSON.stringify([{ ...root, path: "/photos/" }]),

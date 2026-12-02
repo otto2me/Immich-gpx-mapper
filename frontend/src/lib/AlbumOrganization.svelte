@@ -34,6 +34,10 @@
   let evidenceLoading = $state(false);
   let evidenceError = $state("");
   let evidence = $state<OrganizationAlbumFileEvidence | null>(null);
+  let evidenceSkips = $state<string[]>([]);
+  let evidenceRequest = 0;
+  const evidencePending = $derived(!!evidence && JSON.stringify([...evidenceSkips].sort()) !==
+    JSON.stringify(evidence.eligibility.filter((asset) => asset.state === "skipped").map((asset) => asset.assetId).sort()));
   let targetLoading = $state(false);
   let targetError = $state("");
   let targetPreflight = $state<OrganizationAlbumTargetPreflight | null>(null);
@@ -86,13 +90,41 @@
     finally { detailLoading = false; }
   }
 
-  async function checkFileEvidence() {
+  function resetEvidence() {
+    evidenceRequest++;
+    evidence = null;
+    evidenceSkips = [];
+    evidenceError = "";
+    evidenceLoading = false;
+  }
+  $effect(() => { void albumId; untrack(resetEvidence); });
+  $effect(() => () => { evidenceRequest++; });
+
+  function toggleEvidenceSkip(group: string[], checked: boolean) {
+    const next = new Set(evidenceSkips);
+    for (const id of group) { if (checked) next.add(id); else next.delete(id); }
+    evidenceSkips = [...next].sort();
+  }
+
+  async function checkFileEvidence(applySelection = false) {
+    const request = ++evidenceRequest;
+    const checkedAlbumId = albumId;
+    const selection = applySelection && evidence ? { evidence: $state.snapshot(evidence), skippedAssetIds: [...evidenceSkips] } : undefined;
     evidenceLoading = true;
     evidenceError = "";
     evidence = null;
-    try { evidence = await api.organizationAlbumFileEvidence(albumId); }
-    catch (reason) { evidenceError = reason instanceof Error ? reason.message : "Datei- und Datenbankprüfung fehlgeschlagen"; }
-    finally { evidenceLoading = false; }
+    evidenceSkips = [];
+    try {
+      const result = await api.organizationAlbumFileEvidence(checkedAlbumId, selection);
+      if (request === evidenceRequest && checkedAlbumId === albumId) {
+        evidence = result;
+        evidenceSkips = result.eligibility.filter((asset) => asset.state === "skipped").map((asset) => asset.assetId);
+      }
+    } catch (reason) {
+      if (request === evidenceRequest && checkedAlbumId === albumId) {
+        evidenceError = reason instanceof Error ? reason.message : "Datei- und Datenbankprüfung fehlgeschlagen";
+      }
+    } finally { if (request === evidenceRequest) evidenceLoading = false; }
   }
 
   function eligibilityReason(reason: string) {
@@ -297,7 +329,7 @@
     {/if}
     <p>Zusätzliche technische Vorprüfung: Immich-Metadaten, begrenzter PostgreSQL-Schema-/Asset-Snapshot, konfigurierte Quelldateien und referenzierte Sidecars werden lesend abgeglichen. Die Prüfung hält das globale, von Administratoren einstellbare Datenlimit ein und bricht nach 120 Sekunden ab.</p>
     <p>Externe NAS-Bibliotheken werden lesend unterstützt, wenn Bibliothek und Datei denselben Eigentümer haben, die Bibliothek nicht gelöscht ist und der Quellpfad innerhalb ihrer gültigen Importpfade sowie einer freigegebenen Quellpfadzuordnung liegt. Zielpfade, Ausschlussmuster und spätere Scans sind damit noch nicht für einen Move geprüft.</p>
-    <button type="button" disabled={evidenceLoading || operationLoading || !!operation || status?.keyVerification !== "verified" || status.missingReadPermissions.length > 0} onclick={checkFileEvidence}>Datei- und Datenbankevidenz prüfen</button>
+    <button type="button" disabled={evidenceLoading || operationLoading || !!operation || !!operationError || status?.keyVerification !== "verified" || status.missingReadPermissions.length > 0} onclick={() => checkFileEvidence()}>Datei- und Datenbankevidenz prüfen</button>
     {#if evidenceLoading}<p role="status">Dateien und Datenbank werden lesend geprüft ...</p>{/if}
     {#if evidenceError}<p class="error" role="alert">Datei- und Datenbankprüfung fehlgeschlagen: {evidenceError}</p>{/if}
     {#if evidence}
@@ -309,14 +341,33 @@
       <p>Geprüfte Originale: {evidence.counts.originals.toLocaleString("de-DE")} ({(evidence.counts.originalBytes / 1_000_000_000).toLocaleString("de-DE", { maximumFractionDigits: 3 })} GB) ·
         Sidecars: {evidence.counts.sidecars.toLocaleString("de-DE")} ({(evidence.counts.sidecarBytes / 1_000_000_000).toLocaleString("de-DE", { maximumFractionDigits: 3 })} GB) ·
         Limit: {(evidence.maxBytes / 1_000_000_000).toLocaleString("de-DE")} GB.</p>
-      {#if evidence.eligibility.some((asset) => asset.state === "blocked")}
-        <ul class="eligibility-list">
-          {#each evidence.eligibility.filter((asset) => asset.state === "blocked") as asset (asset.assetId)}
-            <li>{asset.assetId}: {asset.reasons.map(eligibilityReason).join(", ")}</li>
+      {#if evidence.skipGroups.length}
+        <fieldset disabled={evidenceLoading || operationLoading || !!operation || !!operationError}>
+          <legend>Blockierte Quellen nur für diese Evidenzprüfung überspringen</legend>
+          <p>Explizite Auswahl, keine automatische Ausnahme. Verknüpfte blockierte Live-Photo-Assets werden gemeinsam ausgewählt.
+            Übersprungene Originale und Sidecars werden nicht gelesen und sind nicht als geprüft nachgewiesen.</p>
+          <ul class="eligibility-list">
+          {#each evidence.skipGroups as group (group[0])}
+            <li><label><input type="checkbox" checked={group.every((id) => evidenceSkips.includes(id))}
+              onchange={(event) => toggleEvidenceSkip(group, event.currentTarget.checked)} />
+              {group.length > 1 ? "Quellgruppe gemeinsam überspringen" : "Quelle überspringen"}
+              {#each group as id}
+                <span class="source-skip-details"><code>{id}</code>: {evidence.eligibility.find((asset) => asset.assetId === id)?.reasons.map(eligibilityReason).join(", ")}</span>
+              {/each}
+            </label></li>
           {/each}
-        </ul>
+          </ul>
+          <button type="button" onclick={() => checkFileEvidence(true)}>Quell-Auswahl lesend erneut prüfen</button>
+          <button type="button" onclick={() => checkFileEvidence()}>Quell-Auswahl verwerfen und ohne Überspringen prüfen</button>
+        </fieldset>
       {/if}
-      <p>{evidence.ready ? "Keine blockierenden Assets in dieser Prüfung gefunden." : "Mindestens ein Asset ist blockiert; es gibt keine Move-Freigabe."} Das Ergebnis ist noch keine vollständige Zielkonflikt- oder Move-Vorschau. Es werden keine Dateien oder Datenbankeinträge verändert.</p>
+      {#if evidencePending}<p role="status">Quell-Auswahl geändert, noch nicht erneut geprüft. Die Zahlen oben gehören zum vorherigen Prüfstand.</p>{/if}
+      <p>{evidence.partial ? "Teilprüfung: übersprungene Quellen sind nicht geprüft." : evidence.ready ? "Keine blockierenden Assets in dieser Prüfung gefunden." : "Mindestens ein Asset ist blockiert."}
+        {#if evidence.counts.eligible === 0} Keine geeigneten aktiven Quellen; keine Move-Freigabe.{/if}
+        Diese Auswahl bleibt zunächst flüchtig. Nur die gesonderte Schaltfläche in der Dateivorschau übernimmt
+        eine vollständig geprüfte Ausschlussauswahl ausdrücklich in eine gespeicherte Teilvorschau.
+        Die separate Zielvorprüfung bleibt bei Teil-Evidenz gesperrt. Kein vollständiger Zielkonflikt- oder Move-Nachweis.
+        Es werden keine Dateien oder Datenbankeinträge verändert.</p>
     {/if}
   </section>
   <OrganizationAlbumOverlaps {albumId} {albumName} />
@@ -382,6 +433,7 @@
     <p><button type="button" disabled={folderLoading || capacityLoading} onclick={loadRoots}>Freigaben erneut laden</button></p>
   </section>
   <OrganizationMovePreview {albumId} {albumName} selection={selected} reasonLabel={eligibilityReason}
+    sourceEvidence={!evidencePending && !evidenceLoading && evidence?.albumId === albumId ? evidence : null}
     disabled={folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} />
   <ul>
     <li><strong>Alben verschieben:</strong> Noch nicht verfügbar.</li>
@@ -403,4 +455,5 @@
   .folder-path, .folder-list, .folders p { overflow-wrap: anywhere; }
   .folder-list li { margin: .4rem 0; }
   .eligibility-list { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; }
+  .source-skip-details { display: block; }
 </style>

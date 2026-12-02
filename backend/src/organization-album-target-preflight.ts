@@ -8,6 +8,7 @@ import { collectOrganizationAssetMetadata } from "./organization-asset-metadata.
 import { verifyOrganizationAlbumSnapshotMarker } from "./organization-album-snapshot.js";
 import { normalizeOrganizationSidecarReferences } from "./organization-sidecar-references.js";
 import { collectPostgresSidecarReferences } from "./organization-postgres-sidecars.js";
+import type { OrganizationAssetSkipDecision } from "./organization-asset-eligibility.js";
 
 export async function collectOrganizationAlbumTargetInspection(
   config: AppConfig, postgres: OrganizationPostgresConfig, apiKey: string, version: string,
@@ -15,22 +16,27 @@ export async function collectOrganizationAlbumTargetInspection(
   collectEvidence = collectOrganizationAlbumFileEvidence,
   inspectTargets = inspectOrganizationTargetPreflight,
   readAssets = collectOrganizationPostgresAssetSnapshot,
-  readSidecars = collectPostgresSidecarReferences
+  readSidecars = collectPostgresSidecarReferences,
+  sourceSelection?: { revision: string; decisions: readonly OrganizationAssetSkipDecision[] }
 ) {
   const stable = structuredClone({ selection, roots: config.organizationRoots, mappings: config.organizationSourceMappings });
   const evidence = structuredClone(await collectEvidence(
     config, postgres, apiKey, version, [{ albumId, targetId: "target" }],
-    stable.roots, stable.mappings, maxBytes, [], signal
+    stable.roots, stable.mappings, maxBytes, [], signal,
+    undefined, undefined, sourceSelection?.decisions ?? [], sourceSelection?.revision
   ));
-  if (!evidence.eligibility.ready || evidence.eligibility.partial || evidence.assets.length === 0) {
+  if (!evidence.eligibility.ready || evidence.eligibility.partial && !sourceSelection ||
+      evidence.eligibility.eligibleAssetIds.length === 0) {
     throw Object.assign(new Error("Zielprüfung benötigt ein nicht leeres Album ohne blockierte oder übersprungene Assets"),
       { statusCode: 409 });
   }
+  const eligible = new Set(evidence.eligibility.eligibleAssetIds);
+  const activeAssets = evidence.databaseSnapshot.assets.filter((asset) => eligible.has(asset.id));
   const sidecars = normalizeOrganizationSidecarReferences(
     version, evidence.sidecars.observations.map((observation) => observation.references)
   );
   const files = [
-    ...evidence.databaseSnapshot.assets.map((asset) => ({
+    ...activeAssets.map((asset) => ({
       stepId: `original:${asset.id}`, assetId: asset.id, targetDirectoryId: "target", name: posix.basename(asset.originalPath)
     })),
     ...sidecars.rows.map((row) => ({
@@ -38,7 +44,7 @@ export async function collectOrganizationAlbumTargetInspection(
     }))
   ];
   const result = await inspectTargets(
-    postgres, version, stable.roots, stable.mappings, evidence.databaseSnapshot.assets,
+    postgres, version, stable.roots, stable.mappings, activeAssets,
     [{ targetDirectoryId: "target", ...stable.selection }], files, signal
   );
   const rechecked = await readAssets(postgres, version, evidence.assets.map((asset) => asset.id), signal);
@@ -46,7 +52,7 @@ export async function collectOrganizationAlbumTargetInspection(
     throw Object.assign(new Error("Asset-/Librarydaten haben sich während der Zielprüfung geändert"), { statusCode: 409 });
   }
   const currentSidecars = normalizeOrganizationSidecarReferences(
-    version, await readSidecars(postgres, version, evidence.assets.map((asset) => asset.id), signal)
+    version, await readSidecars(postgres, version, [...eligible].sort(), signal)
   );
   if (JSON.stringify(sidecars.references) !== JSON.stringify(currentSidecars.references)) {
     throw Object.assign(new Error("Sidecar-Referenzen haben sich während der Zielprüfung geändert"), { statusCode: 409 });

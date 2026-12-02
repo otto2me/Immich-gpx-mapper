@@ -74,6 +74,24 @@ test("skip decisions cover originals and sidecars and cannot turn an empty plan 
   }
 });
 
+test("configured pool evidence binds preview snapshots without binding fluctuating free space", () => {
+  const { inspection, folder } = previewFixture();
+  inspection.evidence.fingerprints[0].identity = { fileId: "a".repeat(64), parentId: "c".repeat(64) };
+  inspection.evidence.sidecarFingerprints[0].identity = { fileId: "b".repeat(64), parentId: "c".repeat(64) };
+  const legacy = buildOrganizationMovePreview(inspection, folder);
+  const pooled = buildOrganizationMovePreview(inspection, { ...folder, capacityPoolId: "d".repeat(64) });
+  assert.equal(pooled.filesystem.capacityPoolId, "d".repeat(64));
+  assert.notEqual(pooled.snapshotId, legacy.snapshotId);
+  assert.notEqual(pooled.revision, legacy.revision);
+  const changed = buildOrganizationMovePreview(inspection, { ...folder, capacityPoolId: "e".repeat(64) });
+  assert.notEqual(changed.revision, pooled.revision);
+  assert.equal(buildOrganizationMovePreview(inspection, {
+    ...folder, capacityPoolId: "d".repeat(64), availableBytes: "100"
+  }).revision, pooled.revision);
+  assert.equal(buildOrganizationMovePreview(inspection, { ...folder, capacityPoolId: "d".repeat(64) }, [assetId])
+    .filesystem.capacityPoolId, pooled.filesystem.capacityPoolId);
+});
+
 test("recomputes collisions after skipping and enforces paired live-photo decisions", () => {
   const { inspection, folder } = previewFixture();
   inspection.evidence.databaseSnapshot.assets.push({
@@ -104,6 +122,11 @@ test("collector rechecks target directory identity, configuration binding and ca
   );
   const result = await collect(async () => folder);
   assert.equal(result.checksPassed, true);
+  const roots = [{ id: "fixture", label: "Fixture", path: "/fixture", capacityPoolId: "nas" }];
+  const configured = await collect(async () => folder, { ...config, organizationRoots: roots });
+  assert.notEqual(configured.revision, result.revision);
+  assert.notEqual((await collect(async () => folder, { ...config, organizationRoots: [{ ...roots[0], capacityPoolId: "other" }] }))
+    .revision, configured.revision);
   assert.notEqual((await collect(async () => folder, { ...config, immichApiUrl: "http://different" })).snapshotId, result.snapshotId);
   let reads = 0;
   await assert.rejects(collect(async () => (++reads === 1 ? folder : {
@@ -124,6 +147,13 @@ test("folder capacity/identity observation remains read-only under the Linux tes
     const second = await inspectOrganizationPreviewFolder(roots, "fixture", ["target"]);
     assert.deepEqual(first.identity, second.identity);
     assert.match(first.availableBytes, /^\d+$/);
+    assert.equal(first.capacityPoolId, undefined);
+    const pooled = await inspectOrganizationPreviewFolder([{ ...roots[0], capacityPoolId: "nas" }], "fixture", ["target"]);
+    assert.match(pooled.capacityPoolId, /^[0-9a-f]{64}$/);
+    assert.notEqual(pooled.capacityPoolId, "nas");
+    const alias = await inspectOrganizationPreviewFolder([{ ...roots[0], id: "alias", capacityPoolId: "nas" }], "alias", ["target"]);
+    assert.equal(alias.capacityPoolId, pooled.capacityPoolId);
+    assert.deepEqual(pooled.identity, first.identity);
     assert.deepEqual(await readdir(join(root, "target")), []);
     await assert.rejects(inspectOrganizationPreviewFolder(roots, "fixture", [".."]), { statusCode: 400 });
   } finally { await rm(root, { recursive: true, force: true }); }

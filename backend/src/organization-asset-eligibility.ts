@@ -2,19 +2,17 @@ import { isOrganizationUuid } from "./organization-album-snapshot.js";
 import type { OrganizationDatabaseAsset, OrganizationDatabaseLibrary } from "./organization-postgres-assets.js";
 import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 
-export type OrganizationAssetBlocker =
-  | "external_library_unavailable"
-  | "external_library_owner_mismatch"
-  | "external_source_outside_library"
-  | "offline_asset"
-  | "trashed_asset"
-  | "deleted_asset"
-  | "inconsistent_asset_state"
-  | "unknown_asset_status"
-  | "unsupported_asset_type"
-  | "live_photo_counterpart_not_selected"
-  | "invalid_live_photo_counterpart"
-  | "live_photo_counterpart_not_movable";
+export const organizationAssetBlockers = [
+  "external_library_unavailable", "external_library_owner_mismatch", "external_source_outside_library",
+  "offline_asset", "trashed_asset", "deleted_asset", "inconsistent_asset_state", "unknown_asset_status",
+  "unsupported_asset_type", "live_photo_counterpart_not_selected", "invalid_live_photo_counterpart",
+  "live_photo_counterpart_not_movable"
+] as const;
+export type OrganizationAssetBlocker = typeof organizationAssetBlockers[number];
+
+export function isOrganizationAssetBlocker(value: unknown): value is OrganizationAssetBlocker {
+  return organizationAssetBlockers.some((reason) => reason === value);
+}
 
 export type OrganizationAssetSkipDecision = {
   assetId: string;
@@ -29,6 +27,7 @@ export type OrganizationAssetEligibility = {
   skippedAssetIds: string[];
   ready: boolean;
   partial: boolean;
+  skipGroups: string[][];
 };
 
 function compare(first: string, second: string): number {
@@ -121,17 +120,17 @@ export function analyzeOrganizationAssetEligibility(
   for (const decision of decisions) {
     if (!decision || typeof decision !== "object" || !isOrganizationUuid(decision.assetId) ||
         decision.action !== "skip" || choices.has(decision.assetId)) {
-      throw new Error("Ungültige oder doppelte Asset-Überspringentscheidung");
+      throw Object.assign(new Error("Ungültige oder doppelte Asset-Überspringentscheidung"), { statusCode: 400 });
     }
     const current = reasons.get(decision.assetId);
     if (!current?.size || !sameReasons(decision.expectedReasons, [...current])) {
-      throw new Error("Asset-Überspringentscheidung passt nicht mehr zur aktuellen Prüfung");
+      throw Object.assign(new Error("Asset-Überspringentscheidung passt nicht mehr zur aktuellen Prüfung"), { statusCode: 409 });
     }
     choices.set(decision.assetId, decision);
   }
   for (const { photoId, videoId } of pairs) {
     if (choices.has(photoId) !== choices.has(videoId)) {
-      throw new Error("Ein Live-Photo-Paar muss gemeinsam übersprungen werden");
+      throw Object.assign(new Error("Ein Live-Photo-Paar muss gemeinsam übersprungen werden"), { statusCode: 400 });
     }
   }
   const result = [...byId.keys()].sort(compare).map((assetId) => {
@@ -144,8 +143,18 @@ export function analyzeOrganizationAssetEligibility(
   const eligibleAssetIds = result.filter((asset) => asset.state === "eligible").map((asset) => asset.assetId);
   const blockedAssetIds = result.filter((asset) => asset.state === "blocked").map((asset) => asset.assetId);
   const skippedAssetIds = result.filter((asset) => asset.state === "skipped").map((asset) => asset.assetId);
+  const groups = new Map(result.filter((asset) => asset.reasons.length > 0).map((asset) => [asset.assetId, new Set([asset.assetId])]));
+  for (const { photoId, videoId } of pairs) {
+    const first = groups.get(photoId);
+    const second = groups.get(videoId);
+    if (!first || !second || first === second) continue;
+    const merged = new Set([...first, ...second]);
+    for (const id of merged) groups.set(id, merged);
+  }
+  const skipGroups = [...new Set(groups.values())].map((group) => [...group].sort(compare))
+    .sort((a, b) => compare(a[0], b[0]));
   return { assets: result, eligibleAssetIds, blockedAssetIds, skippedAssetIds,
-    ready: blockedAssetIds.length === 0, partial: skippedAssetIds.length > 0 };
+    ready: blockedAssetIds.length === 0, partial: skippedAssetIds.length > 0, skipGroups };
 }
 
 export function validateOrganizationLivePhotoAssignments(
