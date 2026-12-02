@@ -124,6 +124,11 @@ export type FolderListing = {
 };
 export type FolderCapacity = { rootId: string; segments: string[]; availableBytes: string };
 export type OrganizationAlbumOverlaps = { albumIds: string[]; groups: Array<{ albumIds: string[]; assetCount: number }> };
+export type OrganizationAlbumTargetPreflight = {
+  albumId: string; selection: { rootId: string; segments: string[] }; checksPassed: boolean;
+  fileCount: number; plannedCollisionCount: number; occupiedTargetCount: number;
+  libraryBlockers: Array<{ stepId: string; assetId: string; reasons: string[] }>;
+};
 export type OrganizationAlbumAssetDetails = {
   albumId: string; assetCount: number; trashedCount: number; offlineCount: number;
   livePhotoCount: number; withoutLibraryCount: number;
@@ -156,6 +161,41 @@ function isSafeCount(value: unknown): value is number {
 
 function isString(value: unknown): value is string {
   return typeof value === "string";
+}
+
+export function parseOrganizationAlbumTargetPreflight(
+  value: unknown, albumId: string, rootId: string, segments: string[]
+): OrganizationAlbumTargetPreflight {
+  if (!isRecord(value) || value.albumId !== albumId || !isRecord(value.selection) ||
+      value.selection.rootId !== rootId || !Array.isArray(value.selection.segments) ||
+      !value.selection.segments.every(isString) || JSON.stringify(value.selection.segments) !== JSON.stringify(segments) ||
+      typeof value.checksPassed !== "boolean" ||
+      !isSafeCount(value.fileCount) || value.fileCount === 0 || value.fileCount > 1000 ||
+      !isSafeCount(value.plannedCollisionCount) || value.plannedCollisionCount > value.fileCount ||
+      !isSafeCount(value.occupiedTargetCount) || value.occupiedTargetCount > value.fileCount ||
+      !Array.isArray(value.libraryBlockers) || value.libraryBlockers.length > value.fileCount) {
+    throw new Error("Ungültige Antwort zur Zielordnerprüfung");
+  }
+  const steps = new Set<string>();
+  const libraryBlockers = value.libraryBlockers.map((file: unknown) => {
+    if (!isRecord(file) || typeof file.stepId !== "string" || !file.stepId || steps.has(file.stepId) ||
+        typeof file.assetId !== "string" || !/^[0-9a-f-]{36}$/.test(file.assetId) ||
+        !Array.isArray(file.reasons) || file.reasons.length === 0 || file.reasons.length > 7 ||
+        !file.reasons.every(isString) || new Set(file.reasons).size !== file.reasons.length) {
+      throw new Error("Ungültige Antwort zu Zielbibliothek-Konflikten");
+    }
+    steps.add(file.stepId);
+    return { stepId: file.stepId, assetId: file.assetId, reasons: file.reasons };
+  });
+  if (value.checksPassed !== (value.plannedCollisionCount === 0 &&
+      value.occupiedTargetCount === 0 && libraryBlockers.length === 0)) {
+    throw new Error("Widersprüchliche Antwort zur Zielordnerprüfung");
+  }
+  return {
+    albumId, selection: { rootId, segments: [...segments] }, checksPassed: value.checksPassed,
+    fileCount: value.fileCount, plannedCollisionCount: value.plannedCollisionCount,
+    occupiedTargetCount: value.occupiedTargetCount, libraryBlockers
+  };
 }
 
 export function parseOrganizationAlbumFileEvidence(value: unknown, albumId: string): OrganizationAlbumFileEvidence {
@@ -493,6 +533,12 @@ export const api = {
   organizationAlbumFileEvidence: async (albumId: string) => parseOrganizationAlbumFileEvidence(
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/file-evidence`, { method: "POST" }), albumId
   ),
+  organizationAlbumTargetPreflight: async (albumId: string, rootId: string, segments: string[]) =>
+    parseOrganizationAlbumTargetPreflight(
+      await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/target-preflight`, {
+        method: "POST", body: JSON.stringify({ rootId, segments })
+      }), albumId, rootId, segments
+    ),
   organizationAlbumOverlaps: async (albumIds: string[]) => parseOrganizationAlbumOverlaps(
     await request<unknown>("/api/admin/album-organization/album-overlaps", {
       method: "POST", body: JSON.stringify({ albumIds })

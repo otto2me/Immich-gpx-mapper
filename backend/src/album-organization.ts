@@ -14,6 +14,7 @@ import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
 import { inspectOrganizationPostgresSchema } from "./organization-postgres-schema.js";
 import { collectOrganizationAlbumFileEvidence } from "./organization-album-file-evidence.js";
 import { readSettings } from "./settings.js";
+import { collectOrganizationAlbumTargetPreflight } from "./organization-album-target-preflight.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -61,7 +62,8 @@ export function registerAlbumOrganizationRoutes(
   operations: OrganizationOperations,
   inspectTools = inspectPostgresTools,
   inspectSchema = inspectOrganizationPostgresSchema,
-  collectFileEvidence = collectOrganizationAlbumFileEvidence
+  collectFileEvidence = collectOrganizationAlbumFileEvidence,
+  collectTargetPreflight = collectOrganizationAlbumTargetPreflight
 ) {
   app.get("/api/admin/album-organization/folder-roots", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
@@ -241,6 +243,42 @@ export function registerAlbumOrganizationRoutes(
         sidecars: evidence.result.sidecarFingerprints.length, sidecarBytes
       }
     };
+  });
+
+  app.post<{ Params: { albumId: string } }>("/api/admin/album-organization/albums/:albumId/target-preflight", {
+    bodyLimit: 16384,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!isOrganizationUuid(request.params.albumId) || !body || typeof body !== "object" ||
+        !("rootId" in body) || typeof body.rootId !== "string" ||
+        !config.organizationRoots.some((root) => root.id === body.rootId) ||
+        !("segments" in body) || !Array.isArray(body.segments) || body.segments.length > 64 ||
+        !body.segments.every((segment: unknown): segment is string => typeof segment === "string" &&
+          segment.length > 0 && segment !== "." && segment !== ".." && !segment.includes("/") && !segment.includes("\0"))) {
+      return reply.code(400).send({ message: "Ungültige Album-/Zielordnerauswahl" });
+    }
+    if (!config.organizationPostgres || config.organizationSourceMappings.length === 0) {
+      return reply.code(503).send({ message: "PostgreSQL-Verbindung oder Quellpfadzuordnungen sind nicht konfiguriert" });
+    }
+    if (operations.unresolved()) {
+      return reply.code(409).send({ message: "Zielprüfung gesperrt: Ein Organisationsvorgang ist ungelöst" });
+    }
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const postgres = config.organizationPostgres;
+    const selection = { rootId: body.rootId, segments: [...body.segments] };
+    const maxBytes = readSettings(database).organizationPreviewMaxGb * 1_000_000_000;
+    return withOrganizationReadDeadline(async (signal) => {
+      const version = await requireOrganizationVersion(config, apiKey, signal);
+      await inspectSchema(postgres, version, signal);
+      return collectTargetPreflight(
+        config, postgres, apiKey, version, request.params.albumId, selection, maxBytes, signal
+      );
+    });
   });
 
   app.get("/api/admin/album-organization/status", {

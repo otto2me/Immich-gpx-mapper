@@ -1698,10 +1698,45 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    verifizieren. Ein interner Verbund kombiniert die Pfade mit den
    vorhandenen geplanten/belegten Zielkollisionen und sicheren
    Dateisystembeobachtungen (höchstens 1000 Zieldateien einschließlich
-   Sidecars). Backend-Build und 21 gezielte Linux-Tests als Nicht-Root
-   bestanden; noch nicht über API/UI erreichbar oder deployed.
-   Erst danach Ziel-Library, Eigentümer, Importpfade und Ausschlussmuster
-   verifizieren; Pfadauflösung und freie Namen allein reichen nicht aus.
+   Sidecars). Die darauf aufbauende read-only Album-Zielvorprüfung ist
+   inzwischen lokal über Admin-API und Album-UI erreichbar:
+   vorhandenen Ordner vorläufig auswählen und ausdrücklich prüfen.
+   Sie liest zunächst die vollständige Quellevidenz und prüft dann alle
+   Libraries auf eindeutige Importpfade, Eigentümer und Ausschlussmuster.
+   Originale/Sidecars behalten ihre Dateinamen direkt im gewählten Ordner;
+   keine Ordneranlage. Library-Wechsel und interne Upload-Konvertierungen
+   sind blockiert.
+   Glob-Semantik wie Immich 3.3.5 mit `picomatch`, `nocase: true`;
+   ungültige Klammermuster werden zusätzlich strikt abgewiesen.
+   Erneute Library-, Asset-, Sidecar- und Albumprüfungen erkennen
+   zwischenzeitliche Änderungen. Das ist keine atomare Momentaufnahme
+   oder Reservierung. Globales Leselimit und 120-Sekunden-Frist bleiben
+   aktiv; maximal 1000 Zieldateien und 1000 Libraries.
+   Frontend-/Backend-Build, 32 gezielte Linux-Tests als Nicht-Root und
+   synthetische Desktop-UI-Proben bestanden. Mit gesonderter Freigabe wurde
+   das lokale Image `immich-gpx-mapper:target-preflight-20261201-235354`
+   im bestehenden Mapper-Stack bereitgestellt; Health, Image-Layer,
+   Clientwerkzeuge und read-only Test-Mount sind geprüft.
+   Nach erneuter manueller Anmeldung bestätigte die authentifizierte
+   read-only Live-Zielprüfung über Desktop-UI und Endpunkt den erwarteten
+   Sperrpfad: vorhandener Originalordner, 1 belegtes Ziel,
+   `target_unchanged`, `checksPassed=false`. Originalhash unverändert.
+   Nach zusätzlicher ausdrücklicher Freigabe wurde ausschließlich der
+   leere synthetische Unterordner `target-preflight-test` angelegt und
+   als Testziel belassen. Der konfliktfreie Live-Test über Desktop-UI
+   und Endpunkt ergab `checksPassed=true`: 1 Zieldatei,
+   0 geplante/belegte Namenskonflikte und 0 Library-Blocker.
+   Ziel danach weiterhin leer, Originalhash unverändert, keine Moves
+   oder Immich-Scans. NAS-UID-Zuordnung und tatsächlicher read-only
+   Zugriff sind im Entwicklungsstatus dokumentiert; Schreibrechte
+   sind damit ausdrücklich nicht bestätigt.
+   Betreiberentscheidung für die erste Version: Verschieben ausschließlich
+   innerhalb derselben externen Library; auch ein Wechsel zwischen Libraries
+   desselben Eigentümers bleibt gesperrt. Eigentümerwechsel und interne
+   Upload-Konvertierung gehören ebenfalls nicht zum freigegebenen Umfang.
+   Als Nächstes die begrenzte Zielvorprüfung in eine
+   reproduzierbare, persistierte Gesamtvorschau mit Konfliktauflösung
+   überführen; kein Live-Start aus dem aktuellen Teilergebnis.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie
    Wiederaufnahme und abgestimmte Wiederherstellung zuerst ausschließlich
    an synthetischen Daten end-to-end implementieren und an allen

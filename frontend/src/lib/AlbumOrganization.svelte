@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationAlbumFileEvidence, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
   import OrganizationAlbumOverlaps from "./OrganizationAlbumOverlaps.svelte";
+  import type { OrganizationAlbumTargetPreflight } from "./api.js";
 
   let { albumId, albumName }: { albumId: string; albumName: string } = $props();
   let loading = $state(true);
@@ -32,6 +33,37 @@
   let evidenceLoading = $state(false);
   let evidenceError = $state("");
   let evidence = $state<OrganizationAlbumFileEvidence | null>(null);
+  let targetLoading = $state(false);
+  let targetError = $state("");
+  let targetPreflight = $state<OrganizationAlbumTargetPreflight | null>(null);
+  let targetRequest = 0;
+
+  function resetTargetPreflight() {
+    targetRequest++;
+    targetPreflight = null;
+    targetError = "";
+    targetLoading = false;
+  }
+
+  async function checkTargetPreflight() {
+    if (!selected) return;
+    const request = ++targetRequest;
+    const selection = { rootId: selected.rootId, segments: [...selected.segments] };
+    const checkedAlbumId = albumId;
+    targetLoading = true;
+    targetError = "";
+    targetPreflight = null;
+    try {
+      const result = await api.organizationAlbumTargetPreflight(checkedAlbumId, selection.rootId, selection.segments);
+      if (request === targetRequest && checkedAlbumId === albumId) targetPreflight = result;
+    } catch (reason) {
+      if (request === targetRequest && checkedAlbumId === albumId) {
+        targetError = reason instanceof Error ? reason.message : "Zielordnerprüfung fehlgeschlagen";
+      }
+    } finally { if (request === targetRequest) targetLoading = false; }
+  }
+
+  $effect(() => { void albumId; untrack(resetTargetPreflight); });
 
   async function checkAlbumInventory() {
     inventoryLoading = true;
@@ -75,7 +107,14 @@
       unsupported_asset_type: "Nicht unterstützter Assettyp",
       live_photo_counterpart_not_selected: "Live-Photo-Gegenstück nicht ausgewählt",
       invalid_live_photo_counterpart: "Ungültige Live-Photo-Verknüpfung",
-      live_photo_counterpart_not_movable: "Live-Photo-Paar nicht gemeinsam verschiebbar"
+      live_photo_counterpart_not_movable: "Live-Photo-Paar nicht gemeinsam verschiebbar",
+      target_library_missing: "Keine aktive Bibliothek für den Zielpfad",
+      target_library_ambiguous: "Zielpfad gehört zu mehreren Bibliotheken",
+      target_library_owner_mismatch: "Zielbibliothek gehört einem anderen Eigentümer",
+      target_library_change: "Verschieben zwischen Bibliotheken wird in dieser Version nicht unterstützt",
+      target_internal_asset: "Übergang eines verwalteten Uploads in eine externe Bibliothek ist noch nicht freigegeben",
+      target_excluded: "Zieldatei wird durch ein Ausschlussmuster ignoriert",
+      target_unchanged: "Original liegt bereits am gewählten Ziel"
     };
     return labels[reason] ?? reason;
   }
@@ -127,6 +166,7 @@
   }
 
   async function loadRoots() {
+    resetTargetPreflight();
     folderLoading = true;
     folderError = "";
     roots = null;
@@ -140,6 +180,7 @@
   }
 
   async function browse(rootId: string, segments: string[]) {
+    resetTargetPreflight();
     folderLoading = true;
     folderError = "";
     listing = null;
@@ -153,6 +194,7 @@
   }
 
   function chooseFolder() {
+    resetTargetPreflight();
     if (listing) {
       selected = { rootId: listing.rootId, segments: [...listing.segments] };
       capacityError = "";
@@ -310,6 +352,21 @@
     {/if}
     {#if selected}
       <p role="status">Ordner vorläufig ausgewählt. Vor einer späteren Verwendung sind erneute Prüfungen erforderlich.</p>
+      <p>Read-only Zielvorprüfung für dieses Album: Originale und referenzierte Sidecars behalten ihre Dateinamen und werden direkt im ausgewählten Ordner geprüft. Maximal 1.000 Zieldateien; keine Ordneranlage. Bibliothekswechsel und die Umwandlung verwalteter Uploads bleiben gesperrt.</p>
+      <button type="button" disabled={targetLoading || folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} onclick={checkTargetPreflight}>Zielordner für dieses Album prüfen</button>
+      {#if targetLoading}<p role="status">Quellen, Zielnamen und Bibliotheksregeln werden lesend geprüft (maximal 120 Sekunden) ...</p>{/if}
+      {#if targetError}<p class="error" role="alert">{targetError}</p>{/if}
+      {#if targetPreflight}
+        <p role="status">Zieldateien: {targetPreflight.fileCount} · Namenskonflikte im Plan: {targetPreflight.plannedCollisionCount} · Belegte Ziele: {targetPreflight.occupiedTargetCount} · Dateien mit Bibliothekskonflikten: {targetPreflight.libraryBlockers.length}.</p>
+        {#if targetPreflight.libraryBlockers.length > 0}
+          <ul class="eligibility-list">{#each targetPreflight.libraryBlockers as file (file.stepId)}
+            <li>{file.stepId}: {file.reasons.map(eligibilityReason).join(", ")}</li>
+          {/each}</ul>
+        {/if}
+        <p>{targetPreflight.checksPassed ? "Keine Konflikte in dieser begrenzten Zielprüfung gefunden." : "Die Zielprüfung enthält blockierende Konflikte."}
+          Momentaufnahme ohne Reservierung. Speicherbedarf, Schreibrechte, Wartung, Backup und Wiederherstellung sind damit nicht freigegeben.
+          Dies ist keine vollständige Move-Vorschau; es werden keine Dateien oder Immich-Datenbankeinträge verändert.</p>
+      {/if}
       <button type="button" disabled={folderLoading || capacityLoading} onclick={checkCapacity}>Verfügbaren Speicherplatz ansehen</button>
       {#if capacityLoading}<p role="status">Speicherplatz wird geprüft ...</p>{/if}
       {#if capacityError}<p class="error" role="alert">{capacityError}</p>{/if}

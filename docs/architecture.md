@@ -556,6 +556,14 @@ vorzutäuschen.
 
 ### Album Mover: Planung, Konflikte und Wiederanlauf
 
+Für die erste Version ist der Umfang gemäß Betreiberentscheidung auf
+Verschieben innerhalb derselben aktiven externen Immich-Bibliothek mit
+unverändertem Eigentümer beschränkt. Auch Library-Wechsel zwischen
+Bibliotheken desselben Eigentümers bleiben gesperrt. Eigentümerwechsel
+und die Umwandlung interner Uploads sind nicht Teil dieses Umfangs.
+Die Vorprüfung muss solche Ziele ausdrücklich blockieren, nicht
+stillschweigend konvertieren oder einem anderen Eigentümer zuordnen.
+
 Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares
 Operationsjournal angelegt. Es enthält mindestens eine Operations-ID,
 Initiator, Zeit, Ziel und pro Asset dessen ID, alten und neuen Pfad, alte und
@@ -690,7 +698,9 @@ Kopieren/Löschen über Dateisystemgrenzen. Für jeden Abbruchpunkt müssen
 Neustart, Wiederaufnahme und Rücksetzung wiederholbar sein; Dateien dürfen
 nicht überschrieben oder doppelt verschoben werden. Tests decken ebenso
 gemeinsam genutzte Assets, unterschiedliche Zielordner, Überspringen,
-Namenskollisionen, externe Library-Wechsel und interne Assets ab.
+Namenskollisionen sowie die ausdrückliche Ablehnung externer Library-Wechsel,
+Eigentümerwechsel und interner Upload-Konvertierungen im ersten
+Versionsumfang ab.
 
 Restore-Tests stellen sowohl eine PostgreSQL-Sicherung als auch die
 zugehörigen Original-Dateipfade aus dem Journal wieder her und prüfen

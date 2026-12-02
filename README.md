@@ -207,6 +207,28 @@ Move-Freigabe: Ziel-Library, Importpfade und Ausschlussmuster am Ziel sowie
 die Koordination späterer Scans müssen vor einer Ausführung separat geprüft
 werden. Ein erfolgreiches Quell-Fingerprinting erlaubt keinen Scan oder Move.
 
+Nach der vorläufigen Ordnerauswahl kann ein Administrator mit
+**Zielordner für dieses Album prüfen** eine zusätzliche read-only
+Zielvorprüfung starten. Sie liest die Quellevidenz erneut und prüft bis zu
+1.000 Original-/Sidecar-Zieldateien mit unveränderten Dateinamen direkt
+im vorhandenen Zielordner. Es werden weder Unterordner angelegt noch
+Dateien umbenannt oder verschoben. Die Prüfung umfasst eindeutige
+Pfadzuordnungen, geplante Namenskonflikte, belegte Ziele und die Import-/
+Ausschlussregeln aller Bibliotheken, auch anderer Eigentümer.
+Nur ein eindeutiges Ziel innerhalb derselben aktiven externen Bibliothek
+mit passendem Eigentümer kann diese Teilprüfung bestehen. Die erste Version
+unterstützt ausschließlich Verschieben innerhalb derselben externen Bibliothek.
+Bibliothekswechsel, Eigentümerwechsel und die Umwandlung interner Uploads
+bleiben gesperrt.
+Die Ausschlussmuster folgen Immich 3.3.5 (`picomatch`, ohne Beachtung der
+Groß-/Kleinschreibung); fehlerhafte Klammermuster werden zusätzlich strikt
+abgewiesen. Änderungen an erneut gelesenen Album-, Asset-, Sidecar- oder
+Bibliotheksdaten führen zum Abbruch. Die Prüfung teilt sich das globale
+Leselimit und eine Frist von 120 Sekunden mit der Quellevidenz.
+Ein Auswahlwechsel verwirft die Anzeige und verspätete Antworten.
+Das Ergebnis ist eine Momentaufnahme ohne Reservierung, keine vollständige
+Move-Vorschau oder Freigabe für Schreiben, Scans, Backup oder Wiederherstellung.
+
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig
 50 GB, einstellbar von 1 bis 200 GB. Das Limit umfasst Originale und Sidecars
 zusammen; die spätere Vorschau muss bei Überschreitung vollständig abbrechen.

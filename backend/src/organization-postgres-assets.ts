@@ -71,7 +71,21 @@ function parseAssets(value: unknown, requested: readonly string[]): Snapshot {
       assets.map((asset) => asset.id).sort().join() !== [...requested].sort().join()) {
     throw new Error("PostgreSQL lieferte eine unvollständige oder abweichende Assetauswahl");
   }
-  const libraries = value.libraries.map((row: unknown): OrganizationDatabaseLibrary => {
+  const libraries = parseOrganizationDatabaseLibraries(value.libraries);
+  if (assets.some((asset) => asset.libraryId !== null && !libraries.some((library) => library.id === asset.libraryId))) {
+    throw new Error("PostgreSQL-Libraryauswahl ist doppelt oder unvollständig");
+  }
+  return {
+    assets: assets.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    libraries
+  };
+}
+
+export function parseOrganizationDatabaseLibraries(value: unknown): OrganizationDatabaseLibrary[] {
+  if (!Array.isArray(value) || value.length > 1000) {
+    throw new Error("Ungültige oder zu große PostgreSQL-Libraryauswahl");
+  }
+  const libraries = value.map((row: unknown): OrganizationDatabaseLibrary => {
     if (!row || typeof row !== "object" || !("id" in row) || !isOrganizationUuid(row.id) ||
         !("ownerId" in row) || !isOrganizationUuid(row.ownerId) ||
         !("importPaths" in row) || !Array.isArray(row.importPaths) ||
@@ -86,14 +100,42 @@ function parseAssets(value: unknown, requested: readonly string[]): Snapshot {
       exclusionPatterns: [...row.exclusionPatterns], deletedAt: row.deletedAt
     };
   });
-  if (new Set(libraries.map((library) => library.id)).size !== libraries.length ||
-      assets.some((asset) => asset.libraryId !== null && !libraries.some((library) => library.id === asset.libraryId))) {
+  if (new Set(libraries.map((library) => library.id)).size !== libraries.length) {
     throw new Error("PostgreSQL-Libraryauswahl ist doppelt oder unvollständig");
   }
-  return {
-    assets: assets.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-    libraries: libraries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-  };
+  return libraries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+export async function collectOrganizationPostgresLibraries(
+  config: OrganizationPostgresConfig, version: string, signal?: AbortSignal, run?: OrganizationPostgresRunner
+): Promise<OrganizationDatabaseLibrary[]> {
+  if (version !== supportedOrganizationImmichVersion) {
+    throw new Error("Immich-Version für die PostgreSQL-Libraryprüfung nicht unterstützt");
+  }
+  const sql = `BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT id FROM public.library LIMIT 0;
+DO $guard$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class
+    WHERE oid = 'public.library'::pg_catalog.regclass AND relkind = 'r'
+      AND NOT relrowsecurity AND NOT relforcerowsecurity
+  ) THEN
+    RAISE EXCEPTION 'Unsupported library relation, or row security';
+  END IF;
+END
+$guard$;
+SELECT COALESCE(json_agg(row_to_json(result) ORDER BY result.id), '[]'::json)
+FROM (SELECT id, "ownerId", "importPaths", "exclusionPatterns", "deletedAt"
+  FROM public.library ORDER BY id LIMIT 1001) result;
+COMMIT;`;
+  const output = await readOrganizationPostgres(
+    config, "immich-gpx-mapper-library-read", sql, signal, run, "Library-Datenbankabfrage"
+  );
+  let decoded: unknown;
+  try { decoded = JSON.parse(output); }
+  catch { throw new Error("Ungültige PostgreSQL-Library-Antwort"); }
+  return parseOrganizationDatabaseLibraries(decoded);
 }
 
 export async function collectOrganizationPostgresAssetSnapshot(

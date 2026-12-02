@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { link, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { collectOrganizationAlbumFileEvidence } from "../dist/organization-album-file-evidence.js";
+import { collectOrganizationAlbumTargetPreflight } from "../dist/organization-album-target-preflight.js";
+import { inspectOrganizationTargetPreflight } from "../dist/organization-target-preflight.js";
 
 for (const external of [false, true]) {
 test(`combines ${external ? "external" : "internal"} original and sidecar observations and rechecks metadata afterwards`, {
@@ -72,6 +74,29 @@ test(`combines ${external ? "external" : "internal"} original and sidecar observ
       sha256: createHash("sha256").update("synthetic sidecar").digest("hex")
     }]);
     if (external) {
+      await mkdir(join(root, "album"));
+      const targetConfig = { ...config, organizationRoots: roots, organizationSourceMappings: mappings };
+      const inspect = (...args) => inspectOrganizationTargetPreflight(...args,
+        async () => (await assetSnapshot()).libraries);
+      const targetCheck = (snapshot = assetSnapshot, sidecarReader = read, source = result) =>
+        collectOrganizationAlbumTargetPreflight(
+          targetConfig, postgres, "key", "3.3.5", album, { rootId: "fixture", segments: ["album"] },
+          26, undefined, async () => source, inspect, snapshot, sidecarReader
+        );
+      const preflight = await targetCheck();
+      assert.equal(preflight.checksPassed, true);
+      assert.equal(preflight.fileCount, 2);
+      assert.ok(!JSON.stringify(preflight).includes(root));
+      assert.ok(!JSON.stringify(preflight).includes("/immich"));
+      await assert.rejects(targetCheck(async () => ({
+        ...(await assetSnapshot()), assets: [{ ...(await assetSnapshot()).assets[0], checksum: "ff" }]
+      })), { statusCode: 409 });
+      await assert.rejects(targetCheck(assetSnapshot, async () => [
+        { assetId: asset, original: null, edited: null }
+      ]), { statusCode: 409 });
+      await assert.rejects(targetCheck(assetSnapshot, read, {
+        ...result, eligibility: { ...result.eligibility, ready: false }
+      }), { statusCode: 409 });
       const blocked = await collectOrganizationAlbumFileEvidence(
         config, postgres, "key", "3.3.5", selections, roots, mappings, 26, [], undefined, async () => [],
         async () => ({ ...(await assetSnapshot()), libraries: [] })

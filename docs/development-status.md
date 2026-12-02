@@ -73,11 +73,80 @@ werden vor Dateisystemzugriffen abgewiesen. Der neue interne Verbund
 verbindet bis zu 1000 Original-/Sidecar-Zieldateien mit der bestehenden
 Kollisions-, Symlink-, Mount- und Verzeichnisidentitätsprüfung und hält
 seine Eingaben während asynchroner Prüfungen als Kopie fest.
-Backend-Build und 21 gezielte Linux-Tests als Nicht-Root erfolgreich,
-einschließlich unlesbarer Zielverzeichnisse. Noch kein API-/UI-Vorschaufluss
-und kein Deployment dieses Bausteins. Ziel-Library, Eigentümer,
-Importpfade und Ausschlussmuster sind anschließend gesondert zu prüfen;
-ein auflösbarer, unbelegter Zielpfad ist keine Move-Freigabe.
+Darauf baut jetzt eine lokal implementierte read-only Zielvorprüfung auf:
+`POST /api/admin/album-organization/albums/:albumId/target-preflight`
+verbindet die vollständige Quellevidenz mit Zielpfaden, Dateikollisionen
+und Library-Regeln. Der Admin wählt im geöffneten Album einen vorhandenen
+Ordner vorläufig aus und startet die Prüfung ausdrücklich. Originale und
+referenzierte Sidecars behalten ihre Basenames und werden direkt in diesem
+Ordner geprüft; keine Ordneranlage oder Umbenennung. Höchstens 1000
+Zieldateien, globales Leselimit und gemeinsame 120-Sekunden-Frist.
+
+Der neue PostgreSQL-Leser berücksichtigt alle Libraries ohne Eigentümerfilter
+und verweigert mehr als 1000 Einträge statt ein Teilergebnis zu liefern.
+Nur ein eindeutiger Importpfad innerhalb derselben aktiven externen Library
+mit passendem Eigentümer kann die Ziel-Libraryprüfung bestehen. Überlappungen,
+fehlende Libraries, Ausschlussmuster und unveränderte Originalziele blockieren.
+Betreiberentscheidung: Die erste Version unterstützt Verschieben nur
+innerhalb derselben externen Library. Die bestehende Sperre für
+Library-Wechsel bleibt verbindlich; Eigentümerwechsel und interne
+Upload-Konvertierung sind ebenfalls nicht Teil dieses Umfangs.
+Die Ausschlusssemantik entspricht dem
+[Immich-3.3.5-Librarydienst](https://github.com/immich-app/immich/blob/v3.3.5/server/src/services/library.service.ts):
+`picomatch` mit `nocase: true`; gepinnte direkte Abhängigkeit 4.0.7.
+Zusätzlich verweigert `strictBrackets: true` ungültige Klammermuster
+bewusst strenger als Immich. Pro Library höchstens 1000 Import-/Ausschlussregeln,
+pro Ausschlussmuster höchstens 4096 Zeichen.
+
+Librarydaten werden vor und nach der Zielprüfung verglichen; anschließend
+werden Asset-/Library-Snapshot, Sidecar-Referenzen, API-Assetmetadaten und
+Albummarkierungen erneut geprüft. Änderungen führen zum Fehler, nicht
+zu einem Teilerfolg. Die Antwort enthält Auswahl, Zähler und Blocker,
+keine Hostpfade oder Zugangsdaten. Die UI verwirft alte Ergebnisse und
+Fehler bei Auswahlwechsel sowie verspätete Antworten.
+Frontend-/Backend-Build und 32 gezielte Linux-Tests als Nicht-Root bestanden.
+Synthetische Desktop-Browsertests (1440 × 1000) bestätigten Erfolg,
+Ausschluss-/Kollisionsanzeige, Fehler mit Verwerfen alter Ergebnisse und
+Auswahlwechsel einschließlich einer verspäteten Erfolgsantwort, die nach
+Ordnerwechsel keine alte Anzeige wiederherstellen darf.
+Keine produktiven API-Daten im lokalen UI-Test.
+Mit gesonderter Betreiberfreigabe wurde anschließend das lokale Image
+`immich-gpx-mapper:target-preflight-20261201-235354` gebaut, ohne
+Registry-Veröffentlichung übertragen und ausschließlich der bestehende
+Mapper-Stack über Portainer aktualisiert. Der Immich-Stack blieb unverändert.
+Lokale und entfernte Image-Layer stimmen überein; Rückfallimage:
+`immich-gpx-mapper:rollback-before-target-20261201-235354`.
+Health HTTP 200, Container läuft mit UID:GID 1026:100, Restart-Zähler 0,
+synthetischer Mount weiter read-only, PostgreSQL-Clients 16.16.
+Der SHA-256-Wert des synthetischen Originals blieb unverändert.
+Übertragungsarchive und temporäre UI-Testdatei/-Server wurden entfernt.
+Nach erneuter manueller Anmeldung des Betreibers wurde die authentifizierte
+read-only Live-Zielvorprüfung am synthetischen Album über Desktop-UI und
+Endpunkt geprüft. Der Testordner enthält keine Unterordner; daher wurde
+bewusst der bestehende Originalordner gewählt. HTTP 200 mit `no-store`,
+1 Zieldatei, 0 geplante Namenskonflikte, 1 belegtes Ziel und ausschließlich
+`target_unchanged`, `checksPassed=false`: Das bereits am Ziel liegende
+Original wird korrekt blockiert. Der Originalhash blieb auch danach
+unverändert, Health weiter HTTP 200.
+Mit zusätzlicher ausdrücklicher Freigabe wurde am 02.12.2026 ausschließlich
+der leere Unterordner `target-preflight-test` unter der synthetischen
+Testfreigabe angelegt und als Testziel belassen. Der NAS-Export verweigerte
+`chown` und behielt auch beim Anlegen durch UID 1026 die Dateisystem-UID 1024.
+Es wurden keine übergeordneten Rechte oder Exportregeln geändert.
+Tatsächlicher Stand: UID:GID 1024:100, Modus 0770; der Mapper-Prozess
+1026:100 konnte den leeren Ordner über den read-only Mount lesen.
+Diese Beobachtung bestätigt keine spätere Schreibberechtigung.
+
+Die konfliktfreie read-only Live-Zielprüfung über Desktop-UI und Endpunkt
+bestand ebenfalls: HTTP 200, `checksPassed=true`, 1 Zieldatei,
+0 geplante Namenskonflikte, 0 belegte Ziele, 0 Library-Blocker,
+Auswahl exakt `dockertest` / `target-preflight-test`.
+Danach weiterhin 0 Dateien im Ziel, Originalhash unverändert,
+Mapper läuft mit Restart-Zähler 0. Keine Moves, Restores, Immich-Scans
+oder schreibenden Immich-/Originaldateioperationen.
+Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
+Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
+freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
 Die interne Konfliktberechnung verlangt für eine Entscheidung inzwischen
 den vollständigen angezeigten Stand der Ziel- und Albumzuordnungen. Werden
