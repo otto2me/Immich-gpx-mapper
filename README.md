@@ -262,6 +262,22 @@ Vorschauen aus dem vorherigen Mapper-Zustand übrig. Ein Restore macht eine
 Vorschau nicht wieder aktuell. Sicherungen mit Vorschautabelle benötigen
 zum Restore eine Programmversion mit Vorschau-Unterstützung; ältere
 Versionen akzeptieren diese Tabelle nicht.
+Unter **Zielzuordnungen mehrerer Albumvorschauen vergleichen** können
+Administratoren zusätzlich bis zu neun weitere sichtbare Alben wählen.
+Für jedes Album zuerst eine eigene Dateivorschau mit Ziel speichern.
+**Ausgewählte Vorschauen laden** zeigt deren Ziele und Versionen;
+**Zielzuordnungen lesend erneut prüfen** liest Quellen und Ziele erneut.
+Der Vergleich akzeptiert nur unveränderte gespeicherte Snapshots und
+Versionen. Alle Originale und Sidecars werden zweimal unter dem gemeinsamen
+Leselimit und einer 120-Sekunden-Frist gelesen; zusammen höchstens
+1000 Dateizuordnungen einschließlich Mehrfachzählungen.
+Gleiche Assets am selben Immich-Ziel werden dedupliziert; verschiedene
+Ziele desselben Assets werden mit den betroffenen Alben als Konflikt
+angezeigt. Alle Assets zählen mit, auch einzeln übersprungene: lokale
+Überspringen-Entscheidungen sind keine globale Konfliktauflösung.
+Der Vergleich speichert keinen Gesamtplan. Auch null Zielkonflikte
+bestätigen weder globale Dateinamenskollisionen noch Gesamtkapazität
+oder Ausführungsgates.
 Mehralbum-Zielentscheidungen und eine
 ausführbare Gesamtplanung fehlen weiterhin; es gibt keinen Move-Start.
 

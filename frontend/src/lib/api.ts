@@ -160,6 +160,54 @@ export type OrganizationAlbumFileEvidence = {
   };
 };
 
+export type OrganizationPreviewReference = { albumId: string; expectedRevision: string };
+export type OrganizationPreviewComparison = {
+  previews: OrganizationMovePreview[];
+  assetCount: number;
+  assignmentCount: number;
+  conflicts: Array<{ assetId: string; targets: Array<{ targetId: string; albumIds: string[] }> }>;
+};
+
+export function parseOrganizationPreviewComparison(
+  value: unknown, references: readonly OrganizationPreviewReference[]
+): OrganizationPreviewComparison {
+  const invalid = () => new Error("Ungültige Antwort zum Albumvorschau-Vergleich");
+  const expected = new Map(references.map((reference) => [reference.albumId, reference.expectedRevision]));
+  if (!isRecord(value) || !Array.isArray(value.previews) || references.length < 2 || references.length > 10 ||
+      expected.size !== references.length || value.previews.length !== expected.size) throw invalid();
+  const seen = new Set<string>();
+  const previews = value.previews.map((item: unknown) => {
+    if (!isRecord(item) || typeof item.albumId !== "string" || seen.has(item.albumId) || !expected.has(item.albumId)) throw invalid();
+    const preview = parseOrganizationMovePreview({ preview: item }, item.albumId);
+    if (!preview || preview.revision !== expected.get(item.albumId)) throw invalid();
+    seen.add(item.albumId);
+    return preview;
+  });
+  const assets = new Map<string, Map<string, Set<string>>>();
+  for (const preview of previews) {
+    for (const asset of preview.assets) {
+      const original = asset.files.find((file) => file.kind === "original");
+      if (!original) throw invalid();
+      const targetId = original.targetPath.slice(0, original.targetPath.lastIndexOf("/")) || "/";
+      const targets = assets.get(asset.assetId) ?? new Map<string, Set<string>>();
+      const albums = targets.get(targetId) ?? new Set<string>();
+      albums.add(preview.albumId);
+      targets.set(targetId, albums);
+      assets.set(asset.assetId, targets);
+    }
+  }
+  const compare = (first: string, second: string) => first < second ? -1 : first > second ? 1 : 0;
+  const conflicts = [...assets].filter(([, targets]) => targets.size > 1).sort(([a], [b]) => compare(a, b)).map(([assetId, targets]) => ({
+    assetId, targets: [...targets].sort(([a], [b]) => compare(a, b)).map(([targetId, albumIds]) => ({
+      targetId, albumIds: [...albumIds].sort()
+    }))
+  }));
+  const assignmentCount = [...assets.values()].reduce((total, targets) => total + targets.size, 0);
+  if (value.assetCount !== assets.size || value.assignmentCount !== assignmentCount ||
+      JSON.stringify(value.conflicts) !== JSON.stringify(conflicts)) throw invalid();
+  return { previews, assetCount: assets.size, assignmentCount, conflicts };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -625,6 +673,12 @@ export const api = {
   organizationMovePreview: async (albumId: string) => parseOrganizationMovePreview(
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`), albumId
   ),
+  organizationPreviewComparison: async (references: OrganizationPreviewReference[]) => {
+    const stable = references.map((reference) => ({ ...reference }));
+    return parseOrganizationPreviewComparison(await request<unknown>("/api/admin/album-organization/preview-comparison", {
+      method: "POST", body: JSON.stringify({ previews: stable })
+    }), stable);
+  },
   createOrganizationMovePreview: async (albumId: string, selection: { rootId: string; segments: string[] },
     expectedRevision: string | null) => {
     const stable = { rootId: selection.rootId, segments: [...selection.segments] };

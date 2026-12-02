@@ -116,8 +116,12 @@ export async function collectOrganizationMovePreview(
   config: AppConfig, postgres: OrganizationPostgresConfig, apiKey: string, version: string,
   albumId: string, selection: { rootId: string; segments: string[] }, maxBytes: number,
   skippedAssetIds: readonly string[] = [], signal?: AbortSignal,
-  inspectAlbum = collectOrganizationAlbumTargetInspection, inspectFolder = inspectOrganizationPreviewFolder
+  inspectAlbum = collectOrganizationAlbumTargetInspection, inspectFolder = inspectOrganizationPreviewFolder,
+  readMaxBytes = maxBytes
 ): Promise<OrganizationMovePreview> {
+  if (!Number.isSafeInteger(readMaxBytes) || readMaxBytes < 0 || readMaxBytes > maxBytes) {
+    throw Object.assign(new Error("Ungültiges verbleibendes Vorschau-Leselimit"), { statusCode: 422 });
+  }
   const stable = structuredClone({ roots: config.organizationRoots, mappings: config.organizationSourceMappings, selection,
     skippedAssetIds });
   signal?.throwIfAborted();
@@ -125,7 +129,7 @@ export async function collectOrganizationMovePreview(
   signal?.throwIfAborted();
   const inspection = await inspectAlbum(
     { ...config, organizationRoots: stable.roots, organizationSourceMappings: stable.mappings },
-    postgres, apiKey, version, albumId, stable.selection, maxBytes, signal
+    postgres, apiKey, version, albumId, stable.selection, readMaxBytes, signal
   );
   const after = await inspectFolder(stable.roots, stable.selection.rootId, stable.selection.segments);
   signal?.throwIfAborted();

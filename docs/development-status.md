@@ -148,7 +148,98 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
-### Lokaler Teilstand vom 02.12.2026: gespeicherte Dateivorschau
+### Folgeschritt vom 02.12.2026: Mehralbum-Zielvergleich
+
+Neue read-only Admin-API `POST /api/admin/album-organization/preview-comparison`
+und Vergleichsabschnitt innerhalb der bestehenden gespeicherten
+Album-Dateivorschau. Zwei bis zehn Alben werden anhand eigener gespeicherter
+Vorschauen und erwarteter Revisionen verglichen. Die UI lädt die sichtbare
+Albumliste über den bestehenden persönlichen Key und zeigt vor der Prüfung
+die gespeicherten Ziele und Versionen. Fehlende Vorschauen werden explizit
+gemeldet; es gibt keine stillschweigende Zielannahme.
+
+Alle Quellen einschließlich Sidecars und übersprungener Assets werden
+zweimal mit gemeinsamer 120-Sekunden-Frist und gemeinsamem Leselimit
+geprüft. Höchstens 1000 Dateizuordnungen einschließlich Mehrfachzählungen.
+Das verbleibende Bytebudget wird separat weitergereicht; der Snapshot bleibt
+an das ursprüngliche konfigurierte Limit gebunden. Gleiche Asset-Ziele
+werden durch den bestehenden Konfliktbaustein dedupliziert, abweichende
+Ziele mit ihren Albumzuordnungen angezeigt. Widersprüchliche Quellevidenz,
+veraltete Snapshots und konkurrierende Revisionen blockieren den Vergleich.
+Adminrolle, persönlicher Key, Operationsstatus und gespeicherte Revisionen
+werden nach der Prüfung nochmals kontrolliert.
+
+Einzelalbum-Skips sind ausdrücklich keine globalen Zielentscheidungen;
+alle Assets bleiben im Vergleich. Kein Gesamtplan wird gespeichert,
+kein Move-Start freigegeben. Globale Zielentscheidungen, Live-Photo-Gruppen,
+Dateinamenskollisionen zwischen Alben, Gesamtkapazität, Journal-Ausführung
+und Recovery-Gates bleiben offen.
+
+Frontend-/Backend-Build und 62 gezielte Linux-Tests als Nicht-Root
+bestanden (0 fehlgeschlagen, 0 übersprungen); der echte
+Vorschau-Collector ist einschließlich stabiler Snapshot-Bindung bei
+abnehmendem Lesebudget geprüft. Isolierte Desktop- und schmale Browserproben
+mit echter Mapper-Admin-API/SQLite und ausschließlich synthetisch injizierter
+Immich-/Dateievidenz bestätigten Konfliktanzeige, fehlende Vorschau,
+Verwerfen alter Ergebnisse bei Auswahlwechsel, Tastaturbedienung und
+Ignorieren einer verspäteten Antwort nach Albumwechsel.
+Der zusätzliche strikte Frontend-API-Abgleich zeigte keine neuen
+TypeScript-Diagnosen gegenüber HEAD. Die globale Backup-Hook-Einstufung
+behandelt den Vergleich als read-only; erfolgreicher Vergleich verändert
+den Backup-dirty-Zustand nicht. Temporäre UI-Server, Datenbank und
+Fixture-Dateien wurden entfernt.
+Die Bereitstellung und ein Mehralbum-Live-Test wurden danach ausdrücklich
+freigegeben: verschlüsselte Mapper-Sicherung, Mapper-Update und Anlage
+eines zweiten rein synthetischen Albums mit dem vorhandenen Testasset.
+Vor-Update-Sicherung:
+`mapper-backup-20261202T081300685Z-f11df503-6084-475d-9b40-0f2cf4bf9d4b.zip`,
+1410724 Byte, NAS-Datei und Verschlüsselungsheader `IMGMAPB1` geprüft.
+Das lokale Image `immich-gpx-mapper:preview-comparison-20261202-091258`
+wurde gebaut, seine Runtime geprüft, ohne Registry-Veröffentlichung
+übertragen und ausschließlich der Mapper-Stack via Portainer aktualisiert
+(HTTP 200, `PullImage=false`, `Prune=false`). Übertragungsarchiv-Hash
+und lokale/entfernte Image-Layer stimmen überein. Rückfallimage:
+`immich-gpx-mapper:rollback-before-comparison-20261202-091258`.
+Transferarchive sind entfernt. Health HTTP 200, Running=true,
+Restart-Zähler 0, UID:GID 1026:100, synthetischer Mount weiterhin read-only.
+Der bestehende verschlüsselte Vorschau-Eintrag blieb erhalten;
+Originalhash unverändert und Testziel weiterhin leer.
+
+Das freigegebene zweite Testalbum wurde über die authentifizierte
+Immich-API angelegt (HTTP 201):
+`GPX Mapper - Synthetischer Mehralbum-Test`,
+Album-ID `5e87034c-1f2e-4570-a9ef-fc8af0a5ca91`, ausschließlich das bereits
+vorhandene Testasset `51cfd20a-84cf-49ca-9cde-5ca56a18f711`.
+Keine neuen Medien, Moves, Scans, direkten PostgreSQL-Schreibzugriffe oder
+produktiven Restores. Die Albumanlage ist ein ausdrücklich freigegebener
+Immich-API-Schreibzugriff. Nach erneuter manueller Mapper-Anmeldung
+bestand der authentifizierte Mehralbum-Live-Test über Desktop-UI und API:
+
+- Beide Alben mit Ziel `target-preflight-test`: ein eindeutiges Asset,
+  eine deduplizierte Asset-Zielzuordnung, null Konflikte; HTTP 200 mit
+  `no-store`, keine globale Ausführungsfreigabe in der Antwort.
+- Zweites Album mit dem bestehenden Originalordner als abweichendem Ziel:
+  Einzelvorschau korrekt durch `target_unchanged` und `target_occupied`
+  blockiert; Vergleich zeigt zwei Zuordnungen und genau einen Zielkonflikt
+  mit den richtigen Album-/Zielpaaren.
+- Individuelles Überspringen im zweiten Album: leeres Einzelprogramm
+  korrekt gesperrt; globaler Zielkonflikt bleibt ausdrücklich ungelöst.
+- Zweites Album abschließend wieder auf das leere Testziel gesetzt,
+  Skips zurückgesetzt, ursprüngliche Revision wieder erreicht.
+  Reload zeigt den gespeicherten Stand als alte Momentaufnahme.
+  Abschließender Vergleich erneut dedupliziert; die gespeicherten
+  Vorschau-Antworten vor und nach dem Vergleich sind bytegleich.
+
+Zwei verschlüsselte synthetische Vorschau-Einträge bleiben gespeichert,
+beide für `target-preflight-test`, jeweils eine aktive Originaldatei
+mit 147104 Byte und ohne Skips. Der Vergleich selbst bleibt ungespeichert.
+Abschließende read-only Prüfung: Originalhash unverändert, Ziel leer,
+Health HTTP 200, Running=true, Restart-Zähler 0, Test-Mount read-only.
+Keine Medien-Moves, Scans, direkten PostgreSQL-Schreibzugriffe oder
+produktiven Restores. Globale Konfliktentscheidungen und ausführbare
+Gesamtplanung bleiben der nächste Implementierungsblock.
+
+### Teilstand vom 02.12.2026: gespeicherte Dateivorschau
 
 Die bestehende Album-Zielvorprüfung ist intern in einen wiederverwendbaren
 Detail-Inspector und die unveränderte bisherige Zählerantwort aufgeteilt.
@@ -220,10 +311,41 @@ Konflikt -> Überspringen -> konfliktfreier Stand, Reload,
 Ablehnung geänderter Quellen, alte Antworten bei Ordnerwechsel,
 komplett übersprungene Auswahl und Verwerfen des gespeicherten Standes.
 Temporärer Container und Testdatei wurden nach den Proben entfernt.
-Diese neue Dateivorschau ist noch nicht deployed. Die produktive
-Zielvorprüfung bleibt unverändert; keine Moves, Scans oder Immich-Schreibzugriffe.
+Während der lokalen Proben blieb die produktive Zielvorprüfung unverändert;
+keine Moves, Scans oder Immich-Schreibzugriffe.
 Mehralbum-Zielkonflikte, Quellen-Skip-Workflow und die ausführbare
 Gesamtplanung mit Wartung, Backup und Journal bleiben offen.
+
+Die Bereitstellung und ein synthetischer Live-Test der Mapper-Vorschau-
+Speicherung wurden danach ausdrücklich freigegeben. Vor dem Update wurde
+die vorhandene verschlüsselte Mapper-Sicherung
+`mapper-backup-20261202T073823385Z-2c19186f-ff1a-4a53-afea-e9016d55fd9d.zip`
+erstellt; NAS-Datei, Verschlüsselungsheader und Größe 1407841 Bytes
+sind bestätigt. Das neue lokale Image
+`immich-gpx-mapper:move-preview-20261202-083809` wurde gebaut, seine
+Preview-Runtime geprüft und ohne Registry-Veröffentlichung übertragen.
+Lokale und entfernte Layer stimmen überein; Rückfallimage:
+`immich-gpx-mapper:rollback-before-preview-20261202-083809`.
+Die Transferarchive sind entfernt. Nach abgelaufener Portainer-Session
+meldete sich der Betreiber erneut manuell an. Der Mapper-Stack wurde
+anschließend erfolgreich über Portainer mit unveränderten Umgebungs-
+variablen und `PullImage=false` aktualisiert (HTTP 200).
+Der Immich-Stack blieb unverändert.
+Aktueller Mapper-Tag: `immich-gpx-mapper:move-preview-20261202-083809`,
+Health HTTP 200, Restart-Zähler 0, Benutzer 1026:100, Test-Mount weiterhin
+read-only. Nach erneuter manueller Mapper-Anmeldung bestand der
+authentifizierte Live-Test am synthetischen Album: HTTP 200 mit `no-store`,
+eine aktive Originaldatei, 147104 Byte Kopierbedarf, erwartete Quell-/
+Zielpfade und SHA-256, keine Blocker, unveränderte Library.
+Neuladen zeigte den gespeicherten Stand ausdrücklich als alte Momentaufnahme.
+Überspringen des einzigen Assets ergab korrekt null aktive Dateien,
+null Byte und keine Move-Freigabe. Erneutes Berechnen setzte die Entscheidung
+zurück und ergab dieselbe ursprüngliche Revision.
+Ein verschlüsselter Vorschau-Eintrag bleibt als synthetischer Teststand
+gespeichert; der Payload enthält keine Klartext-Quellpfade.
+Die abschließende read-only Dateiprüfung bestätigte erneut den unveränderten
+Originalhash und das leere Testziel. Keine Moves, Immich-Schreibzugriffe,
+Scans oder produktiven Restores wurden ausgeführt.
 
 Die interne Konfliktberechnung verlangt für eine Entscheidung inzwischen
 den vollständigen angezeigten Stand der Ziel- und Albumzuordnungen. Werden

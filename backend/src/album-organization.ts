@@ -17,6 +17,7 @@ import { readSettings } from "./settings.js";
 import { collectOrganizationAlbumTargetPreflight } from "./organization-album-target-preflight.js";
 import { collectOrganizationMovePreview } from "./organization-move-preview.js";
 import { readOrganizationMovePreview, saveOrganizationMovePreview, deleteOrganizationMovePreview } from "./organization-preview-store.js";
+import { collectOrganizationPreviewComparison } from "./organization-preview-comparison.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -380,6 +381,56 @@ export function registerAlbumOrganizationRoutes(
       }
     });
   }
+
+  app.post("/api/admin/album-organization/preview-comparison", {
+    bodyLimit: 16384,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== "object" || !("previews" in body) || !Array.isArray(body.previews) ||
+        body.previews.length < 2 || body.previews.length > 10 ||
+        !body.previews.every((item: unknown): item is { albumId: string; expectedRevision: string } =>
+          item !== null && typeof item === "object" && "albumId" in item && isOrganizationUuid(item.albumId) &&
+          "expectedRevision" in item && typeof item.expectedRevision === "string" && /^[0-9a-f]{64}$/.test(item.expectedRevision)) ||
+        new Set(body.previews.map((item) => item.albumId)).size !== body.previews.length) {
+      return reply.code(400).send({ message: "Zwei bis zehn eindeutige Albumvorschauen mit gültigen Versionen erforderlich" });
+    }
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const references = structuredClone(body.previews);
+    const previews = references.map(({ albumId, expectedRevision }) => {
+      const preview = readOrganizationMovePreview(database, encryptionKey, user.id, albumId);
+      if (!preview || preview.revision !== expectedRevision) {
+        throw Object.assign(new Error("Eigene gespeicherte Albumvorschau fehlt oder wurde geändert; erneut laden"), { statusCode: 409 });
+      }
+      return preview;
+    });
+    if (!config.organizationPostgres || !config.organizationSourceMappings.length) {
+      return reply.code(503).send({ message: "PostgreSQL-Verbindung oder Quellpfadzuordnungen sind nicht konfiguriert" });
+    }
+    if (operations.unresolved()) return reply.code(409).send({ message: "Vergleich gesperrt: Ein Organisationsvorgang ist ungelöst" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const postgres = config.organizationPostgres;
+    const maxBytes = readSettings(database).organizationPreviewMaxGb * 1_000_000_000;
+    return withOrganizationReadDeadline(async (signal) => {
+      const version = await requireOrganizationVersion(config, apiKey, signal);
+      await inspectSchema(postgres, version, signal);
+      const result = await collectOrganizationPreviewComparison(
+        config, postgres, apiKey, version, previews, maxBytes, signal, collectPreview
+      );
+      signal.throwIfAborted();
+      requireAdmin(database, request, reply);
+      if (reply.sent) return reply;
+      if (operations.unresolved() || getImmichApiKey(database, user.id, encryptionKey) !== apiKey ||
+          references.some(({ albumId, expectedRevision }) =>
+            readOrganizationMovePreview(database, encryptionKey, user.id, albumId)?.revision !== expectedRevision)) {
+        return reply.code(409).send({ message: "Operationsstatus, persönlicher Key oder gespeicherte Vorschauen wurden während des Vergleichs geändert" });
+      }
+      return result;
+    });
+  });
 
   app.get("/api/admin/album-organization/status", {
     preHandler: async (request, reply) => requireAdmin(database, request, reply)

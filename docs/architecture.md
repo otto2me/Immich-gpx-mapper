@@ -577,6 +577,22 @@ Vorschautabelle verwerfen den aktuellen Vorschau-Bestand.
 Ein späterer ausführbarer Gesamtplan muss zusätzlich Mehralbum-Konflikte,
 Wartung, tatsächliche Schreibprüfung, Backup und Recovery-Gates abdecken.
 
+Ein separater read-only Vergleich verbindet jetzt zwei bis zehn eigene
+gespeicherte Albumvorschauen über deren erwartete Revisionen. Alle
+Quellen und Ziele werden in zwei vollständigen Durchläufen unter einer
+gemeinsamen Frist und einem gemeinsamen Bytebudget neu gelesen.
+Das verbleibende Lesebudget ist getrennt vom unveränderten konfigurierten
+Limit, das die Einzelalbum-Snapshots bindet. Höchstens 1000 Dateizuordnungen,
+einschließlich Sidecars und Mehrfachzählungen. Geänderte Snapshots, Rollen,
+Keys, Operationsstatus oder gespeicherte Revisionen führen zum Fehler;
+es werden weder Einzelalbum-Entscheidungen noch Gesamtpläne gespeichert.
+Gemeinsame Assets benötigen übereinstimmende Quellevidenz. Die vorhandene
+Zuordnungsberechnung dedupliziert gleiche Immich-Zielverzeichnisse und
+meldet abweichende Ziele samt betroffenen Alben. Individuell übersprungene
+Assets bleiben bewusst im Vergleich, bis eine globale Entscheidung
+implementiert ist. Der Vergleich ist nicht atomar und bestätigt weder
+globale Dateinamenskollisionen noch Gesamtkapazität oder Ausführbarkeit.
+
 Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares
 Operationsjournal angelegt. Es enthält mindestens eine Operations-ID,
 Initiator, Zeit, Ziel und pro Asset dessen ID, alten und neuen Pfad, alte und

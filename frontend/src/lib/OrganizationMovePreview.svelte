@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, type OrganizationMovePreview } from "./api.js";
+  import OrganizationPreviewComparison from "./OrganizationPreviewComparison.svelte";
 
-  let { albumId, selection, disabled, reasonLabel }: {
-    albumId: string; selection: { rootId: string; segments: string[] } | null; disabled: boolean;
+  let { albumId, albumName, selection, disabled, reasonLabel }: {
+    albumId: string; albumName: string; selection: { rootId: string; segments: string[] } | null; disabled: boolean;
     reasonLabel: (reason: string) => string;
   } = $props();
   let preview = $state<OrganizationMovePreview | null>(null);
@@ -152,6 +153,7 @@
       Anwenden liest Quellen und Ziele erneut und verweigert Entscheidungen bei geänderter Evidenz oder Vorschau-Version.</p>
     <button type="button" disabled={disabled || loading || !matchingSelection || !pendingChoices} onclick={() => calculate("update")}>Überspringen-Auswahl erneut prüfen und speichern</button>
     <button type="button" disabled={loading} onclick={() => calculate("delete")}>Gespeicherte Vorschau verwerfen</button>
+    <OrganizationPreviewComparison {preview} {albumName} disabled={disabled || loading || pendingChoices} />
   {/if}
   <p>Keine Ausführungsfreigabe: Mehralbum-Zielkonflikte, Wartung, tatsächliche Schreibtests, Immich-Backup,
     Journal-Ausführung und Wiederherstellung fehlen weiterhin. Es gibt hier keinen Move-Start.</p>

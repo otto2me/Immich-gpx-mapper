@@ -1748,10 +1748,42 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    ohne Vorschautabelle angebunden.
    Frontend-/Backend-Build, 56 gezielte Linux-Tests als Nicht-Root und
    isolierte Desktop-/Tastatur-/Fehler-/Reload-Proben bestanden.
-   Diese Dateivorschau ist noch nicht deployed; vor einem Live-Test ist
-   eine neue Freigabe für Mapper-Update und lokale Vorschau-Speicherung
-   am synthetischen Testalbum einzuholen.
-   Danach Mehralbum-Zielkonflikte und den Quellen-Skip-Workflow in
+   Nach ausdrücklicher Freigabe wurden eine verschlüsselte Mapper-
+   Sicherung erstellt und das lokale Image
+   `immich-gpx-mapper:move-preview-20261202-083809` im bestehenden
+   Mapper-Stack bereitgestellt. Rückfallimage, Image-Layer, Health,
+   Tabellenmigration und unveränderte synthetische Dateien sind geprüft.
+   Nach erneuter manueller Anmeldung bestand auch der authentifizierte
+   synthetische Live-Test: eine aktive Datei, 147104 Byte, keine Blocker,
+   gespeicherter Stand nach Reload, leeres Restprogramm nach Überspringen
+   korrekt gesperrt. Erneutes Berechnen ergab die ursprüngliche Revision.
+   Ein verschlüsselter synthetischer Teststand bleibt gespeichert;
+   Originalhash unverändert und Testziel weiterhin leer.
+   Der lokale Mehralbum-Zielvergleich ist anschließend als read-only
+   Admin-API und Abschnitt in der bestehenden Dateivorschau ergänzt:
+   zwei bis zehn eigene gespeicherte Revisionen, erneutes Lesen aller
+   Quellen/Ziele in zwei Durchläufen unter gemeinsamer Frist und
+   gemeinsamem Bytebudget, maximal 1000 Dateizuordnungen.
+   Gleiche Immich-Ziele werden dedupliziert, verschiedene Ziele eines
+   Assets als ungelöste Konflikte mit ihren Alben angezeigt.
+   Individuelle Skips lösen keine globalen Konflikte; alle Assets zählen.
+   Kein Gesamtplan wird gespeichert. Build, 62 Linux-Tests und isolierte
+   UI-Proben bestanden. Nach neuer ausdrücklicher Freigabe wurde eine
+   verschlüsselte Mapper-Sicherung erstellt und
+   `immich-gpx-mapper:preview-comparison-20261202-091258` im bestehenden
+   Mapper-Stack bereitgestellt. Health, Image-Layer, Rückfallimage,
+   unverändertes Original und read-only Test-Mount sind bestätigt.
+   Ein zweites synthetisches Album mit demselben bestehenden Testasset
+   wurde freigegeben über die Immich-API angelegt
+   (`5e87034c-1f2e-4570-a9ef-fc8af0a5ca91`).
+   Nach erneuter manueller Anmeldung bestand der Mehralbum-Live-Test:
+   gleiches Testziel ergibt eine deduplizierte Zuordnung, abweichendes
+   Originalverzeichnis genau einen ungelösten Konflikt. Ein lokaler Skip
+   löst den globalen Konflikt nicht. Abschließend beide Vorschauen mit
+   gleichem leerem Testziel, ohne Skips, gespeichert belassen.
+   Vergleich verändert gespeicherte Vorschauen nicht; Originalhash
+   unverändert, Ziel leer, keine Moves oder Scans.
+   Danach globale Mehralbum-Zielentscheidungen und den Quellen-Skip-Workflow in
    eine reproduzierbare Gesamtvorschau überführen. Kein Live-Start
    aus dem aktuellen Teilergebnis.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie

@@ -381,7 +381,7 @@
     {/if}
     <p><button type="button" disabled={folderLoading || capacityLoading} onclick={loadRoots}>Freigaben erneut laden</button></p>
   </section>
-  <OrganizationMovePreview {albumId} selection={selected} reasonLabel={eligibilityReason}
+  <OrganizationMovePreview {albumId} {albumName} selection={selected} reasonLabel={eligibilityReason}
     disabled={folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} />
   <ul>
     <li><strong>Alben verschieben:</strong> Noch nicht verfügbar.</li>
