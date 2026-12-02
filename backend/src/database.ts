@@ -189,6 +189,11 @@ export async function openDatabase(config: AppConfig) {
       payload TEXT NOT NULL,
       PRIMARY KEY (user_id, plan_id)
     );
+    CREATE TABLE IF NOT EXISTS organization_creator_profiles (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      payload TEXT NOT NULL
+    );
   `);
   return database;
 }

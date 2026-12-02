@@ -920,9 +920,54 @@ export type OrganizationBackupAttemptStatus = {
   state: "intent" | "recorded" | "failed";
   failureCode: string | null;
 };
+export type OrganizationCreatorProfile = {
+  id: string; name: string; roots: Array<{ rootId: string; segments: string[] }>;
+  albumLevels: number[]; albumSeparator: string; includeAssignedAssets: boolean;
+};
+export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
+export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCreatorProfiles {
+  const invalid = (): never => { throw new Error("Ungültige Antwort der Creator-Profile"); };
+  if (!isRecord(value) || !(value.revision === null || typeof value.revision === "string" && /^[0-9a-f]{64}$/.test(value.revision)) ||
+      !Array.isArray(value.profiles) || value.profiles.length > 20 || value.revision === null && value.profiles.length ||
+      new TextEncoder().encode(JSON.stringify(value.profiles)).byteLength > 128 * 1024) return invalid();
+  const ids = new Set<string>(), names = new Set<string>();
+  const profiles = value.profiles.map((profile: unknown): OrganizationCreatorProfile => {
+    if (!isRecord(profile) || Object.keys(profile).length !== 6 ||
+        typeof profile.id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(profile.id) || ids.has(profile.id) ||
+        typeof profile.name !== "string" || !profile.name.trim() || profile.name !== profile.name.trim() ||
+        profile.name.length > 80 || /[\u0000-\u001f\u007f]/.test(profile.name) || names.has(profile.name.toLocaleLowerCase("de-DE")) ||
+        !Array.isArray(profile.roots) || profile.roots.length < 1 || profile.roots.length > 10 ||
+        !Array.isArray(profile.albumLevels) || !profile.albumLevels.length || profile.albumLevels.length > 16 ||
+        !profile.albumLevels.every((level: unknown) => typeof level === "number" && Number.isInteger(level) &&
+          (level === -1 || level >= 1 && level <= 64)) || new Set(profile.albumLevels).size !== profile.albumLevels.length ||
+        profile.albumLevels.includes(-1) && profile.albumLevels.length !== 1 ||
+        typeof profile.albumSeparator !== "string" || !profile.albumSeparator.length || profile.albumSeparator.length > 16 ||
+        /[\u0000-\u001f\u007f/\\]/.test(profile.albumSeparator) || typeof profile.includeAssignedAssets !== "boolean") return invalid();
+    ids.add(profile.id); names.add(profile.name.toLocaleLowerCase("de-DE"));
+    const roots = profile.roots.map((root: unknown) => {
+      if (!isRecord(root) || Object.keys(root).length !== 2 || typeof root.rootId !== "string" ||
+          !/^[a-zA-Z0-9_-]{1,64}$/.test(root.rootId) || !Array.isArray(root.segments) || root.segments.length > 64 ||
+          !root.segments.every((segment: unknown) => typeof segment === "string" && segment.length > 0 &&
+            segment.length <= 255 && segment !== "." && segment !== ".." && !segment.includes("/") &&
+            !/[\u0000-\u001f\u007f]/.test(segment))) return invalid();
+      return { rootId: root.rootId, segments: [...root.segments] as string[] };
+    });
+    for (const [index, root] of roots.entries()) if (roots.slice(0, index).some((other) => root.rootId === other.rootId &&
+      (root.segments.every((part, i) => other.segments[i] === part) || other.segments.every((part, i) => root.segments[i] === part)))) return invalid();
+    return { id: profile.id, name: profile.name, roots, albumLevels: [...profile.albumLevels] as number[],
+      albumSeparator: profile.albumSeparator, includeAssignedAssets: profile.includeAssignedAssets };
+  });
+  return { revision: value.revision, profiles };
+}
+export type OrganizationCopyProgress = {
+  groupCount: number; fileCount: number; verifiedTargetCount: number; removedSourceCount: number; completeGroupCount: number;
+  pendingPhase: "copying" | "database_intent" | "database_confirmed" | null;
+  failureCode: string | null;
+};
 export function parseOrganizationOperationResponse(value: unknown): {
   operation: UnresolvedOrganizationOperation | null;
   backupAttempt: OrganizationBackupAttemptStatus | null;
+  copyProgress?: OrganizationCopyProgress;
 } {
   if (!value || typeof value !== "object" || !("operation" in value) || !("backupAttempt" in value)) {
     throw new Error("Ungültige Antwort des Operationsregisters");
@@ -930,7 +975,7 @@ export function parseOrganizationOperationResponse(value: unknown): {
   const operation = value.operation;
   const backupAttempt = value.backupAttempt;
   if (operation === null) {
-    if (backupAttempt !== null) throw new Error("Ungültige Antwort des Operationsregisters");
+    if (backupAttempt !== null || "copyProgress" in value) throw new Error("Ungültige Antwort des Operationsregisters");
     return { operation: null, backupAttempt: null };
   }
   if (!operation || typeof operation !== "object" ||
@@ -955,10 +1000,37 @@ export function parseOrganizationOperationResponse(value: unknown): {
       parsedAttempt = { state: backupAttempt.state, failureCode: null };
     } else throw new Error("Ungültige Antwort des Operationsregisters");
   }
+  let copyProgress: OrganizationCopyProgress | undefined;
+  if ("copyProgress" in value) {
+    const progress = value.copyProgress;
+    if (!isRecord(progress) || operation.kind !== "move" || parsedAttempt?.state !== "recorded") {
+      throw new Error("Ungültiger Kopierjournal-Status");
+    }
+    const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    if (!count(progress.groupCount) || progress.groupCount < 1 || progress.groupCount > 1000 ||
+        !count(progress.fileCount) || progress.fileCount < progress.groupCount || progress.fileCount > 3 * progress.groupCount ||
+        !count(progress.verifiedTargetCount) || progress.verifiedTargetCount > progress.fileCount ||
+        !count(progress.removedSourceCount) || progress.removedSourceCount > progress.verifiedTargetCount ||
+        !count(progress.completeGroupCount) || progress.completeGroupCount > progress.groupCount ||
+        progress.groupCount - progress.completeGroupCount > 1 || progress.removedSourceCount < progress.completeGroupCount ||
+        !(progress.pendingPhase === null || progress.pendingPhase === "copying" ||
+          progress.pendingPhase === "database_intent" || progress.pendingPhase === "database_confirmed") ||
+        (progress.pendingPhase === null) !== (progress.completeGroupCount === progress.groupCount) ||
+        progress.pendingPhase === null && progress.removedSourceCount !== progress.fileCount ||
+        (progress.pendingPhase === "database_intent" || progress.pendingPhase === "database_confirmed") &&
+          progress.verifiedTargetCount !== progress.fileCount ||
+        !(progress.failureCode === null || operation.state === "recovery_required" &&
+          typeof progress.failureCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(progress.failureCode))) {
+      throw new Error("Ungültiger Kopierjournal-Status");
+    }
+    copyProgress = { groupCount: progress.groupCount, fileCount: progress.fileCount,
+      verifiedTargetCount: progress.verifiedTargetCount, removedSourceCount: progress.removedSourceCount,
+      completeGroupCount: progress.completeGroupCount, pendingPhase: progress.pendingPhase, failureCode: progress.failureCode };
+  }
   return { operation: {
     id: operation.id, kind: operation.kind, initiatorId: operation.initiatorId,
     state: operation.state, createdAt: operation.createdAt, updatedAt: operation.updatedAt
-  }, backupAttempt: parsedAttempt };
+  }, backupAttempt: parsedAttempt, ...(copyProgress ? { copyProgress } : {}) };
 }
 export type BackupStatus = { directory: string; operation: "backup" | "restore" | null; dirty: boolean; lastBackupAt: string | null; lastBackupName: string | null; lastError: string | null };
 export type RestoreResult = { restored: boolean; safetyBackup: string; restartRequired: boolean; warning?: string };
@@ -1163,6 +1235,14 @@ export const api = {
   ),
   postgresTools: async () => parsePostgresTools(await request<unknown>("/api/admin/album-organization/postgres-tools")),
   albumOrganizationOperation: async () => parseOrganizationOperationResponse(await request<unknown>("/api/admin/album-organization/operation")),
+  organizationCreatorProfiles: async () => parseOrganizationCreatorProfiles(
+    await request<unknown>("/api/admin/album-organization/creator-profiles")
+  ),
+  saveOrganizationCreatorProfiles: async (value: OrganizationCreatorProfiles) => parseOrganizationCreatorProfiles(
+    await request<unknown>("/api/admin/album-organization/creator-profiles", {
+      method: "PUT", body: JSON.stringify({ expectedRevision: value.revision, profiles: value.profiles })
+    })
+  ),
   organizationFolderRoots: async () => parseFolderRoots(await request<unknown>("/api/admin/album-organization/folder-roots")),
   organizationFolders: async (rootId: string, segments: string[]) => {
     const query = new URLSearchParams({ rootId, segments: JSON.stringify(segments) });

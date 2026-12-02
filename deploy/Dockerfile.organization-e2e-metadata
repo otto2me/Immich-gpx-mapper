@@ -1,0 +1,7 @@
+FROM ghcr.io/immich-app/postgres@sha256:1a078b237c1d9b420b0ee59147386b4aa60d3a07a8e6a402fc84a57e41b043a4
+USER root
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends acl attr nfs4-acl-tools
+USER 1026:100
+ENTRYPOINT ["/bin/sh"]
+CMD ["-c", "getfacl --version && getfattr --version && nfs4_getfacl --help"]

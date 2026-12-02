@@ -9,6 +9,7 @@
   import AccountSettings from "../lib/AccountSettings.svelte";
   import AlbumAccess from "../lib/AlbumAccess.svelte";
   import AlbumOrganization from "../lib/AlbumOrganization.svelte";
+  import FolderAlbums from "../lib/FolderAlbums.svelte";
   import { Settings, Trash2 } from "@lucide/svelte";
   import {
     api,
@@ -37,6 +38,8 @@
   let albumDataVersion = $state(0);
   let shareToken = $state("");
   let settingsView = $state(false);
+  let folderAlbumsView = $state(false);
+  let creatorDirty = $state(false);
   let settingsBusy = $state(false);
   let sharingEnabled = $state(true);
   let defaultKomootMode = $state<"embed" | "local">("embed");
@@ -301,6 +304,7 @@
     shareToken = new URLSearchParams(location.hash.slice(1)).get("share") ?? "";
     if (shareToken) { loading = false; return; }
     settingsView = new URLSearchParams(location.search).get("view") === "settings";
+    folderAlbumsView = new URLSearchParams(location.search).get("view") === "folder-albums";
     try {
       const config = await api.publicConfig();
       immichWebUrl = config.immichWebUrl;
@@ -316,7 +320,7 @@
     } catch (reason) {
       error = message(reason);
     }
-    if (settingsView) { loading = false; return; }
+    if (settingsView || folderAlbumsView) { loading = false; return; }
     const albumId = new URLSearchParams(location.search).get("album");
     if (albumId) {
       await loadAlbum(albumId);
@@ -326,8 +330,22 @@
   }
 
   function syncFromLocation() {
+    if (folderAlbumsView && settingsBusy) {
+      pushState("/?view=folder-albums", {});
+      return;
+    }
+    if (creatorDirty && !confirm("Ungespeicherte Creator-Konfiguration verwerfen?")) {
+      pushState("/?view=folder-albums", {});
+      return;
+    }
+    creatorDirty = false;
     settingsView = new URLSearchParams(location.search).get("view") === "settings";
-    if (settingsView) return;
+    folderAlbumsView = new URLSearchParams(location.search).get("view") === "folder-albums";
+    if (settingsView || folderAlbumsView) {
+      ++albumRevision;
+      ++selectionRevision;
+      return;
+    }
     const previousShare = shareToken;
     shareToken = new URLSearchParams(location.hash.slice(1)).get("share") ?? "";
     if (shareToken) { selectedAlbum = null; return; }
@@ -357,9 +375,12 @@
 
   function backToAlbums() {
     if (settingsBusy) return;
-    settingsView = false;
     if (reportSaving) return;
+    if (creatorDirty && !confirm("Ungespeicherte Creator-Konfiguration verwerfen?")) return;
     if (reportDirty && !confirm("Ungespeicherte Änderungen am Reisebericht verwerfen?")) return;
+    creatorDirty = false;
+    settingsView = false;
+    folderAlbumsView = false;
     reportDirty = false;
     const leavingShare = Boolean(shareToken);
     shareToken = "";
@@ -393,11 +414,13 @@
   async function logout() {
     if (settingsBusy) return;
     if (reportSaving) return;
+    if (creatorDirty && !confirm("Ungespeicherte Creator-Konfiguration verwerfen und abmelden?")) return;
     if (reportDirty && !confirm("Ungespeicherte Änderungen am Reisebericht verwerfen und abmelden?")) return;
     try {
       await api.logout();
       authenticated = false;
       user = null;
+      creatorDirty = false;
       if (albumView === "organization") albumView = "report";
       reportDirty = false;
       notice = "Du wurdest abgemeldet.";
@@ -553,10 +576,23 @@
 
   function openSettings() {
     if (reportSaving || settingsBusy) return;
+    if (creatorDirty && !confirm("Ungespeicherte Creator-Konfiguration verwerfen?")) return;
     if (reportDirty && !confirm("Ungespeicherte Änderungen am Reisebericht verwerfen?")) return;
     reportDirty = false;
     settingsView = true;
+    folderAlbumsView = false;
+    creatorDirty = false;
     pushState("/?view=settings", {});
+  }
+
+  function openFolderAlbums() {
+    if (!authenticated || user?.role !== "admin" || settingsBusy || reportSaving) return;
+    ++albumRevision;
+    ++selectionRevision;
+    folderAlbumsView = true;
+    settingsView = false;
+    selectedAlbum = null;
+    pushState("/?view=folder-albums", {});
   }
 
   function settingsSaved(settings: import("../lib/api.js").AppSettings) {
@@ -653,6 +689,13 @@
 
   {#if shareToken}
     {#key shareToken}<SharedReport token={shareToken} />{/key}
+  {:else if folderAlbumsView}
+    {#if authenticated && user?.role === "admin"}
+      <FolderAlbums bind:busy={settingsBusy} bind:dirty={creatorDirty} />
+    {:else}
+      <h1>Ordner zu Alben</h1>
+      <p role="alert">{authenticated ? "Dieser Bereich ist nur für Administratoren verfügbar." : "Bitte mit einem Administratorkonto anmelden."}</p>
+    {/if}
   {:else if settingsView}
     {#if authenticated && user}
       <AccountSettings user={user} onImmichKeySaved={() => { void loadAlbums(); }} />
@@ -1163,6 +1206,9 @@
         <p class="hero-copy">
           Wähle ein Album und ergänze es um GPX-Tracks, Komoot-Infos und Erinnerungen.
         </p>
+        {#if authenticated && user?.role === "admin"}
+          <button class="secondary-button" type="button" disabled={busy || settingsBusy} onclick={openFolderAlbums}>Ordner zu Alben konfigurieren</button>
+        {/if}
       </div>
       <div class="hero-orbit" aria-hidden="true"><span>⌖</span></div>
     </section>

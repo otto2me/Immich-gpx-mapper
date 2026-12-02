@@ -3,6 +3,10 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeDatabaseChanges, type DatabaseChange } from "./organization-database-evidence.js";
+import {
+  initializeOrganizationCopyJournal, organizationCopyProgress, readOrganizationCopyGroup, listOrganizationCopyGroups, recordOrganizationCopyIntent, recordOrganizationCopyEvent,
+  type OrganizationCopyIntent, type OrganizationCopyEvent, type OrganizationCopyGroup, type OrganizationCopyProgress
+} from "./organization-copy-journal.js";
 
 export type OrganizationOperationKind = "move" | "creator";
 export type OrganizationOperationState = "running" | "recovery_required" | "completed" | "rolled_back";
@@ -358,6 +362,7 @@ export class OrganizationOperations {
         );
         CREATE INDEX IF NOT EXISTS step_timeline_operation ON step_timeline(operation_id, sequence);
       `);
+      initializeOrganizationCopyJournal(database);
       return new OrganizationOperations(database);
     } catch (error) {
       database.close();
@@ -367,6 +372,24 @@ export class OrganizationOperations {
 
   close(): void {
     this.database.close();
+  }
+
+  copyGroup(operationId: string, groupId: string): OrganizationCopyGroup | null {
+    return readOrganizationCopyGroup(this.database, operationId, groupId);
+  }
+
+  copyGroups(operationId: string): OrganizationCopyGroup[] {
+    return listOrganizationCopyGroups(this.database, operationId);
+  }
+
+  recordCopyIntent(input: OrganizationCopyIntent): OrganizationCopyGroup {
+    return recordOrganizationCopyIntent(this.database, input);
+  }
+
+  recordCopyEvent(
+    operationId: string, groupId: string, expectedRevision: string, event: OrganizationCopyEvent
+  ): OrganizationCopyGroup {
+    return recordOrganizationCopyEvent(this.database, operationId, groupId, expectedRevision, event);
   }
 
   get(id: string): OrganizationOperation | null {
@@ -384,11 +407,16 @@ export class OrganizationOperations {
   unresolvedStatus(): {
     operation: OrganizationOperation | null;
     backupAttempt: Pick<OrganizationBackupAttempt, "state" | "failureCode"> | null;
+    copyProgress?: OrganizationCopyProgress;
   } {
     this.database.exec("BEGIN");
     try {
       const current = this.unresolved();
       const attempt = current?.kind === "move" ? this.backupAttempt(current.id) : null;
+      const copyProgress = current?.kind === "move" ? organizationCopyProgress(this.database, current.id) : undefined;
+      if (copyProgress && (attempt?.state !== "recorded" || copyProgress.failureCode && current?.state !== "recovery_required")) {
+        throw new Error("Kopierjournal- und Operationsstatus sind widersprüchlich");
+      }
       if (attempt?.state === "recorded" && this.backupReference(attempt.operationId)?.archiveId !== attempt.archiveId) {
         throw new Error("Backup-Zuordnung ist unvollständig");
       }
@@ -397,7 +425,8 @@ export class OrganizationOperations {
       }
       const result = {
         operation: current,
-        backupAttempt: attempt ? { state: attempt.state, failureCode: attempt.failureCode } : null
+        backupAttempt: attempt ? { state: attempt.state, failureCode: attempt.failureCode } : null,
+        ...(copyProgress ? { copyProgress } : {})
       };
       this.database.exec("COMMIT");
       return result;
@@ -494,7 +523,8 @@ export class OrganizationOperations {
             SELECT 1 WHERE EXISTS (SELECT 1 FROM file_steps WHERE operation_id = ?)
               OR EXISTS (SELECT 1 FROM database_steps WHERE operation_id = ?)
               OR EXISTS (SELECT 1 FROM step_timeline WHERE operation_id = ?)
-          `).get(operationId, operationId, operationId)) {
+              OR EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = ?)
+          `).get(operationId, operationId, operationId, operationId)) {
         throw new Error("Backup-Absicht nur vor Journal-Schritten verfügbar");
       }
       const row = this.database.prepare(`
@@ -535,7 +565,8 @@ export class OrganizationOperations {
         SELECT 1 WHERE EXISTS (SELECT 1 FROM file_steps WHERE operation_id = ?)
           OR EXISTS (SELECT 1 FROM database_steps WHERE operation_id = ?)
           OR EXISTS (SELECT 1 FROM step_timeline WHERE operation_id = ?)
-      `).get(claim.operationId, claim.operationId, claim.operationId)) {
+          OR EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = ?)
+      `).get(claim.operationId, claim.operationId, claim.operationId, claim.operationId)) {
         throw new Error("Backup-Zuordnung nur vor Journal-Schritten verfügbar");
       }
       const attempt = this.backupAttempt(claim.operationId);
@@ -613,6 +644,7 @@ export class OrganizationOperations {
           AND NOT EXISTS (SELECT 1 FROM database_steps WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM step_timeline WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id = operations.id)
+          AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = operations.id)
         RETURNING *
       `).get(outcome, new Date().toISOString(), id) as OperationRow | undefined;
       const result = row ?? this.database.prepare(`
@@ -621,6 +653,7 @@ export class OrganizationOperations {
           AND NOT EXISTS (SELECT 1 FROM database_steps WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM step_timeline WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id = operations.id)
+          AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = operations.id)
       `).get(id, outcome) as OperationRow | undefined;
       if (!result) throw new Error("Operation nicht gefunden, Zustandswechsel nicht zulässig oder Abschlussprüfung für Journal-Schritte fehlt");
       this.database.exec("COMMIT");
@@ -640,6 +673,9 @@ export class OrganizationOperations {
   }
 
   private assertTimelineComplete(operationId: string): void {
+    if (this.database.prepare("SELECT 1 FROM copy_groups WHERE operation_id = ?").get(operationId)) {
+      throw new Error("Kopiergruppen dürfen nicht mit alten Journalschritten vermischt werden");
+    }
     const invalid = this.database.prepare(`
       SELECT 1 WHERE
         EXISTS (

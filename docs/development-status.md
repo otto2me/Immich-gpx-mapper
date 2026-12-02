@@ -61,8 +61,19 @@ Albumbenennung, Profile und der Vorschau-/Laufablauf werden dort ohne
 geöffnetes Album konfiguriert. Die Albumansicht „Ordnerorganisation“
 bleibt für „Alben verschieben“; ihr bisheriger Creator-Platzhalter ist
 kein Ersatz für den separaten Einstieg. Admin-Prüfungen gelten auch für
-direkte Navigation und API-Zugriffe. Architektur und Umsetzungsplan sind
-angepasst; der neue Hauptbildschirm-Einstieg ist noch nicht implementiert.
+direkte Navigation und API-Zugriffe. Der separate Hauptbildschirm-Einstieg
+und die persönliche Profilkonfiguration sind jetzt lokal implementiert:
+Quellordner aus dem vorhandenen sicheren Browser, Albumebenen, Trennzeichen,
+Berücksichtigung bereits zugeordneter Assets, Speichern/Löschen und validierter
+JSON-Import/-Export. Profile liegen kontogebunden und verschlüsselt in SQLite,
+mit Revisionsprüfung gegen paralleles Überschreiben und Einbindung in
+Mapper-ZIP-Backup/Restore einschließlich Legacy-Archiven ohne Profiltabelle.
+Unbekannte Felder (insbesondere Secrets und CLI-Modi), überlappende Auswahl
+innerhalb einer Root und nicht mehr konfigurierte Roots werden abgewiesen.
+Navigation berücksichtigt ungespeicherte Änderungen; direkte Nichtadmin-
+Navigation lädt keine Profile. Das ist ausschließlich Konfiguration, keine
+CREATE-Vorschau oder Skriptausführung. Erweiterte Filter, Regex, `.albumprops`,
+physische Überschneidungsprüfung zwischen Roots und Creator-Lauf fehlen.
 
 Nächster read-only Zielprüfungsbaustein: Aus freigegebener Root,
 Unterordnersegmenten und Dateiname wird über die bestehenden
@@ -148,7 +159,151 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
-### Aktueller lokaler Folgeschritt: gemeinsame Speicherpools in der Vorschau
+### Aktueller lokaler Folgeschritt: Kopierphasenjournal, interner Ablauf und Status
+
+Im bestehenden Operationsregister sind nun additive `copy_groups` und
+`copy_events` implementiert. Unveränderliche Absichten binden Planrevision,
+Original plus höchstens zwei Sidecars, passende DB-Änderungen und Datei-/
+Elternidentitäten. Zielanlage, Zielbesitz, geprüfte/persistierte Kopie,
+DB-Absicht/-Ausgang und Quellentfernung erhalten eigene dauerhafte Phasen.
+Alle Kopien müssen vor DB-Absicht geprüft sein; Quellentfernung verlangt
+bestätigten DB-Nachherstand und erneut passende Dateien. Kein vorzeitiges
+`confirmed` und keine Vermischung mit alten Datei-/DB-Journalschritten.
+
+SQLite-Transaktionen, revisionsgebundene Ereignisse und striktes Replay
+verhindern Teilbestätigungen und blinde Wiederholungen. Fehlerereignis und
+Recovery-Sperre werden gemeinsam gespeichert. Gruppen werden konsistent
+aufgelistet; Folgengruppen dürfen nur nach abgeschlossenen Dateiphasen
+beginnen und keine Plan-/Asset-/Pfad-/Identitätskonflikte einführen.
+Auch `files_complete` gibt weder den Gesamtabschluss noch Mapper-Restore frei.
+
+Ein interner injizierbarer Kopierablauf prüft Voraussetzungen vor jeder
+Mutation, kopiert und synchronisiert vor dem simulierten DB-Commit und
+entfernt Quellen erst danach. Treiberfehler, Cancellation, weggefallene
+Wartung, geänderter Operationszustand und Journalausfälle stoppen explizit;
+ursprüngliche Fehler bleiben erhalten. Es gibt keinen produktiven Treiber,
+keine Ausführungsroute und kein automatisches Wiederaufnehmen.
+
+Der vorhandene Admin-Operationsstatus enthält nur bei vorhandenen Gruppen
+eine optionale, transaktional konsistente `copyProgress`-Zusammenfassung.
+Die strikte Frontendvalidierung und gemeinsame Anzeige in Ordnerorganisation
+und Sicherungsverwaltung zeigen Zähler, offene Phase und Fehlercode.
+Journalpfade/Hashes/Dateiidentitäten werden nicht ausgeliefert. Die UI erklärt,
+dass gespeicherte Phasen keine aktuelle Prüfung oder Recovery-Freigabe sind.
+
+Validierung: Gesamtbuild, strikter Frontend-API-Typecheck und 93 gezielte
+Linux-Tests als Nicht-Root bestanden, ohne Fehler oder Skips. Die Tests prüfen sämtliche Einzeldatei-
+Prozessabbruchgrenzen, Original mit beiden Sidecars, zwölf externe
+Vorher-/Nachher-Fehlergrenzen, CAS, beschädigtes Journal, No-Overwrite,
+Identitätsaustausch, volle Journalablage und unverändert wirksame
+Abschluss-/Backup-/Schreibsperren. Echte private Dateien mit Datei- und
+Verzeichnis-Sync; PostgreSQL-Commit ausschließlich simuliert.
+Synthetische Browserprobe der Sicherungsverwaltung bestanden: Zähler und
+Fehlercode, 390-Pixel-Ansicht ohne horizontalen Überlauf, ungültige Antwort
+entfernt alte Statusangaben und hält den Import gesperrt. Auch vollständige
+Zähler zeigen ausstehenden Gesamtabschluss und entsperren den Import nicht.
+Keine echten Zugangsdaten oder produktiven Requests; Hilfsserver beendet.
+
+Zusätzlicher, ausdrücklich freigegebener Serverversuch: eigener interner
+Compose-Stack `mapper-e2e-6ad52af7` mit digest-gepinntem Immich 3.3.5,
+PostgreSQL 16.10 und Redis, ohne Hostports oder produktive Mounts.
+Ein selbst erzeugtes PNG (461 Byte) samt XMP wurde als externe Library
+eingelesen. Realer Kopierablauf auf der NAS mit zwei Bind-Mounts bestanden:
+gleiche Gerätekennung, verschiedene Mount-IDs, Rename tatsächlich `EXDEV`.
+Datei-/Verzeichnissync und grundlegender Metadatenerhalt geprüft.
+
+Ein echter DB-Commit unter einer nicht privilegierten Rolle mit ausschließlich
+Pfadspalten-Updates änderte Original und Sidecar atomar; ein injizierter
+Fehler nach dem ersten Update wurde zurückgerollt und ein Library-Update
+wegen fehlender Rechte verweigert. SCRAM-Zugang über einen separaten
+Unixsocket, Dump/Restore 16.16 unter getrennten Backup-/Restoreidentitäten
+bestanden. Das Archiv (19.075.488 Byte) wurde in eine eigene DB restauriert,
+Dateien ausdrücklich zurückkopiert und nur die Testinstanz auf diese DB
+umgestellt. Original-API lieferte wieder exakt die synthetischen PNG-Bytes.
+
+Dies ist kein vollständiger Produkt-E2E-Test: keine Albumauswahl-/Live-Photo-
+Gesamtprüfung, kein produktiver Treiber, keine automatische Kompensation
+oder Entsperrung. Testjournal bleibt `recovery_required`. Der gesamte
+Teststack ist gestoppt und persistent erhalten; die ursprüngliche Test-DB
+bleibt als Nachher-Evidenz, die konfigurierte Restore-DB passt zu den
+wiederhergestellten Quellen. Restore ließ Owner/ACLs/Kommentare aus und
+benötigte administrativ vorinstallierte Erweiterungen. Produktionscontainer
+und echte Bilder blieben unverändert.
+
+Weiterer echter NAS-Befund: Prozess 1026:100 legt in dieser Testfreigabe
+Dateien mit UID 1024 an. Ein tatsächlich anderer Eigentümer (1025) konnte
+nicht gesetzt werden (`EPERM`). Grundlegender Metadatenerhalt wurde nur
+für die synthetischen Dateien mit mtime-Toleranz unter 1 ms geprüft,
+nicht für ACLs/xattrs oder fremde Eigentümer. Vor dem produktiven Executor
+ist der vollständige Erhalt nachzuweisen. Der Betreiber hat anschließend
+ausdrücklich `strict-preserve` gewählt: Eigentümer, Rechte einschließlich
+ACLs/erweiterter Attribute und erhaltenswerte Zeitstempel erhalten;
+unprüfbare oder nicht sicher erhaltbare Fälle vor dem Lauf blockieren.
+Keine Normalisierung, kein automatischer Root-Helfer. Regel und fehlender
+Nachweis sind in Ordnerorganisation und Kopierstatus ausdrücklich sichtbar.
+Der NFSv4-Client hat derzeit keine `getfacl`-/`getfattr`-/`nfs4_getfacl`-
+Werkzeuge; der bisherige begrenzte Test ersetzt keinen vollständigen
+ACL-/xattr-/Zeitstempelnachweis.
+
+Eine anschließende Leseprobe ergänzt fehlende Werkzeuge ausschließlich
+im eigenen Testimage `mapper-e2e-6ad52af7-metadata:v1`, nicht auf dem Host
+oder im Produktivmapper. Als 1026:100 mit read-only synthetischem Mount
+liefert POSIX-getfacl nur Basisrechte. Vollständige NFSv4-ACL-Abfrage und
+`system.nfs4_acl` werden mit `Operation not supported` abgewiesen.
+`nfs4_getfacl` liefert dabei sogar Exit 0: Dieser scheinbare Erfolg darf
+niemals als vollständiger Metadatennachweis verwendet werden.
+Gemäß `strict-preserve` bleiben nicht vollständig prüfbare NAS-Fälle
+gesperrt. NAS-/NFS-seitige ACL-/Attributsichtbarkeit ist vor produktiver
+Freigabe zu klären; keine automatischen Änderungen an NAS-Konfiguration,
+Rechten oder Privilegien. Testhelper beendet, Stack weiterhin gestoppt.
+
+Weiter offen: sichere produktive Linux-/NFS- und PostgreSQL-Treiber,
+authentisierte DB-Sicherungs-/Restoreprüfung, Wartungsbindung und
+ausdrückliche Recovery samt Kompensation/Gesamtabschluss. Quell-/Ziel-
+Metadatenerhalt und Live-Photo-Gesamtgruppen müssen dabei nachgewiesen
+werden. Auch Rückrichtung im Phasenmodell ist noch keine Gesamt-Recovery.
+Keine produktiven Originale, PostgreSQL-Daten oder Deployments verändert.
+
+### Vorheriger lokaler Folgeschritt: gekoppelte Kopier-Recovery-Diagnose
+
+Vorhandenes Datei-/DB-Journal bleibt unverändert dauerhaft und gesperrt.
+`assessCopyRecovery` ergänzt intern die gemeinsame read-only Auswertung
+von einem Original, bis zu zwei Sidecars und passendem DB-Schritt.
+Strikte Bindung von Operation, Richtung, Asset, Alben, unveränderter
+Library und kanonischen Datei-/DB-Pfadänderungen; keine zusätzlichen
+DB-Änderungen oder überlappenden Dateipfade.
+
+Diagnosen: Kopie nicht begonnen/unvollständig, DB-Commit ausstehend,
+DB-Ausgang unbestätigt, Quellentfernung ausstehend, Dateiausgänge unbestätigt,
+Dateien am Ziel oder ausdrücklich nicht angewendet. Fehlende Quelle vor
+Commit, fehlendes Ziel nach Commit, veränderte/unlesbare/nicht reguläre
+Dateien sowie gemischte oder widersprüchliche DB-/Journalstände verlangen
+manuelle Klärung mit schrittbezogenen Gründen. Kein implizites Wiederverwenden
+von `not_applied`. Vorwärts- und Rückrichtung geprüft.
+Alle Ausgaben tragen `automaticRecoveryAllowed: false`; keine Mutation,
+Journalbestätigung oder Freigabe. Kein neuer UI-/API-Endpunkt.
+
+Validierung: Backendbuild und 53 gezielte Linux-Tests als Nicht-Root
+bestanden, 0 Fehler/Skips. Neue Tests decken Vorwärts-/Rückrichtung,
+Original plus zwei unterschiedliche Sidecars, 180 Kombinationen aus
+Datei-/DB-Beobachtungen, Journalwidersprüche, gemischte DB-Stände,
+exakte Transaktions-/Pfadbindung und ungültige Eingaben ab. Echte
+synthetische Kopie ohne Überschreiben mit Ziel-Dateisync und erneut
+geöffnetem SQLite-Journal geprüft: passende Kopie erkannt, beschädigtes
+Ziel blockiert, Quelle erhalten, kein Journalzustand durch Diagnose geändert.
+Bestehende Datei-/DB-Journal-, Timeline-, Neustart- und Schreibsperrentests
+bleiben grün. Keine Aussage zu produktivem NFS, dauerhafter
+Verzeichnis-Persistierung oder ausgeführter PostgreSQL-Transaktion.
+
+Das bestehende Legacyjournal blockiert zu Recht DB-Absichten während
+offener Dateischritte. Die Auswertung hebt das nicht auf; inzwischen
+ergänzt das oben beschriebene getrennte Phasenmodell die Zwischenzustände,
+ohne Legacy-`confirmed` vorzuziehen. Sidecar-Asset-Zugehörigkeit, Live-Photo-Gesamtgruppe,
+Alias-/No-Overwrite-Sicherheit und frische, stabile Beobachtungen bleiben
+Collector-/Executorpflicht. Auch „Dateien am Ziel“ ist kein Gesamtabschluss.
+Kein Deployment oder produktiver Datei-/DB-/Scan-/Restorezugriff.
+
+### Vorheriger lokaler Folgeschritt: gemeinsame Speicherpools in der Vorschau
 
 Optionale serverseitige `capacityPoolId` je `ORGANIZATION_ROOTS`-Freigabe
 implementiert: 1–64 ASCII-Buchstaben/Ziffern, `_` und `-`; ungültige Werte
@@ -281,8 +436,9 @@ Zusammenfassung, 409-Fehler, Albumwechsel und Legacy-Vorschau ohne Ausschlüsse.
 und lokaler Server beendet. Keine Live-Anmeldung/Medienzugriffe.
 
 Weiter lokal offen: Export-/Mount-/Speicherpool-Zuordnung, vollständige
-Kapazität für DB-Sicherung und Journal, Wartungs-/Journal-/Recovery-End-to-End-Gates und eigener
-Admin-Haupteinstieg „Ordner zu Alben“. Kein eigener Commit/Push und kein
+Kapazität für DB-Sicherung und Journal, Wartungs-/Journal-/Recovery-End-to-End-Gates
+und echte Creator-Vorschau/-Ausführung. Der Admin-Haupteinstieg und persönliche
+Konfigurationsprofile sind inzwischen vorhanden. Kein eigener Commit/Push und kein
 Deployment. Live bleibt `immich-gpx-mapper:overall-drafts-20261202-111615`;
 Update erst nach neuer Freigabe und verschlüsselter Sicherung.
 Keine Moves, Scans, PostgreSQL-Schreibzugriffe oder produktiven Restores.

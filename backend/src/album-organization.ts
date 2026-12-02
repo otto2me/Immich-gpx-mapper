@@ -24,6 +24,7 @@ import { refreshOrganizationSourceExclusions } from "./organization-source-exclu
 import type { ConflictDecision } from "./organization-conflicts.js";
 import { organizationPlanId, isOrganizationGlobalDecision, readOrganizationPlan, saveOrganizationPlan,
   deleteOrganizationPlan } from "./organization-plan-store.js";
+import { readOrganizationCreatorProfiles, saveOrganizationCreatorProfiles } from "./organization-creator-profiles.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -76,6 +77,24 @@ export function registerAlbumOrganizationRoutes(
   collectPreview = collectOrganizationMovePreview,
   collectEligibility = collectOrganizationAlbumEligibility
 ) {
+  app.get("/api/admin/album-organization/creator-profiles", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    return readOrganizationCreatorProfiles(database, encryptionKey, user.id);
+  });
+  app.put("/api/admin/album-organization/creator-profiles", {
+    bodyLimit: 160 * 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    if (operations.unresolved()) return reply.code(423).send({ message: "Ungelöster Organisationsvorgang sperrt Profiländerungen" });
+    return saveOrganizationCreatorProfiles(database, encryptionKey, user.id, request.body, config.organizationRoots);
+  });
   app.get("/api/admin/album-organization/folder-roots", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
     preHandler: async (request, reply) => requireAdmin(database, request, reply)

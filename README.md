@@ -384,11 +384,61 @@ DB-Sicherungsplanung und eine ausführbare Gesamtplanung samt Wartungs-/Recovery
 fehlen weiterhin.
 Auch null Konflikte und null Dateiblocker sind keine Move-Freigabe.
 
+Die interne Recovery-Auswertung kann Original und referenzierte Sidecars
+einer Kopiergruppe gemeinsam mit dem DB-Pfadstand unterscheiden:
+Kopie noch nicht begonnen/unvollständig, DB-Commit ausstehend oder ungeklärt,
+Quellentfernung ausstehend und Dateiausgang noch unbestätigt.
+Fehlende Quellen vor dem Commit, beschädigte Kopien und widersprüchliche
+Journal-/DB-Zustände verlangen manuelle Klärung. Das ist nur eine lokale
+Diagnosegrundlage, keine Freigabe zur Ausführung. Auch vollständig passende
+Beobachtungen autorisieren weder Löschen noch Wiederanlauf.
+
+Lokal sind inzwischen dauerhafte Kopiergruppen im bestehenden Operationsregister
+und ein interner Ablauf mit injizierbaren Treibern umgesetzt: Zielanlageabsicht,
+erfasster Zielbesitz, Größen-/Hashprüfung und Syncbestätigungen, DB-Absicht und
+bestätigter Ausgang sowie Quellentfernungsabsicht und -bestätigung. Original
+und bis zu zwei Sidecars müssen zusammenpassen. Fehler sperren den Vorgang
+atomar für Recovery; ein erneuter Aufruf setzt begonnene Gruppen nicht blind fort.
+Die Adminansicht „Ordnerorganisation“ und die Sicherungsverwaltung zeigen dafür
+ausschließlich gespeicherte Phasen/Zähler und Fehlercodes, keine Journalpfade
+oder Dateiidentitäten. Auch vollständig bestätigte Dateiphasen entsperren den
+Vorgang nicht. Es gibt keinen neuen Ausführungs- oder Recovery-Endpunkt.
+Sichere produktive Dateisystem-/PostgreSQL-Treiber, deren Backup-/Wartungsanbindung
+und die abgestimmte Gesamtwiederherstellung fehlen noch. Die Linux-Tests
+verwenden private temporäre Dateien und einen simulierten DB-Commit;
+sie sind kein Nachweis für produktive NFS-Moves.
+
+Nach gesonderter Betreiberfreigabe wurde zusätzlich eine vollständig getrennte
+Immich-Testinstanz mit synthetischem PNG und Sidecar auf der NAS geprüft.
+Gleiche beobachtete Gerätekennung, aber unterschiedliche Bind-Mounts:
+Rename scheitert dort tatsächlich mit `EXDEV`. Der interne Ablauf hat beide
+Dateien kopiert, synchronisiert und erst nach echtem PostgreSQL-Commit mit
+spaltenbegrenzter Rolle die Quellen entfernt. Ein injizierter DB-Fehler
+wurde transaktional zurückgerollt. Ein echter Dump wurde in eine separate
+DB wiederhergestellt; nach expliziter Datei-Kompensation und Umstellung
+ausschließlich der Testinstanz lieferte deren API wieder das unveränderte
+Original. Das ist noch keine automatische Produkt-Recovery oder Live-Freigabe.
+Die Testinstanz ist gestoppt, ihre Daten und das gesperrte Journal bleiben
+erhalten. Details, Einschränkungen und Wiederanlauf stehen im
+[Umsetzungsplan](docs/album-folder-implementation-plan.md#isolierte-immichnas-integration-nach-betreiberfreigabe).
+
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig
 50 GB, einstellbar von 1 bis 200 GB. Das Limit umfasst Originale und Sidecars
 zusammen; die spätere Vorschau muss bei Überschreitung vollständig abbrechen.
 
 ## Einstellungen und ZIP-Sicherungen
+
+Administratoren erreichen **Ordner zu Alben konfigurieren** direkt auf der
+Albumübersicht, ohne ein Album zu öffnen. Der separate Bereich verwaltet
+persönliche, verschlüsselt gespeicherte Profile: freigegebene Quellordner,
+Albumebenen, Trennzeichen und Berücksichtigung bereits zugeordneter Assets.
+Profile lassen sich als validiertes JSON ohne Zugangsdaten übertragen; ein
+Import ist zunächst eine ungespeicherte Kopie. Gleichzeitige Änderungen werden
+über Profilrevisionen erkannt. Die Profile sind Bestandteil der bestehenden
+Mapper-ZIP-Sicherung. **Speichern ist keine Vorschau oder Ausführung:**
+Immich-Alben und Dateien bleiben unverändert. Erweiterte Filter, Regex,
+`.albumprops`, die separat berechnete CREATE-Vorschau und Live-Läufe fehlen
+noch.
 
 Nach der Anmeldung öffnet das Zahnrad oben die **Einstellungen**. Ohne
 Anmeldung sind Seite und Verwaltungs-API gesperrt.

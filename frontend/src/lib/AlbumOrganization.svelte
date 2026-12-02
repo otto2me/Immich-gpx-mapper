@@ -2,6 +2,8 @@
   import { onMount, untrack } from "svelte";
   import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationAlbumFileEvidence, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
+  import OrganizationCopyStatus from "./OrganizationCopyStatus.svelte";
+  import type { OrganizationCopyProgress } from "./api.js";
   import OrganizationAlbumOverlaps from "./OrganizationAlbumOverlaps.svelte";
   import OrganizationMovePreview from "./OrganizationMovePreview.svelte";
   import type { OrganizationAlbumTargetPreflight } from "./api.js";
@@ -14,6 +16,7 @@
   let operationError = $state("");
   let operation = $state<UnresolvedOrganizationOperation | null>(null);
   let backupAttempt = $state<OrganizationBackupAttemptStatus | null>(null);
+  let copyProgress = $state<OrganizationCopyProgress | null>(null);
   let toolsLoading = $state(true);
   let toolsError = $state("");
   let tools = $state<{ dump: PostgresToolStatus; restore: PostgresToolStatus } | null>(null);
@@ -172,10 +175,12 @@
     operationError = "";
     operation = null;
     backupAttempt = null;
+    copyProgress = null;
     try {
       const result = await api.albumOrganizationOperation();
       operation = result.operation;
       backupAttempt = result.backupAttempt;
+      copyProgress = result.copyProgress ?? null;
     } catch (reason) {
       operationError = reason instanceof Error ? reason.message : "Operationsstatus konnte nicht geladen werden";
     } finally {
@@ -256,6 +261,11 @@
 <section class="organization" aria-labelledby="organization-title">
   <h2 id="organization-title">Alben organisieren</h2>
   <p>Die Ordnerverwaltung wird vorbereitet. Der Verbindungsstatus gilt für die Immich-Instanz; die Bestandsprüfung unten betrifft dieses Album. Es können hier noch keine Änderungen an Immich oder Dateien vorgenommen werden.</p>
+  <div class="operation-warning" aria-label="Strikter Metadatenerhalt">
+    <strong>Verbindlich: Dateisystem-Metadaten erhalten</strong>
+    <p>Eigentümer, Dateirechte einschließlich ACLs und erweiterter Attribute sowie erhaltenswerte Zeitstempel müssen vor einer Ausführung vollständig geprüft werden. Nicht sicher erhaltbare oder ungeprüfte Fälle blockieren den Lauf. Keine stillschweigende Anpassung an Zielrechte und kein automatischer Root-Helfer.</p>
+    <p>Die bisherigen Größen-/Hashprüfungen und Vorschauen beweisen diesen Erhalt nicht. Bildinhalt und EXIF bleiben davon getrennt durch die Datei-Hashprüfung abgesichert. Aktuell ist keine Ausführung freigegeben.</p>
+  </div>
   <div class="operation-warning">
     <strong>Vorgesehene manuelle Wartung</strong>
     <p>Vor einem späteren Verschieben oder Wiederherstellen müssen Immich-Schreibzugriffe und -Jobs, Scans sowie andere Programme und Geräte mit Schreibzugriff angehalten werden. Auch geplante Backups, Synchronisationen und automatische Neustarts berücksichtigen. Bis zur abgeschlossenen Wiederherstellung keine betroffenen Dateien bearbeiten.</p>
@@ -272,6 +282,7 @@
       <p>{operation.state === "recovery_required" ? "Wiederherstellung erforderlich." : "Als laufend registriert; ob der Vorgang noch aktiv ist, wurde nicht geprüft."}</p>
       <p>Eintrag erstellt: {operation.createdAt} · Zuletzt geändert: {operation.updatedAt}</p>
       {#if backupAttempt}<OrganizationBackupStatus attempt={backupAttempt} />{/if}
+      {#if copyProgress}<OrganizationCopyStatus progress={copyProgress} />{/if}
       <p>Keine automatische Wiederaufnahme oder Rücksetzung verfügbar. Den Eintrag und die zugehörigen Daten nicht manuell löschen. Der Status ist auch in den Einstellungen unter „Sicherung importieren“ sichtbar.</p>
     </div>
   {:else}
@@ -437,7 +448,7 @@
     disabled={folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} />
   <ul>
     <li><strong>Alben verschieben:</strong> Noch nicht verfügbar.</li>
-    <li><strong>Ordner zu Alben:</strong> Noch nicht verfügbar.</li>
+    <li><strong>Ordner zu Alben:</strong> Eigener Adminbereich vom Hauptbildschirm; Konfigurationsprofile sind vorbereitet. Vorschau und Ausführung sind noch nicht verfügbar.</li>
     <li><strong>Immich-Backup und Wiederherstellung:</strong> Noch nicht verfügbar. Die vorhandene Mapper-Sicherung enthält keine Immich-Datenbank oder Originalfotos.</li>
   </ul>
 </section>

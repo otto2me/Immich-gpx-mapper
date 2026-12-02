@@ -535,6 +535,31 @@ Vorhandene Navigation, Formulare, Statusmeldungen und Bestätigungsdialoge
 werden weiterverwendet; ein neues Login oder ein zweites Rollenmodell wird
 nicht eingeführt.
 
+Lokal umgesetzt ist der eigene Admin-Einstieg `/?view=folder-albums` mit
+persönlicher Profilkonfiguration. GET und PUT auf
+`/api/admin/album-organization/creator-profiles` verwenden bestehende Session-
+und Adminprüfungen, `no-store` und eine serverseitig bestimmte Kontobindung.
+Eine verschlüsselte Profilkollektion je Konto liegt in
+`organization_creator_profiles`; Umschlag und Datenbankzeile binden Konto und
+Revision. Ein SQLite-`BEGIN IMMEDIATE` mit `expectedRevision` verhindert
+verlorene parallele Änderungen. Defekte gespeicherte Profile blockieren
+Lesen und Überschreiben, statt still auf eine leere Konfiguration zu fallen.
+PUT beteiligt sich an Backup-Schreibsperre, Änderungsverfolgung und
+Operationssperre. ZIP-Restore validiert Profile mit dem restaurierten Key vor
+Änderungen am aktuellen Zustand; ältere Sicherungen ohne die Tabelle bleiben
+importierbar.
+
+Bis zu 20 Profile je Konto, zehn Quellordner je Profil und 128 KiB für die
+gesamte Profilkollektion. Profile enthalten nur ID, Name, Root-/Segmentauswahl,
+Albumebenen, Trennzeichen und `includeAssignedAssets`. Zusätzliche Felder,
+Secrets oder ausführbare Modi werden nicht akzeptiert. Import erzeugt eine
+ungespeicherte Kopie, keine Aktualisierung anhand fremder IDs. Rootauswahl
+prüft konfigurierte IDs und logische Überschneidungen innerhalb einer Root,
+noch keine physische Identität über mehrere Roots. Speichern greift weder
+auf Immich noch auf Quelldateien zu und ist ausdrücklich kein Nachweis der
+späteren Ausführbarkeit. Filter/Regex/`.albumprops`, separate CREATE-Vorschau,
+Laufrechteprüfung und Creator-Ausführung sind noch nicht integriert.
+
 Nur angemeldete Mapper-Administratoren dürfen diese instanzweit wirksamen
 Funktionen ausführen. Die Berechtigung wird für jede API-Anfrage erneut
 serverseitig geprüft. Immich-API-Aufrufe verwenden den persönlichen Key des
@@ -896,6 +921,185 @@ diesen Grenzen müssen eindeutig rekonstruierbar bleiben; unbekannte
 Zustände und belegte Rückziele erfordern manuelle Auflösung.
 Der konservative Kopierplatzbedarf bleibt bis zum Nachweis eines sicheren
 Rename-Wegs bestehen und ist keine zusätzliche Backupanforderung.
+
+#### Interne gekoppelte Kopier-Recovery-Auswertung
+
+`assessCopyRecovery` ergänzt die bestehenden Einzelbeobachtungen um eine
+rein synchrone Klassifikation einer externen Assetgruppe: genau ein Original,
+höchstens zwei referenzierte Sidecars und ein zusammengehöriger DB-Schritt.
+Operation, Richtung, Asset-, Album- und unveränderte Library-Zuordnung
+müssen übereinstimmen. Jeder Dateipfad ist kanonisch und gehört zu genau
+einer passenden DB-Pfadänderung; Original über Asset-ID/`originalPath`,
+Sidecars über die zugehörigen `asset_file.path`-Vorher-/Nachherpfade.
+Zusätzliche DB-Änderungen außer der unveränderten Library-ID werden
+verweigert, ebenso doppelte oder überlappende Dateipfade.
+Die tatsächliche Sidecar-Asset-Zugehörigkeit muss der spätere Collector
+weiterhin gegen die Datenbank nachweisen; Pfadbindung allein beweist sie nicht.
+
+| DB-Beobachtung und Journal | Datei-Beobachtung | Diagnose |
+|---|---|---|
+| Vorher, Ausgang noch offen | Alle Quellen passend, alle Ziele fehlen | Kopie nicht begonnen |
+| Vorher, Ausgang noch offen | Alle Quellen passend, nur einige Ziele passend | Kopie unvollständig |
+| Vorher, Ausgang noch offen | Alle Quellen und Ziele passend | DB-Commit ausstehend |
+| Nachher, DB-Ausgang unbestätigt | Alle Ziele passend, Quellen passend oder entfernt | DB-Ausgang zuerst klären |
+| Nachher, DB-Schritt bestätigt | Alle Ziele passend, mindestens eine Quelle noch passend | Quellentfernung ausstehend |
+| Nachher, DB-Schritt bestätigt | Alle Quellen entfernt, Ziele passend, Dateiausgänge offen | Dateiausgänge zuerst klären |
+| Nachher, alle Schritte bestätigt | Quellen entfernt und Ziele passend | Dateien am Ziel, kein Gesamtabschluss |
+| Vorher, alle Schritte ausdrücklich nicht angewendet | Nur passende Quellen vorhanden | Nicht angewendet |
+
+Größe und SHA-256 werden für jede Datei unabhängig geprüft. Fehlende
+Quellen vor DB-Commit, fehlende Ziele nach DB-Commit, fremde/defekte Dateien,
+unlesbare oder nicht reguläre Pfade, gemischte/abweichende DB-Stände und
+widersprüchliche Journalbehauptungen ergeben `manual_resolution` mit
+schrittbezogenen Gründen. Ein `not_applied`-Schritt darf nicht implizit als
+neuer Kopierauftrag dienen. Vorwärts- und Rückrichtung verwenden dieselben
+Prüfregeln.
+
+Jede Ausgabe enthält `automaticRecoveryAllowed: false`. Die Auswertung
+schreibt nichts, bestätigt keine Journalschritte und liefert keine
+automatischen Mutationsbefehle. Beobachtungen sind keine atomare
+Momentaufnahme; weder dauerhafte Zielpersistierung noch Aliasfreiheit,
+No-Overwrite, Zielbesitz dieses Laufs oder unveränderte Metadaten zwischen
+Beobachtung und Mutation werden dadurch bewiesen. Eine Kopiergruppe ist
+auch keine vollständige Operationshistorie oder Live-Photo-Gesamtprüfung.
+
+Das bestehende Journal behält seine Sperre: Ein offener Dateischritt
+blockiert weiterhin neue DB-Absichten und den Operationsabschluss.
+`confirmed` darf nicht vorgezogen werden, um diese Sperre zu umgehen.
+Das folgende separate Kopierphasenmodell bildet deshalb ausdrücklich den
+Zwischenzustand mit noch vorhandener Quelle ab. Die Klassifikation selbst
+bleibt unverändert lesend, ohne freigeschalteten Recovery-Endpunkt.
+
+#### Dauerhafte Kopiergruppen und interner Ablauf
+
+`organization-copy-journal.ts` ergänzt dasselbe Operations-SQLite um
+`copy_groups` und `copy_events`. Alte Datei-/DB-Schritte und die alte Timeline
+dürfen innerhalb einer Operation nicht mit Kopiergruppen vermischt werden.
+Eine Gruppe bindet die vollständige Planrevision, eine externe Originaldatei
+mit bis zu zwei Sidecars, die exakt passenden DB-Pfadänderungen sowie
+Quell-/Elternidentitäten. Mehrere Gruppen binden dieselbe Planrevision;
+Schritte, Assets, überlappende Pfade und beobachtete Dateiidentitäten dürfen
+nicht wiederverwendet werden. Es darf nur eine offene Gruppe geben.
+Voraussetzung ist eine registrierte DB-Sicherungsreferenz samt bestätigtem
+Sicherungsversuch; das Journal allein prüft weder Archivinhalt noch Restorefähigkeit.
+
+| Phase | Dauerhafte Voraussetzung |
+|---|---|
+| `target_intent` | Zielanlageabsicht vor exklusiver Anlage |
+| `target_created` | Beobachtete Zielidentität, keine Gruppenquelle oder anderes bekanntes Gruppenziel |
+| `target_verified` | Quelle und Ziel mit passender Größe/Hash und gebundenen Identitäten, Ziel- und Verzeichnis-Sync bestätigt |
+| `database_intent` | Alle Zielkopien geprüft, erneut vollständige Dateievidenz und DB-Vorherstand |
+| `database_confirmed` | Vollständiger DB-Nachherstand |
+| `source_remove_intent` | Erneuter DB-Nachherstand und passende Quell-/Zieldatei |
+| `source_removed` | Quelle fehlt, Ziel unverändert passend, Quellverzeichnis-Sync bestätigt |
+| `files_complete` | Alle Quellentfernungen bestätigt; ausdrücklich kein Operationsabschluss |
+
+Registrierung und Ereignisse verwenden `BEGIN IMMEDIATE`; die erwartete
+Revision muss mit der aus Absicht und Ereignissen berechneten Revision
+übereinstimmen. Jeder Read validiert und spielt die begrenzte Ereignisfolge
+erneut ab. Höchstens 1.000 Gruppen je Operation, drei Dateien je Gruppe,
+32 Ereignisse je Gruppe und 256 KiB pro JSON-Eintrag. Identische
+Registrierungen sind idempotent, Ereignisse mit veralteter Revision nicht.
+Ein Fehlerereignis und `recovery_required` werden gemeinsam committed;
+danach ist die Gruppe eingefroren. Ereignisse aktualisieren atomar den
+Änderungszeitpunkt der Operation. Beschädigtes JSON ergibt einen expliziten
+Fehler ohne Wiedergabe des JSON-Inhalts im Status.
+
+`organization-copy-runner.ts` verknüpft intern diese Schritte mit einem
+injizierten Treiber. Vor Beginn und jeder Mutation werden Voraussetzungen
+erneut geprüft; Operationszustand und Journalrevision müssen unverändert
+passen. Dateien werden vollständig kopiert und geprüft, bevor der DB-Commit
+angefordert wird. Erst nach bestätigtem DB-Nachherstand darf die Quellentfernung
+angefordert werden. Abbruch und Treiberfehler werden journalisiert; scheitert
+auch das Journalisieren, werden beide Fehler als `AggregateError` weitergegeben.
+Begonnene Gruppen verlangen explizite Recovery statt automatischem Retry.
+
+Der bestehende Admin-Statusendpunkt liefert bei Kopiergruppen optional
+`copyProgress`: nur Gruppen-/Dateizähler, offene Gruppenphase und Fehlercode.
+Der Read ist einschließlich Operations-/Backupstatus transaktional konsistent,
+ohne verschachtelte Transaktionen. Ohne Gruppen bleibt das bisherige
+Antwortformat erhalten. Beide Adminansichten verwenden eine gemeinsame
+Anzeige mit streng validierter Antwort und dem Hinweis: Journalzustand,
+keine aktuelle Datei-/DB-Prüfung. Pfade, Hashes und Asset-/Schritt-IDs werden
+nicht hinzugefügt; es gibt keine Mutationsschaltfläche.
+
+Dies ist noch kein produktiver Executor: Der Treiber muss gepinnte
+Pfade/Handles, exklusive Zielanlage, unveränderte Identitäten bei der
+Mutation, Metadatenerhalt und echte Sync-/PostgreSQL-Garantien nachweisen.
+Gelieferte Evidenz und Syncbestätigungen werden validiert, aber nicht vom
+Journal erzeugt. Ein Crash zwischen exklusiver Anlage und gespeichertem
+Zielbesitz bleibt manuell zu klären. Die Tests kopieren echte private
+Linux-Tempdateien mit Datei-/Verzeichnis-Sync, simulieren aber den DB-Commit
+und verwenden keine konkurrierenden externen Autoren. Produktive NFS-
+Garantien, authentisierte Backupprüfung, Wartungsbindung, kompensierender
+Vorwärts-/Rücklauf, Live-Photo-Gesamtprüfung und Gesamtabschluss bleiben offen.
+Auch die modellierte Rückrichtung ist keine freigegebene Gesamt-Recovery.
+
+#### Zusätzlicher isolierter PostgreSQL-/NAS-Nachweis
+
+Nach gesonderter Betreiberfreigabe wurde mit
+`deploy/compose.organization-e2e.yml` eine getrennte, digest-gepinnte
+Immich-3.3.5-/PostgreSQL-16.10-Instanz erstellt. Internes eigenes Netzwerk,
+keine veröffentlichten Ports, eigene DB-/Upload-/Socket-Volumes und
+ausschließlich neu erzeugte NAS-Testdateien; keine produktiven Mounts oder
+Zugangsdaten. Die Skripte unter `scripts/organization-e2e/` sind bewusst
+projekt- und pfadgebundene Experimente, keine Produktivtreiber.
+
+Der Test belegt für genau diese Mountkombination `EXDEV` trotz gleicher
+beobachteter Gerätekennung. Original und Sidecar wurden über gepinnte
+Eltern-/Dateihandles kopiert, per Größe/SHA-256 geprüft und einschließlich
+Datei-/Verzeichnissync journalisiert. Ein echter CAS-Commit aktualisierte
+beide DB-Pfade; die Rolle besitzt nur `UPDATE(originalPath)` auf `asset`
+und `UPDATE(path)` auf `asset_file`, kein Superuser/Bypass-RLS, Insert,
+Delete oder Library-Wechsel. Ein Fehler nach dem ersten Update rollte
+die Transaktion zurück; der unerlaubte Library-Update wurde tatsächlich
+verweigert. Dies ersetzt nicht die vollständige produktive Schema-,
+Rechte-, Mitgliedschafts- oder Planfrischeprüfung.
+
+Eine getrennte lesende Backuprolle erzeugte mit `pg_dump` 16.16 einen
+Custom-Dump über den dedizierten, SCRAM-authentisierten Unixsocket.
+`pg_restore` 16.16 stellte diesen unter einer separaten Restoreidentität
+in eine andere Testdatenbank wieder her. Erweiterungen wurden dort vorher
+administrativ angelegt; Owner, ACLs und Kommentare wurden nicht restauriert.
+Nach expliziter testgebundener Datei-Kompensation wurde ausschließlich die
+Testinstanz auf diese wiederhergestellte DB umgestellt und das PNG über
+deren Original-API byteidentisch verifiziert.
+
+Das ist kein automatischer Recoverypfad: Das ursprüngliche Testjournal
+bleibt `recovery_required`, die ursprüngliche Test-DB hält den Nachherstand,
+die wiederhergestellte DB den passenden Vorherstand. Der gesamte Teststack
+wurde anschließend gestoppt, nicht gelöscht. Produktionscontainer-IDs,
+Startzeiten und Image-IDs blieben unverändert.
+
+Metadatennachweis nur für die synthetischen Dateien: UID, GID, Unixmodus,
+mtime-Abweichung unter einer Millisekunde; kein Beleg für ACLs, xattrs oder
+vollständige Nanosekunden-Erhaltung. Beobachtet wurde zudem Prozess-UID 1026,
+neu angelegte NAS-Datei mit UID 1024; Wechsel auf die tatsächlich andere
+UID 1025 scheiterte mit `EPERM`. Das ist keine allgemein gültige NFS-
+Mappingregel. Produktiver Umgang mit abweichenden Eigentümern/Rechten
+muss vor einem Executor nachgewiesen werden; keine stillschweigende Anpassung
+oder automatische Rechteausweitung. Der Betreiber hat anschließend
+ausdrücklich `strict-preserve` gewählt: Dateisystem-Eigentümer, Rechte
+einschließlich ACLs/erweiterter Attribute und erhaltenswerte Zeitstempel
+sind zu erhalten; nicht sicher erhaltbare oder unvollständig prüfbare Fälle
+blockieren vor dem Lauf. Keine Normalisierung auf Zielstandards und kein
+automatischer privilegierter Helfer. Diese Regel gilt auch für Wiederherstellung.
+Die Adminoberfläche weist ausdrücklich darauf hin; bisherige Größen-/
+Hashprüfungen, bestätigte Journalphasen und der begrenzte Metadatentest
+gelten nicht als vollständiger Nachweis dieser strikten Regel.
+
+Die anschließende reine Leseprobe mit einem eigenen unprivilegierten
+Werkzeugcontainer bestätigt eine aktuelle Grenze: `getfacl` liefert für
+das synthetische PNG nur die drei POSIX-Basiseinträge, `getfattr` keine
+gelisteten erweiterten Attribute. Die ausdrücklich angeforderte
+`system.nfs4_acl` und `nfs4_getfacl` melden jedoch `Operation not supported`.
+Letzteres beendet sich dabei sogar mit Exit-Code 0. Leere Ausgabe oder
+Exit-Code 0 darf deshalb weder „keine ACL“ noch „vollständiger Erhalt“
+bedeuten. Unter `strict-preserve` bleiben solche Fälle blockiert.
+Die NAS-seitige vollständige ACL-/Attributsichtbarkeit ist vor einer
+produktiven Freigabe zu klären. Keine automatischen NAS-Konfigurations-,
+Rechte- oder Root-Änderungen. Pakete wurden ausschließlich im getrennten
+Testimage installiert; Host und produktives Mapperimage bleiben unverändert.
 
 Der Betreiber hat entschieden, Immich-Backup und den ausdrücklich bestätigten
 Restore in den Mapper zu integrieren. Backup- und Restore-Identitäten bleiben

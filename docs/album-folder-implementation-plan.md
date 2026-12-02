@@ -1974,6 +1974,41 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    an synthetischen Daten end-to-end implementieren und an allen
    Unterbrechungsstellen prüfen. NFS-Caching, asynchroner Export und
    Alias-/No-Overwrite-Semantik bleiben gesonderte Risikopunkte.
+   Lokal ergänzt: gekoppelte rein lesende Kopier-Recovery-Klassifikation
+   eines Originals mit höchstens zwei Sidecars und exakt zugeordneten
+   DB-Pfadänderungen. Unterscheidet Kopierfortschritt, ungeklärten DB-Ausgang,
+   notwendige Quellentfernung und unbestätigte Dateiausgänge. Veränderte/
+   fehlende Dateien und widersprüchliche Stände blockieren; jede Ausgabe
+   ausdrücklich ohne automatische Recovery-Freigabe.
+   Backendbuild und 53 gezielte Linux-Tests bestanden, einschließlich
+   180 Datei-/DB-Evidenzkombinationen, echter synthetischer Kopie ohne
+   Überschreiben, Journal-Reopen und unverändert wirksamen Schreibsperren.
+   Inzwischen lokal ergänzt: eigenes dauerhaftes Kopiergruppenmodell im
+   bestehenden Operations-SQLite mit Zielanlageabsicht/-besitz,
+   Zielprüfung samt Datei-/Verzeichnissync, DB-Absicht/-Nachherstand und
+   Quellentfernungsabsicht/-bestätigung. Atomare Fehler-/Recoverysperre,
+   CAS, striktes Replay und gruppenübergreifende Plan-/Asset-/Pfad-/
+   Identitätsbindung. Keine Vermischung mit Legacyjournal, kein vorzeitiges
+   `confirmed`, keine Freigabe des Gesamtabschlusses. Interner injizierbarer
+   Ablauf mit Voraussetzungsprüfung vor jeder Mutation, Cancellation und
+   expliziter Fehlerweitergabe; keine automatische Wiederaufnahme.
+   Optionaler Adminstatus zeigt nur transaktional konsistente Zähler/
+   Phasen/Fehlercodes in Ordnerorganisation und Sicherungsverwaltung.
+   Getestet an privaten Linux-Dateien mit simuliertem DB-Commit,
+   Prozessabbruchgrenzen und Fehler-Injektion; noch kein produktiver Treiber
+   oder Mutationsendpunkt.
+   Gesamtbuild, strikter API-Typecheck und 93 gekoppelte Linux-Tests
+   ohne Fehler/Skips bestanden. Synthetische Browserprobe bestätigt
+   Status-/Fehleranzeige, fehlertolerantes Entfernen alter Anzeigen,
+   weiterhin gesperrten Import trotz vollständiger Zähler sowie
+   390-Pixel-Layout ohne horizontalen Überlauf.
+   Nächster Ausführungsbaustein: gepinnte sichere Dateioperationen mit
+   Metadatenerhalt und echte DB-CAS-Transaktion entwickeln, an isolierten
+   Testdaten samt Backup/Wartung und expliziter Gesamt-Recovery prüfen.
+   Crash zwischen Zielanlage und journalisiertem Zielbesitz bleibt
+   manuell; Rückrichtung im Phasenmodell ersetzt keine Kompensation.
+   NFS-/Alias-/Persistenzgarantien und Live-Photo-Gesamtgruppen gesondert
+   nachweisen, bevor eine Ausführung angebunden wird.
 6. Die beschlossene manuelle Wartungsbestätigung für Lauf und erneute
    Recovery umsetzen; sie ist keine technische Sperre externer Zugriffe.
    Backup-Secrets, Socket-Mount, Rollen und getrennte Aufbewahrung gemäß
@@ -1989,3 +2024,242 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
 Produktive Moves, PostgreSQL-Schreibzugriffe, Restores und Deployment
 bleiben bis zum Bestehen aller Sicherheits- und Recovery-Gates sowie einer
 separaten Freigabe gesperrt.
+
+## Isolierte Immich/NAS-Integration nach Betreiberfreigabe
+
+Der Betreiber hat im Anschluss ausdrücklich `isolated-server` gewählt:
+Eine separate Testinstanz mit eigener DB und ausschließlich synthetischen
+RW-Dateien ist erlaubt. Diese Freigabe umfasst keine produktiven Moves,
+keinen Eingriff in den produktiven Immich-Stack und kein Mapper-Deployment.
+
+- Compose-Projekt: `mapper-e2e-6ad52af7`, Konfiguration aus
+  [compose.organization-e2e.yml](../deploy/compose.organization-e2e.yml).
+  Immich 3.3.5, PostgreSQL 16.10 und Redis per Image-Digest gepinnt.
+  Internes eigenes Netzwerk, keine Hostports und keine produktiven Mounts.
+- Eigener Zustand auf dem Server:
+  `/mnt/ssd/docker/mapper-e2e-6ad52af7`.
+  Nur dessen `client`-Verzeichnis wird an Testhelfer übergeben.
+  Private Testpasswörter/API-Key/PGPASSFILE liegen dort mit 0600;
+  übergeordnete Secretverzeichnisse 0700. Keine Secrets im Repository,
+  in Konsolenausgaben oder hier dokumentiert.
+- Ausschließlich neu erzeugte Medien unter
+  `/mnt/nas/Daten/temp/dockertest/mapper-e2e-6ad52af7/source` und `target`.
+  PNG mit 461 Byte plus XMP, kein Zugriff auf echte Bilder. Die zuvor
+  vorhandene synthetische Testdatei außerhalb dieses Unterordners blieb
+  unverändert. Keine zusätzliche Bildersicherung angelegt.
+- Eigene benannte Volumes für PostgreSQL, Uploads und Unixsocket.
+  `scripts/organization-e2e/bootstrap.mjs` richtet nur diesen markierten
+  Testkontext ein; `roles.sql` verweigert andere Datenbanken/Benutzerstände.
+  Testrollen: `mapper_e2e_mover`, `mapper_e2e_backup`, `mapper_e2e_restore`.
+  Passwörter werden separat privat provisioniert, nicht in der SQL-Datei.
+
+### Tatsächlich bestanden
+
+1. Neues PNG samt XMP durch echte Immich-Library eingelesen.
+2. NAS-Mountprobe: gleiche beobachtete Gerätekennung, unterschiedliche
+   Mount-IDs, Rename zwischen beiden Bind-Mounts scheitert mit `EXDEV`.
+   Gleiche HDD oder `st_dev` rechtfertigt dort keinen Rename.
+3. Echte Datei-/Verzeichnissynchronisierung, SHA-256-/Größenprüfung und
+   Kopierjournal über den internen Runner. Erst bestätigter DB-Commit,
+   dann Quellentfernung. UID/GID/Unixmodus und mtime unter 1 ms Abweichung
+   für genau diese synthetischen Dateien geprüft.
+4. Echter CAS-Commit beider Pfade unter einer Rolle mit
+   `UPDATE(asset.originalPath)` und `UPDATE(asset_file.path)`.
+   Kein Superuser, Bypass-RLS, Insert, Delete oder Library-Update.
+   Unerlaubter Library-Update tatsächlich verweigert; Fehler zwischen
+   Original- und Sidecar-Update rollt die Transaktion zurück.
+5. Custom-Dump über separaten SCRAM-authentisierten Unixsocket unter
+   lesender Backupidentität; `pg_dump`/`pg_restore` jeweils 16.16.
+   Archiv 19.075.488 Byte, Größe/Hash und Inhaltsverzeichnis geprüft.
+   Restore unter eigener Identität in `immich_e2e_restore` bestanden:
+   Asset und Sidecar passen zu den ursprünglichen Pfaden.
+6. Explizite Test-Dateikompensation ohne Überschreiben, Hashprüfung und
+   Sync; ausschließlich die Testinstanz auf die wiederhergestellte DB
+   umgestellt. Deren Asset- und Original-API liefern wieder die passende
+   Quelle und identische PNG-Bytes.
+7. Produktionscontainer-IDs, Startzeiten und Image-IDs vorher/nachher
+   unverändert. Teststack anschließend vollständig gestoppt, nicht gelöscht.
+
+Skripte:
+[Backup](../scripts/organization-e2e/backup.mjs),
+[Kopierexperiment](../scripts/organization-e2e/copy.mjs),
+[API-Restoreprüfung](../scripts/organization-e2e/verify-restore.mjs).
+Sie sind bewusst feste, begrenzte Experimente außerhalb der normalen
+Unit-Testsuche. Nicht gegen andere Roots/DBs ausführen oder als produktive
+Treiber aufrufen. Sie ersetzen weder eine vollständige Album-/Live-Photo-
+Prüfung noch eine allgemeine Recovery- oder Restore-Implementierung.
+Der Wartungsmarker ist eine Testbehauptung nach extern geprüftem Stop,
+keine technische Docker-/Writer-Sperre im Mapper.
+
+### Erhaltener Zustand und nächster Einstieg
+
+**Wichtig:** Das Journal unter `client/copy-operation` bleibt absichtlich
+`recovery_required`; nicht löschen oder entsperren. Die ursprüngliche
+Test-DB `immich_e2e` enthält den Nachherstand. Die Quellen sind wiederhergestellt
+und passen zu `immich_e2e_restore`; `runtime.env` bindet die Testinstanz über
+`E2E_DATABASE_NAME=immich_e2e_restore` an genau diese DB. Nicht versehentlich
+mit dem Compose-Standard auf die ursprüngliche Test-DB zurückwechseln.
+Testberichte unter `client/files-restored.json` und
+`client/api-restore-verified.json` sind erhalten. Zugangsdaten nicht ausgeben.
+
+Zum bewussten Start des bereits vorhandenen Teststacks auf dem Server:
+
+```sh
+docker compose --project-name mapper-e2e-6ad52af7 \
+  --env-file /mnt/ssd/docker/mapper-e2e-6ad52af7/runtime.env \
+  --file /mnt/ssd/docker/mapper-e2e-6ad52af7/compose.yml \
+  up -d --pull never --wait --wait-timeout 180
+```
+
+Wartungsmarker danach nicht als aktuelle Stopbestätigung verwenden.
+Die vorhandenen mutierenden Experimente nicht blind erneut ausführen:
+exklusive Dateien, Restoreziele und Journal sperren absichtlich Wiederholung.
+Weitere Fälle benötigen einen getrennten frischen Testkontext oder eine
+explizit geplante Wiederherstellung. Zum Stop denselben Compose-Aufruf mit
+`stop` statt `up ...` verwenden. Kein `down --volumes` und kein rekursives
+Löschen von Medien-/Zustandsverzeichnissen.
+
+Metadatenentscheidung des Betreibers: ausdrücklich `strict-preserve`.
+Eigentümer, Dateirechte einschließlich ACLs/erweiterter Attribute und
+erhaltenswerte Zeitstempel strikt erhalten. Nicht sicher erhaltbare oder
+unvollständig prüfbare Fälle müssen vor dem Lauf blockieren; keine stille
+Normalisierung und kein automatischer privilegierter Helfer. Die Regel
+gilt auch für Wiederherstellung und wird in beiden Adminstatusanzeigen
+erklärt. Vorhandene Größen-/Hashprüfungen ersetzen den Nachweis nicht.
+
+Beobachteter Hintergrund: Prozess-UID 1026, neu angelegte Datei
+in dieser NAS-Testfreigabe UID 1024; Wechsel auf tatsächlich andere UID
+1025 scheitert mit `EPERM`. Nicht als allgemeine Mappingregel anderer
+Freigaben interpretieren. ACLs, xattrs und exakte Nanosekunden wurden
+nicht nachgewiesen. Client-Mount ist NFSv4; `getfacl`, `getfattr` und
+`nfs4_getfacl` sind auf dem Dockerhost derzeit nicht vorhanden.
+Der begrenzte synthetische Kopiertest ist deshalb keine vollständige
+Abnahme der inzwischen verbindlichen strikten Metadatenpolitik.
+
+Anschließende Leseprobe mit
+[Dockerfile.organization-e2e-metadata](../deploy/Dockerfile.organization-e2e-metadata)
+und eigenem Image `mapper-e2e-6ad52af7-metadata:v1` durchgeführt.
+Nur im Testimage `acl` 2.3.1-3, `attr` 2.5.1-4 und `nfs4-acl-tools`
+0.3.7-1 ergänzt; keine Hostpakete, kein produktives Mapperimage verändert.
+Container läuft als 1026:100, ohne Netzwerk, nur synthetischer Mount read-only.
+Ergebnis für das PNG:
+
+- POSIX-ACL: nur `user::rw-`, `group::r--`, `other::---`.
+- Allgemeine xattr-Liste leer, aber ausdrücklich angeforderte
+  `system.nfs4_acl` meldet `Operation not supported` und Exit 1.
+- `nfs4_getfacl` meldet ebenfalls `Operation to request attribute not supported`,
+  jedoch mit leerem stdout und **Exit-Code 0**. Das darf kein Erfolgskriterium sein.
+
+Damit sind volle ACL-Sichtbarkeit und Erhalt nicht bewiesen. Gemäß
+Betreiberentscheidung solche NAS-Fälle vor Ausführung blockieren, bis
+NAS-/NFS-seitige Metadaten-/ACL-Sichtbarkeit und tatsächlicher Erhalt
+nachgewiesen sind. Keine stille Reduktion auf POSIX-Modusbits; keine
+automatische Änderung der NAS-Freigaben oder Privilegien.
+Der Testhelper hat keinerlei ACLs/xattrs verändert und keinen Dienst
+dauerhaft gestartet. Der übrige Teststack bleibt gestoppt.
+
+### Betreiber-Nächster-Schritt: ausschließlich lesende NAS-Prüfung
+
+Der Betreiber hat anschließend `nas-guidance` gewählt. Keine NAS-
+Konfiguration, Exportregel, Benutzerzuordnung oder Rechte verändern.
+`Operation not supported` beweist nicht, dass die NAS keine ACLs besitzt,
+sondern nur den fehlenden vollständigen Nachweis über diesen NFS-Zugriff.
+Mehr Clientrechte oder Root sind deshalb keine belegte Lösung.
+
+Falls die NAS Synology DSM verwendet:
+
+1. In der Systemsteuerung im Info-Center Modell und DSM-Version ansehen.
+2. Unter Dateidienste > NFS die aktivierten/maximalen NFS-Versionen
+   und gegebenenfalls angezeigte NFSv4-Domäne nur ansehen.
+   Der Client verwendet im bisherigen Versuch bereits NFSv4; allein die
+   Versionsaktivierung beweist keine verfügbare ACL-Übertragung.
+3. Gemeinsamer Ordner > Daten > Bearbeiten > NFS-Berechtigungen:
+   die bestehende Regel des Dockerhosts nur öffnen. Aktuelle Werte für
+   Privileg, Squash/Benutzerzuordnung, Sicherheitsvariante und Asynchron
+   notieren. Dialog anschließend mit Abbrechen verlassen, nicht speichern.
+   Insbesondere keine Empfehlung pauschal übernehmen, alle Benutzer zu
+   Admin zuzuordnen oder Everyone/Jedem Vollzugriff zu geben.
+4. In File Station ausschließlich den neu erzeugten Testbereich
+   `Daten/temp/dockertest/mapper-e2e-6ad52af7` betrachten.
+   Für `source`, `target` und das synthetische PNG die Eigenschaften >
+   Berechtigungen ansehen; falls vorhanden unter Erweiterte Optionen den
+   Berechtigungsinspektor verwenden. Nur feststellen, ob erweiterte/
+   geerbte ACL-Einträge vorhanden sind und ob die beiden Ordner abweichen.
+   Keine Vererbung umstellen oder Rechte auf Unterordner anwenden.
+5. Für die weitere Klärung genügen NAS-Modell/DSM-Version, technische
+   NFS-Regelwerte und die Aussage, ob erweiterte/vererbte ACLs sichtbar sind.
+   Keine Kennwörter, API-Keys, privaten Dateinamen oder personenbezogenen
+   Benutzer-/Gruppennamen übertragen; diese in Screenshots schwärzen.
+
+Andere NAS-Systeme benötigen die entsprechenden Export-/ACL-Ansichten
+ihres Herstellers; DSM-Menüs nicht ungeprüft übertragen.
+
+Offizielle Erläuterungen:
+[Synology NFS-Berechtigungen](https://kb.synology.com/de-de/DSM/help/DSM/AdminCenter/file_share_privilege_nfs?version=7),
+[Synology ACL-Verwaltung und Berechtigungsinspektor](https://kb.synology.com/en-us/knowledgebase/tutorials/630).
+Diese Quellen beschreiben Einstellungen/Ansichten, sind aber kein Nachweis,
+dass die konkrete NAS-Freigabe vollständige NFSv4-ACLs bereitstellt.
+
+Restoregrenzen: Erweiterungen wurden im leeren Ziel administrativ
+vorinstalliert; Owner, ACLs und Kommentare wurden nicht restauriert.
+Die neue DB läuft hier nur unter dem dedizierten isolierten App-Setup.
+Produktive Rollen-/Eigentümerzuordnung, authentisierte Archivprüfung,
+automatische Dateikompensation, Abschlussprüfung und Recovery-UI fehlen.
+Der separate Adminbereich „Ordner zu Alben“ ist inzwischen als reine
+Konfigurationsoberfläche vorhanden; die eigentliche Creator-Integration
+bleibt offen.
+
+### Fortsetzung: eigenständiger Creator-Konfigurationsbereich
+
+Lokal umgesetzt, nicht produktiv bereitgestellt:
+
+- Admin-Einstieg auf der Albumübersicht ohne Albumauswahl, eigene
+  Querynavigation `/?view=folder-albums` und Sperre direkter Nichtadmin-Aufrufe.
+- Persönliche Profile mit Quellordnerbrowser, Albumebenen, Trennzeichen und
+  Berücksichtigung bereits zugeordneter Assets. Kein neues Login, kein
+  zusätzlicher Dienst, keine neuen Zugangsdaten.
+- Verschlüsselte kontogebundene Kollektion, atomare Revisionsprüfung,
+  Speichern/Löschen, Import als ungespeicherte Kopie und JSON-Export.
+  Begrenzung auf 20 Profile, zehn Roots je Profil und insgesamt 128 KiB.
+- Strikte Feldvalidierung ohne Secrets, CLI-Parameter oder destruktive Modi;
+  unbekannte Roots blockieren Speichern. Gleiche/überlappende Auswahl
+  innerhalb derselben Root wird verweigert; physische Aliase verschiedener
+  Roots sind ausdrücklich noch nicht geprüft.
+- Vorhandene Backup-/Restoresperren und Änderungsverfolgung greifen auch für
+  Profilspeicherung. ZIP-Backup/Restore enthält die verschlüsselten Daten;
+  korrupte Profile blockieren Restore vor Zustandsänderungen. Legacy-Archive
+  ohne Profiltabelle bleiben unterstützt.
+- Ungespeicherte Formularänderungen werden beim Verlassen bestätigt;
+  Speicherfehler und Revisionskonflikte erhalten die Eingaben.
+
+Diese Oberfläche führt weder Creator noch einen angeblichen CREATE-Dry-Run
+aus. Als nächster Creator-Baustein bleiben die separat berechnete read-only
+Vorschau mit verifizierter Upstream-Semantik und aktuellen API-Rechten,
+Quellpfad-/Libraryzuordnung und albumübergreifenden Konfliktregeln.
+Erweiterte Filter, Regex, Darstellung und `.albumprops` sind nicht als
+bereits unterstützt auszuweisen. Unabhängig davon bleiben produktive Moves
+wegen fehlender vollständiger NAS-ACL-Evidenz gesperrt; keine stille
+Normalisierung oder automatische privilegierte Metadatenhilfe.
+
+Validierung dieses Konfigurationsbausteins:
+
+- Gesamtbuild Frontend/Backend und eigenständiger strikter TypeScript-Check
+  der Frontend-API erfolgreich.
+- 31 gezielte Linux-Tests für Creator-Profile, Admin-API, Backup/Restore und
+  Schreibsperren, ohne Fehler oder Skips. Enthalten sind Kontoisolation,
+  Verschlüsselung, Wiederöffnen der Datenbank, stale Revisionen, ungültige/
+  übergroße Eingaben, korrupte Umschläge, atomarer Schreibfehler, ungelöste
+  Operationen, Restore-Sperre und Backup-Änderungsverfolgung.
+- Synthetische Browserprobe ohne produktive Keys: eigener Admin-Einstieg,
+  Formular/Ordnerauswahl, Speichern, Import/Export, genau eine Bestätigung
+  beim Import über geänderte Eingaben, Erhalt der Eingaben bei 409,
+  Reload, abgebrochenes/bestätigtes Verlassen und 390-Pixel-Ansicht ohne
+  horizontalen Überlauf. Direkte Benutzer-/anonyme Navigation bleibt
+  gesperrt und lädt keine Profile.
+- Eine verspätete Profilantwort einer bereits verlassenen Ansicht kann die
+  Dirty-Markierung der neu geöffneten Ansicht nicht mehr löschen; dies wurde
+  mit absichtlich verzögerter Antwort und abgebrochenem Verlassen geprüft.
+
+Temporäre lokale UI-Server beendet, Browser-Testdaten entfernt und Testseite
+auf `about:blank` gestellt. Keine produktiven Alben-/Dateiänderungen, kein
+Deployment und keine Änderungen an NAS-Rechten.

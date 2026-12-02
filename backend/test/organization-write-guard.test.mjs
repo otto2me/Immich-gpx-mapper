@@ -30,7 +30,8 @@ test("unresolved organization operation blocks Mapper writes and album reads wit
     for (const [method, url] of [
       ["GET", "/api/albums?search=test"], ["HEAD", "/api/albums/album"],
       ["GET", "/api/albums/album"], ["GET", "/api/assets/asset/thumbnail?albumId=album"],
-      ["PUT", "/api/settings"], ["POST", "/api/backups"]
+      ["PUT", "/api/settings"], ["POST", "/api/backups"],
+      ["PUT", "/api/admin/album-organization/creator-profiles"]
     ]) {
       const response = await app.inject({ method, url, headers });
       assert.ok([409, 503].includes(response.statusCode), `${method} ${url}: ${response.statusCode}`);
@@ -49,6 +50,32 @@ test("unresolved organization operation blocks Mapper writes and album reads wit
     database.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("creator profile writes participate in backup dirty tracking and the restore lock", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-creator-write-guard-"));
+  const config = testConfig(join(root, "data"), { backupDir: join(root, "backups") });
+  const database = await openDatabase(config), operations = await OrganizationOperations.open(config.dataDir), app = Fastify();
+  try {
+    const { encryptionKey } = await registerTestAuth(app, database, config);
+    const manager = await registerAdminRoutes(app, database, config, operations);
+    registerAlbumOrganizationRoutes(app, config, database, encryptionKey, operations);
+    const headers = await login(app), url = "/api/admin/album-organization/creator-profiles";
+    assert.equal(manager.status().dirty, false);
+    assert.equal((await app.inject({ url, headers })).statusCode, 200);
+    assert.equal(manager.status().dirty, false);
+    assert.equal((await app.inject({ method: "PUT", url, headers, payload: {} })).statusCode, 400);
+    assert.equal(manager.status().dirty, false);
+    const changed = await app.inject({ method: "PUT", url, headers, payload: { expectedRevision: null, profiles: [] } });
+    assert.equal(changed.statusCode, 200);
+    assert.equal(manager.status().dirty, true);
+    const original = manager.isRestoring;
+    manager.isRestoring = () => true;
+    try {
+      for (const method of ["GET", "PUT"]) assert.equal((await app.inject({ method, url, headers })).statusCode, 503);
+    } finally { manager.isRestoring = original; }
+    assert.deepEqual((await app.inject({ url, headers })).json(), changed.json());
+  } finally { await app.close(); operations.close(); database.close(); await rm(root, { recursive: true, force: true }); }
 });
 
 test("album metadata refresh in progress prevents backup until the request finishes", async () => {

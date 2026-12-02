@@ -19,6 +19,36 @@ import { buildOrganizationPreviewComparison, resolveOrganizationPreviewCompariso
 import { saveOrganizationPlan, readOrganizationPlan } from "../dist/organization-plan-store.js";
 import { sourceExclusionPreviews } from "./organization-exclusion-fixture.mjs";
 import { encryptSecret } from "../dist/crypto.js";
+import { readOrganizationCreatorProfiles, saveOrganizationCreatorProfiles } from "../dist/organization-creator-profiles.js";
+import { randomUUID } from "node:crypto";
+
+test("creator profiles restore with their account/key, reject corruption and accept older archives without the table", async () => {
+  await fixture(async ({ dataDir, database, config, manager }) => {
+    const key = await loadEncryptionKey(dataDir);
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const roots = [{ id: "synthetic", label: "Synthetic", path: "/synthetic-private" }];
+    const saved = saveOrganizationCreatorProfiles(database, key, "admin", { expectedRevision: null, profiles: [{
+      id: randomUUID(), name: "Creator backup", roots: [{ rootId: "synthetic", segments: ["source"] }],
+      albumLevels: [-1], albumSeparator: " ", includeAssignedAssets: false
+    }] }, roots);
+    const archive = await manager.create();
+    database.exec("DELETE FROM organization_creator_profiles");
+    await manager.restore(await manager.archivePath(archive.name), config.backupPassphrase);
+    assert.deepEqual(readOrganizationCreatorProfiles(database, key, "admin"), saved);
+    const raw = database.prepare("SELECT payload FROM organization_creator_profiles").get().payload;
+    database.exec("UPDATE organization_creator_profiles SET payload='corrupt'");
+    const corrupt = await manager.create();
+    database.prepare("UPDATE organization_creator_profiles SET payload=?").run(raw);
+    await assert.rejects(manager.restore(await manager.archivePath(corrupt.name), config.backupPassphrase), /Creator-Profile/);
+    assert.deepEqual(readOrganizationCreatorProfiles(database, key, "admin"), saved);
+    database.exec("DROP TABLE organization_creator_profiles");
+    const legacy = await manager.create();
+    database.exec(`CREATE TABLE organization_creator_profiles (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, revision TEXT NOT NULL, payload TEXT NOT NULL)`);
+    await manager.restore(await manager.archivePath(legacy.name), config.backupPassphrase);
+    assert.deepEqual(readOrganizationCreatorProfiles(database, key, "admin"), { revision: null, profiles: [] });
+  });
+});
 
 test("restores unverified source exclusions and confirmed global plans, rejecting forged exclusion payloads before changing current state", async () => {
   await fixture(async ({ dataDir, config, database, manager }) => {

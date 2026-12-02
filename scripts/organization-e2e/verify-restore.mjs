@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+
+const project = "mapper-e2e-6ad52af7", baseUrl = "http://server:2283/api";
+assert.equal((await readFile("/state/.mapper-e2e-owner", "utf8")).trim(), project);
+const files = JSON.parse(await readFile("/state/files-restored.json", "utf8"));
+const fixture = JSON.parse(await readFile("/state/imported-fixture.json", "utf8"));
+const credentials = JSON.parse(await readFile("/state/bootstrap-credentials.json", "utf8"));
+for (const value of [files, fixture, credentials]) assert.equal(value.project, project);
+assert.equal(files.sourceFilesRestored, true);
+assert.equal(files.pairedRestoreDatabase, "immich_e2e_restore");
+assert.equal(files.operationRemainsRecoveryRequired, true);
+assert.match(fixture.assetId, /^[0-9a-f-]{36}$/);
+const headers = { "x-api-key": credentials.apiKey };
+const metadata = await fetch(`${baseUrl}/assets/${fixture.assetId}`, { headers, signal: AbortSignal.timeout(30000) });
+assert.equal(metadata.status, 200);
+const asset = await metadata.json();
+assert.equal(asset.id, fixture.assetId);
+assert.equal(asset.originalPath, "/external/source/mapper-e2e-original.png");
+assert.equal(asset.libraryId, fixture.libraryId);
+assert.equal(asset.isOffline, false);
+const original = await fetch(`${baseUrl}/assets/${fixture.assetId}/original`, { headers, signal: AbortSignal.timeout(30000) });
+assert.equal(original.status, 200);
+const actual = Buffer.from(await original.arrayBuffer());
+const expected = await readFile("/external/source/mapper-e2e-original.png");
+assert.equal(createHash("sha256").update(actual).digest("hex"), createHash("sha256").update(expected).digest("hex"));
+const result = { project, restoredImmichApiVerified: true, originalBytes: actual.length,
+  databaseAndFileRestorePaired: true, syntheticOnly: true, productRecoveryReleased: false };
+await writeFile("/state/api-restore-verified.json", JSON.stringify(result), { flag: "wx", mode: 0o600 });
+console.log(JSON.stringify(result));
