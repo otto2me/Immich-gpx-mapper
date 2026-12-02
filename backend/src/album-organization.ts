@@ -17,7 +17,8 @@ import { readSettings } from "./settings.js";
 import { collectOrganizationAlbumTargetPreflight } from "./organization-album-target-preflight.js";
 import { collectOrganizationMovePreview } from "./organization-move-preview.js";
 import { readOrganizationMovePreview, saveOrganizationMovePreview, deleteOrganizationMovePreview } from "./organization-preview-store.js";
-import { collectOrganizationPreviewComparison } from "./organization-preview-comparison.js";
+import { collectOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "./organization-preview-comparison.js";
+import type { ConflictDecision } from "./organization-conflicts.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -383,7 +384,7 @@ export function registerAlbumOrganizationRoutes(
   }
 
   app.post("/api/admin/album-organization/preview-comparison", {
-    bodyLimit: 16384,
+    bodyLimit: 1024 * 1024,
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
     preHandler: async (request, reply) => requireAdmin(database, request, reply)
   }, async (request, reply) => {
@@ -395,6 +396,29 @@ export function registerAlbumOrganizationRoutes(
           "expectedRevision" in item && typeof item.expectedRevision === "string" && /^[0-9a-f]{64}$/.test(item.expectedRevision)) ||
         new Set(body.previews.map((item) => item.albumId)).size !== body.previews.length) {
       return reply.code(400).send({ message: "Zwei bis zehn eindeutige Albumvorschauen mit gültigen Versionen erforderlich" });
+    }
+    const hasDecisions = "decisions" in body;
+    let decisions: ConflictDecision[] = [];
+    let expectedComparisonId = "";
+    if (hasDecisions) {
+      if (!("expectedComparisonId" in body) || typeof body.expectedComparisonId !== "string" ||
+          !/^[0-9a-f]{64}$/.test(body.expectedComparisonId) || !Array.isArray(body.decisions) || body.decisions.length > 1000 ||
+          !body.decisions.every((item: unknown): item is ConflictDecision =>
+            item !== null && typeof item === "object" && "assetId" in item && isOrganizationUuid(item.assetId) &&
+            "action" in item && (item.action === "skip" || item.action === "move" && "targetId" in item &&
+              typeof item.targetId === "string" && item.targetId.length > 0 && item.targetId.length <= 4096) &&
+            "expectedTargets" in item && Array.isArray(item.expectedTargets) &&
+            item.expectedTargets.length >= 2 && item.expectedTargets.length <= 10 &&
+            item.expectedTargets.every((target: unknown) => target !== null && typeof target === "object" &&
+              "targetId" in target && typeof target.targetId === "string" && target.targetId.length > 0 && target.targetId.length <= 4096 &&
+              "albumIds" in target && Array.isArray(target.albumIds) && target.albumIds.length > 0 &&
+              target.albumIds.length <= 10 && target.albumIds.every(isOrganizationUuid)))) {
+        return reply.code(400).send({ message: "Ungültige globale Zielentscheidungen oder Vergleichskennung" });
+      }
+      decisions = structuredClone(body.decisions);
+      expectedComparisonId = body.expectedComparisonId;
+    } else if ("expectedComparisonId" in body) {
+      return reply.code(400).send({ message: "Globale Zielentscheidungen fehlen" });
     }
     const user = getSession(request);
     if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
@@ -428,7 +452,7 @@ export function registerAlbumOrganizationRoutes(
             readOrganizationMovePreview(database, encryptionKey, user.id, albumId)?.revision !== expectedRevision)) {
         return reply.code(409).send({ message: "Operationsstatus, persönlicher Key oder gespeicherte Vorschauen wurden während des Vergleichs geändert" });
       }
-      return result;
+      return hasDecisions ? { ...result, resolution: resolveOrganizationPreviewComparison(result, expectedComparisonId, decisions) } : result;
     });
   });
 

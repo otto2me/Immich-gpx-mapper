@@ -148,6 +148,100 @@ Das Ergebnis bleibt eine begrenzte Momentaufnahme ohne Reservierung;
 Schreibrechte, Speicherbedarf, Wartung und Wiederherstellung sind nicht
 freigegeben. Eine vollständige persistierte Move-Vorschau fehlt weiterhin.
 
+### Folgeschritt vom 02.12.2026: globale Zielentscheidungen
+
+Der vorhandene Mehralbum-Vergleich erlaubt jetzt ausdrückliche Ziel- oder
+Überspringen-Entscheidungen für seine Konfliktassets. Standard bleibt
+ungelöst, ohne automatische Zielwahl. Die vorhandene Konfliktberechnung
+wird unverändert wiederverwendet; Entscheidungen enthalten die vollständigen
+erwarteten Ziel-/Albumoptionen.
+
+Die Antwort enthält zusätzlich eine deterministische SHA-256-Vergleichskennung
+über die sortierten gespeicherten Albumrevisionen. Der bestehende read-only
+Endpunkt akzeptiert optional `expectedComparisonId` und `decisions`
+(höchstens 1000 Entscheidungen, Request-Limit 1 MiB).
+Anwenden liest alle Quellen und Ziele erneut unter derselben gemeinsamen
+Frist und demselben Bytebudget. Veraltete Kennung oder gespeicherte Revisionen
+führen zu 409, doppelte, fremde oder nicht angebotene Entscheidungen zu 400.
+Die bisherigen Admin-, Key-, Schema-, Versions- und Operationsprüfungen
+gelten weiterhin; Rollen, Key und gespeicherte Revisionen werden am Ende
+nochmals kontrolliert.
+
+Live-Photo-Paare benötigen dasselbe Ziel oder gemeinsames Überspringen.
+Die UI setzt Entscheidungen an den Konfliktpartnern gemeinsam, der Server
+verweigert geteilte Ziele und halbe Skips. Aufgelöste Assets bleiben an
+alle beteiligten Alben gebunden. Originale und Sidecars werden dedupliziert,
+Dateinamenskollisionen für die aktiven globalen Zuordnungen neu berechnet.
+Belegte Ziele und Library-Blocker bleiben erhalten. Die Antwort zeigt aktive
+Assets, global übersprungene Assets, verbleibende Konflikte, Dateizahl,
+konservativen Kopierbedarf und konkrete Dateiblocker. Noch ungelöste Assets
+sind nicht in den Dateizählern enthalten und verhindern eine vollständige
+Planung; null aktive Assets sind kein Move-Plan.
+
+Diese globalen Entscheidungen sind bewusst noch flüchtig. Es gibt keine
+neue Tabelle, keine dauerhafte Gesamtplanung und keinen Move-Start.
+Neuladen, Auswahlwechsel und neue Vergleichsprüfung verwerfen Entscheidungen;
+die gespeicherten Einzelalbumvorschauen und der Backup-dirty-Zustand bleiben
+unverändert. Aliasprüfung zwischen Dateisystempfaden verschiedener Alben,
+Gesamtkapazität, dauerhaft versionierter Gesamtplan, Wartung, Backup-/
+Recovery-Gates und Ausführung bleiben offen.
+
+Frontend-/Backend-Build und 75 gezielte Linux-Tests als Nicht-Root bestanden
+(0 fehlgeschlagen, 0 übersprungen). Der strikte Frontend-API-Vergleich gegen
+HEAD zeigt keine neuen Diagnosen; die bestehende `value.counts`-Diagnose
+bleibt unverändert.
+Isolierte Browserproben mit echter Mapper-Admin-API/SQLite und ausschließlich
+synthetisch injizierter Immich-/Dateievidenz bestätigten ausdrückliche
+Zielwahl, beibehaltene Zielblocker, globalen Skip ohne leeren Scheinerfolg,
+Rückkehr zu ungelöst, gemeinsam behandelte Live-Photo-Ziele und Skips,
+schmale Darstellung, Tastaturbedienung, Fehler mit Verwerfen alter
+Entscheidungen, Reload und verspätete Antwort nach Albumwechsel.
+Temporäre Server, Testdatenbank und Fixture-Dateien sind entfernt.
+
+Update und Live-Probe wurden anschließend ausdrücklich freigegeben:
+verschlüsselte Mapper-Sicherung, ausschließlich Mapper-Update und erneute
+Vorschau-/Konfliktprüfungen mit den beiden vorhandenen synthetischen Testalben.
+Vor-Update-Sicherung:
+`mapper-backup-20261202T090741997Z-45ec7454-cdc1-408e-9956-9b8c3227a3b7.zip`,
+1412196 Byte, NAS-Datei und Verschlüsselungsheader `IMGMAPB1` geprüft.
+Das Image `immich-gpx-mapper:global-decisions-20261202-100741` wurde gebaut,
+seine Resolver-Runtime geprüft und ohne Registry-Veröffentlichung übertragen.
+Image-Layer und vollständiger Transferarchiv-Hash stimmen lokal/entfernt überein.
+Rückfallimage: `immich-gpx-mapper:rollback-before-global-decisions-20261202-100741`.
+Ausschließlich Mapper-Stack via Portainer aktualisiert (HTTP 200,
+`PullImage=false`, `Prune=false`); Immich-Stack unverändert.
+Transferarchive sind entfernt. Health HTTP 200, Running=true, Restart-Zähler 0,
+UID:GID 1026:100, synthetischer Mount weiterhin read-only.
+Beide verschlüsselten Einzelalbumvorschauen sind erhalten, Originalhash
+unverändert, Testziel leer. Keine neuen Alben oder Medien, Moves, Scans,
+direkten PostgreSQL-Schreibzugriffe oder produktiven Restores.
+Nach erneuter manueller Admin-Anmeldung bestand die authentifizierte
+Live-Probe ausschließlich an den beiden vorhandenen synthetischen Alben:
+
+- Zweites Album vorübergehend mit Originalordner als Ziel gespeichert:
+  ein Asset, zwei Zielzuordnungen, ein ursprünglicher Konflikt;
+  Standardauswahl ausdrücklich ungelöst.
+- Globales leeres Testziel: ein aktives Asset, beide Albumzuordnungen
+  erhalten, eine Datei, 147104 Byte, null ungelöste Konflikte und
+  null Dateiblocker.
+- Globaler Originalordner: Zielkonflikt aufgelöst, aber `target_occupied`
+  und `target_unchanged` bleiben als Dateiblocker erhalten.
+- Globaler Skip: ein übersprungenes Asset, null aktive Assets,
+  null Dateien und null Byte; keine Move-Freigabe.
+- Zurück zu ungelöst: ein verbleibender Konflikt, null aktive Dateien.
+  Auswahländerungen verbergen sofort die alte geprüfte Zusammenfassung.
+- Gespeicherte Einzelalbumvorschauen vor/nach den globalen Prüfungen
+  vollständig identisch; Reload verwirft die flüchtige globale Auswahl.
+
+Abschließend zweites Album wieder für das leere Testziel ohne Skips
+gespeichert. Beide ursprünglichen Vorschauversionen wieder bestätigt:
+`3462129a9c2ab8a8beebb557682e43760421e9936f06a962fa75198b89255b47`
+und `de56edc37ba2cba8a072c949743e250481dd450dcb98be6da7ee8dc50e8e07e1`.
+Abschlussprüfung: genau zwei verschlüsselte Vorschauen, Originalhash
+unverändert, Ziel leer, Health HTTP 200, Running=true, Restart-Zähler 0,
+Test-Mount read-only. Live-Photo-Verhalten wurde nur mit den lokalen
+synthetischen Fixtures geprüft; keine weiteren Medien angelegt.
+
 ### Folgeschritt vom 02.12.2026: Mehralbum-Zielvergleich
 
 Neue read-only Admin-API `POST /api/admin/album-organization/preview-comparison`

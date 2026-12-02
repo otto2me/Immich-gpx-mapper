@@ -153,9 +153,9 @@
       Anwenden liest Quellen und Ziele erneut und verweigert Entscheidungen bei geänderter Evidenz oder Vorschau-Version.</p>
     <button type="button" disabled={disabled || loading || !matchingSelection || !pendingChoices} onclick={() => calculate("update")}>Überspringen-Auswahl erneut prüfen und speichern</button>
     <button type="button" disabled={loading} onclick={() => calculate("delete")}>Gespeicherte Vorschau verwerfen</button>
-    <OrganizationPreviewComparison {preview} {albumName} disabled={disabled || loading || pendingChoices} />
+    <OrganizationPreviewComparison {preview} {albumName} {reasonLabel} disabled={disabled || loading || pendingChoices} />
   {/if}
-  <p>Keine Ausführungsfreigabe: Mehralbum-Zielkonflikte, Wartung, tatsächliche Schreibtests, Immich-Backup,
+  <p>Keine Ausführungsfreigabe: dauerhafte Gesamtplanung, Wartung, tatsächliche Schreibtests, Immich-Backup,
     Journal-Ausführung und Wiederherstellung fehlen weiterhin. Es gibt hier keinen Move-Start.</p>
 </section>
 

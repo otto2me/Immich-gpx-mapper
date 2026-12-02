@@ -1,8 +1,10 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, type Album, type OrganizationMovePreview, type OrganizationPreviewComparison } from "./api.js";
+  import { api, type Album, type OrganizationMovePreview, type OrganizationPreviewComparison, type OrganizationGlobalDecision } from "./api.js";
 
-  let { preview, albumName, disabled }: { preview: OrganizationMovePreview; albumName: string; disabled: boolean } = $props();
+  let { preview, albumName, disabled, reasonLabel }: {
+    preview: OrganizationMovePreview; albumName: string; disabled: boolean; reasonLabel: (reason: string) => string;
+  } = $props();
   let albums = $state<Array<Pick<Album, "id" | "albumName">> | null>(null);
   let selected = $state<string[]>([]);
   let loaded = $state<OrganizationMovePreview[] | null>(null);
@@ -10,6 +12,15 @@
   let busy = $state(false);
   let error = $state("");
   let requestId = 0;
+  let choices = $state<Record<string, string>>({});
+  const decisions = $derived.by((): OrganizationGlobalDecision[] => result?.conflicts.flatMap((conflict) => {
+    const choice = choices[conflict.assetId];
+    if (!choice) return [];
+    const base = { assetId: conflict.assetId, expectedTargets: conflict.targets };
+    return [choice === "skip" ? { ...base, action: "skip" as const } :
+      { ...base, action: "move" as const, targetId: choice.slice("target:".length) }];
+  }) ?? []);
+  const pendingChoices = $derived(JSON.stringify(decisions) !== JSON.stringify(result?.resolution?.decisions ?? []));
 
   function reset() {
     requestId++;
@@ -19,14 +30,18 @@
     result = null;
     error = "";
     busy = false;
+    choices = {};
   }
   $effect(() => { void preview.albumId; void preview.revision; untrack(reset); });
   $effect(() => () => { requestId++; });
 
-  async function run(action: "albums" | "previews" | "compare") {
+  async function run(action: "albums" | "previews" | "compare" | "resolve") {
     const request = ++requestId;
     const ids = [...selected];
     const references = loaded?.map((item) => ({ albumId: item.albumId, expectedRevision: item.revision }));
+    const checkedChoices = action === "resolve" && result ? {
+      expectedComparisonId: result.comparisonId, decisions: $state.snapshot(decisions)
+    } : undefined;
     busy = true;
     error = "";
     result = null;
@@ -51,13 +66,18 @@
         if (request === requestId) loaded = values;
       } else {
         if (!references) throw new Error("Zuerst die ausgewählten Vorschauen laden");
-        const comparison = await api.organizationPreviewComparison(references);
-        if (request === requestId) result = comparison;
+        if (action === "resolve" && !checkedChoices) throw new Error("Zuerst Zielzuordnungen erneut prüfen");
+        const comparison = await api.organizationPreviewComparison(references, checkedChoices);
+        if (request === requestId) {
+          result = comparison;
+          if (action === "compare") choices = {};
+        }
       }
     } catch (reason) {
       if (request === requestId) {
         error = reason instanceof Error ? reason.message : "Albumvorschau-Vergleich fehlgeschlagen";
         loaded = null;
+        choices = {};
       }
     } finally { if (request === requestId) busy = false; }
   }
@@ -68,6 +88,28 @@
     loaded = null;
     result = null;
     error = "";
+    choices = {};
+  }
+  function choose(assetId: string, value: string) {
+    if (!result) return;
+    const group = new Set([assetId]);
+    const assets = result.previews.flatMap((item) => item.assets);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const asset of assets) {
+        if (asset.livePhotoVideoId && (group.has(asset.assetId) || group.has(asset.livePhotoVideoId))) {
+          for (const id of [asset.assetId, asset.livePhotoVideoId]) {
+            if (!group.has(id)) { group.add(id); changed = true; }
+          }
+        }
+      }
+    }
+    const next = { ...choices };
+    for (const conflict of result.conflicts.filter((item) => group.has(item.assetId))) {
+      next[conflict.assetId] = value === "skip" || !value || conflict.targets.some((target) => "target:" + target.targetId === value) ? value : "";
+    }
+    choices = next;
   }
   function name(id: string) {
     return id === preview.albumId ? albumName : albums?.find((album) => album.id === id)?.albumName ?? id;
@@ -79,7 +121,8 @@
   <p>Wähle bis zu neun weitere Alben mit eigenen gespeicherten Dateivorschauen. Gleiche Assets am gleichen Immich-Ziel werden
     dedupliziert; verschiedene Ziele desselben Assets werden als ungelöster Konflikt angezeigt.</p>
   <p>Dieser Vergleich berücksichtigt alle Assets, auch einzeln übersprungene. Einzelalbum-Entscheidungen lösen keine
-    globalen Zielkonflikte. Er speichert keine Gesamtplanung und führt keine Moves aus.</p>
+    globalen Zielkonflikte. Globale Entscheidungen unten gelten nur für diesen Vergleich; sie werden nicht dauerhaft gespeichert.
+    Neuladen oder Auswahlwechsel verwirft sie. Es werden keine Moves ausgeführt.</p>
   <button type="button" disabled={busy || disabled} onclick={() => run("albums")}>Alben für Vorschauvergleich laden</button>
   {#if albums}
     <fieldset disabled={busy || disabled}>
@@ -111,16 +154,45 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if result}
     <p role="status">{result.assetCount} eindeutige Assets · {result.assignmentCount} unterschiedliche Asset-Zielzuordnungen
-      · {result.conflicts.length} ungelöste Zielkonflikte.</p>
+      · {result.conflicts.length} ursprüngliche Zielkonflikte.</p>
     {#each result.conflicts as conflict (conflict.assetId)}
       <article>
         <h5>Asset <code>{conflict.assetId}</code>: unterschiedliche Ziele</h5>
         <ul>{#each conflict.targets as target}<li><code>{target.targetId}</code> · {target.albumIds.map(name).join(" / ")}</li>{/each}</ul>
+        <label>
+          Globale Entscheidung für Asset {conflict.assetId}
+          <select value={choices[conflict.assetId] ?? ""} disabled={busy || disabled}
+            onchange={(event) => choose(conflict.assetId, event.currentTarget.value)}>
+            <option value="">Ungelöst lassen</option>
+            {#each conflict.targets as target}<option value={"target:" + target.targetId}>Ziel: {target.targetId} · {target.albumIds.map(name).join(" / ")}</option>{/each}
+            <option value="skip">Asset samt Sidecars global überspringen</option>
+          </select>
+        </label>
       </article>
     {/each}
+    {#if result.conflicts.length}
+      <p>Keine automatische Zielwahl. Live-Photo-Paare benötigen dasselbe Ziel oder gemeinsames Überspringen.
+        Die Auswahl wird bei Konfliktpartnern soweit möglich gemeinsam gesetzt und serverseitig erneut geprüft.</p>
+      <button type="button" disabled={busy || disabled || !pendingChoices} onclick={() => run("resolve")}>Globale Entscheidungen lesend erneut prüfen</button>
+      {#if pendingChoices}<p class="warning" role="status">Globale Entscheidungen geändert, noch nicht erneut geprüft.</p>{/if}
+    {/if}
+    {#if result.resolution && !pendingChoices}
+      <p role="status">Erneut geprüfte Zuordnung: {result.resolution.moves.length} aktive Assets ·
+        {result.resolution.skipped.length} global übersprungen · {result.resolution.conflicts.length} ungelöste Zielkonflikte ·
+        {result.resolution.fileCount} Dateien · {BigInt(result.resolution.requiredBytes).toLocaleString("de-DE")} Byte Kopierbedarf.</p>
+      {#if !result.resolution.moves.length}<p class="warning">Keine aktiven Assets; kein Move-Plan.</p>{/if}
+      {#each result.resolution.moves as move (move.assetId)}
+        <p>Asset <code>{move.assetId}</code> → <code>{move.targetId}</code> · {move.albumIds.map(name).join(" / ")}</p>
+      {/each}
+      {#each result.resolution.blockers as blocker (blocker.stepId)}
+        <p class="warning">Dateiblocker <code>{blocker.targetPath}</code>: {blocker.reasons.map(reasonLabel).join("; ")}</p>
+      {/each}
+      <p>Die Dateinamenskollisionen wurden für die aufgelösten aktiven Zuordnungen neu berechnet.
+        Noch ungelöste Assets sind nicht im Dateiplan enthalten; deren Konflikte blockieren eine vollständige Planung.</p>
+    {/if}
     <p>Nur ein erneut geprüfter Vergleich der ausgewählten Zielzuordnungen, keine atomare Momentaufnahme oder Reservierung.
-      Globale Zielentscheidungen, Live-Photo-Gruppen, Dateinamenskollisionen zwischen Alben, Gesamtkapazität und Ausführungsgates
-      sind noch nicht angebunden. Auch null Zielkonflikte sind keine Move-Freigabe.</p>
+      Dauerhafte Gesamtplanung, Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität und Ausführungsgates
+      sind noch nicht angebunden. Auch null Zielkonflikte und null Dateiblocker sind keine Move-Freigabe.</p>
   {/if}
 </section>
 
@@ -130,4 +202,7 @@
   li { margin: .4rem 0; }
   .error { color: #a02727; }
   code { font-size: .85rem; }
+  label { display: flex; flex-direction: column; gap: .4rem; }
+  select { max-width: 100%; min-width: 0; }
+  .warning { color: #82500c; }
 </style>

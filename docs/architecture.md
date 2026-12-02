@@ -589,9 +589,29 @@ es werden weder Einzelalbum-Entscheidungen noch Gesamtpläne gespeichert.
 Gemeinsame Assets benötigen übereinstimmende Quellevidenz. Die vorhandene
 Zuordnungsberechnung dedupliziert gleiche Immich-Zielverzeichnisse und
 meldet abweichende Ziele samt betroffenen Alben. Individuell übersprungene
-Assets bleiben bewusst im Vergleich, bis eine globale Entscheidung
-implementiert ist. Der Vergleich ist nicht atomar und bestätigt weder
-globale Dateinamenskollisionen noch Gesamtkapazität oder Ausführbarkeit.
+Assets bleiben bewusst im Vergleich; individuelle Entscheidungen werden
+nicht als globale Konfliktauflösung interpretiert.
+
+Globale Zielentscheidungen verwenden den bestehenden Zuordnungsbaustein.
+Sie wählen nur ein angebotenes Ziel oder überspringen ein Konfliktasset
+samt Sidecars; alle beteiligten Albumzuordnungen bleiben erhalten.
+Der SHA-256-Vergleichsstand bindet die sortierten eigenen Albumrevisionen.
+Anwenden verlangt diese Kennung und die vollständigen erwarteten
+Konfliktoptionen und liest sämtliche Quellen und Ziele erneut.
+Live-Photo-Paare dürfen nicht unterschiedliche Ziele oder nur eine halbe
+Überspringen-Entscheidung erhalten.
+Für aufgelöste aktive Zuordnungen werden Originale und Sidecars dedupliziert,
+Dateinamenskollisionen neu berechnet und belegte Ziele sowie Library-Blocker
+beibehalten. Bereits einzeln übersprungene Assets können global wieder
+aktiv werden; ihre Namenskollisionen werden deshalb nicht ungeprüft übernommen.
+Ungelöste Assets bleiben als Konflikte sichtbar und sind nicht im aktiven
+Dateiplan enthalten. Bytebedarf ist eine konservative Summe, kein
+Gesamtkapazitätsnachweis.
+Globale Entscheidungen und ihre geprüfte Zuordnung sind in dieser Teilstufe
+flüchtig. Es gibt keine neue Speicherung oder Backup-Tabelle; Neuladen und
+Auswahlwechsel verwerfen Entscheidungen. Die dauerhafte Gesamtplanung und
+Dateisystem-Aliasprüfung zwischen Alben stehen noch aus.
+Der Vergleich bleibt nicht atomar und liefert keine Ausführungsfreigabe.
 
 Vor jedem Schreibvorgang wird ein dauerhaftes, wiederaufnehmbares
 Operationsjournal angelegt. Es enthält mindestens eine Operations-ID,

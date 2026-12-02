@@ -1783,7 +1783,32 @@ Nachweise und Grenzen in den jeweiligen Phasen beachten.
    gleichem leerem Testziel, ohne Skips, gespeichert belassen.
    Vergleich verändert gespeicherte Vorschauen nicht; Originalhash
    unverändert, Ziel leer, keine Moves oder Scans.
-   Danach globale Mehralbum-Zielentscheidungen und den Quellen-Skip-Workflow in
+   Der folgende Teilstand ergänzt ausdrückliche globale Ziel-/
+   Überspringen-Entscheidungen. Anwenden bindet an eine deterministische
+   Vergleichskennung und vollständige Konfliktoptionen und prüft alle
+   Vorschauen erneut. Live-Photo-Paare erhalten dasselbe Ziel oder werden
+   gemeinsam übersprungen. Die aktive deduplizierte Dateizahl,
+   konservativer Bytebedarf und neu berechnete Dateinamenskollisionen
+   werden angezeigt; belegte Ziele und Library-Blocker bleiben erhalten.
+   Noch ungelöste Assets sind nicht in diesen Dateizählern enthalten.
+   Diese globalen Entscheidungen bleiben bewusst flüchtig; keine neue
+   Speicherung, keine Move-Freigabe. Nach neuer ausdrücklicher Freigabe
+   wurde eine verschlüsselte Mapper-Sicherung erstellt und
+   `immich-gpx-mapper:global-decisions-20261202-100741` ausschließlich
+   im Mapper-Stack bereitgestellt. Rückfallimage, Image-Layer,
+   Transferarchiv-Hash, Health und unveränderte synthetische Dateien geprüft.
+   Nach erneuter manueller Mapper-Anmeldung bestand die authentifizierte
+   Live-Probe an beiden vorhandenen synthetischen Alben: leeres Ziel mit
+   einer deduplizierten Datei und 147104 Byte, Originalziel mit
+   beibehaltenen Dateiblockern, globaler Skip und Rückkehr zu ungelöst.
+   Resolver verändert keine gespeicherten Einzelalbumvorschauen;
+   Reload verwirft globale Entscheidungen. Abschließend beide
+   ursprünglichen Vorschauversionen ohne Skips für das leere Testziel
+   wiederhergestellt. Originalhash unverändert, Ziel leer,
+   Health HTTP 200, Restart-Zähler 0, Test-Mount weiterhin read-only.
+   Dauerhafte Gesamtplanung, Dateisystem-Aliasprüfung zwischen
+   Alben und Gesamtkapazität sind weiter offen.
+   Danach globale Mehralbum-Entscheidungen dauerhaft versionieren und den Quellen-Skip-Workflow in
    eine reproduzierbare Gesamtvorschau überführen. Kein Live-Start
    aus dem aktuellen Teilergebnis.
 5. Journal, Backup, tatsächliche Datei- und Datenbankänderungen sowie

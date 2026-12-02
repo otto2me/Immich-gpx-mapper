@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
-import { collectOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
+import { collectOrganizationPreviewComparison, resolveOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
 import { buildOrganizationMovePreview, collectOrganizationMovePreview } from "../dist/organization-move-preview.js";
 import { saveOrganizationMovePreview } from "../dist/organization-preview-store.js";
 import { openDatabase } from "../dist/database.js";
@@ -140,6 +140,113 @@ test("frontend comparison validates exact versions, counts, conflict targets and
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("global decisions require the exact comparison, offered target and conflict membership", async () => {
+  const previews = fixtures(true);
+  const comparison = await collect(previews);
+  const conflict = comparison.conflicts[0];
+  const decision = { assetId, action: "move", targetId: "/external/target", expectedTargets: conflict.targets };
+  const resolve = (decisions, expected = comparison.comparisonId) =>
+    resolveOrganizationPreviewComparison(comparison, expected, decisions);
+  const result = resolve([decision]);
+  assert.equal(result.moves.length, 1);
+  assert.deepEqual(result.moves[0].albumIds, [albumId, otherAssetId].sort());
+  assert.equal(result.fileCount, 2);
+  assert.equal(result.requiredBytes, "26");
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.conflicts, []);
+  assert.ok(!("checksPassed" in result));
+  const skip = resolve([{ assetId, action: "skip", expectedTargets: conflict.targets }]);
+  assert.deepEqual(skip.skipped, [assetId]);
+  assert.equal(skip.fileCount, 0);
+  assert.equal(skip.requiredBytes, "0");
+  assert.deepEqual(skip.moves, []);
+  assert.equal(resolve([]).conflicts.length, 1);
+  assert.throws(() => resolve([decision], "c".repeat(64)), { statusCode: 409 });
+  for (const decisions of [[decision, decision], [{ ...decision, targetId: "/external/unoffered" }],
+    [{ ...decision, assetId: otherAssetId }], [{ ...decision, expectedTargets: conflict.targets.slice(0, 1) }]]) {
+    assert.throws(() => resolve(decisions), { statusCode: 400 });
+  }
+  assert.equal((await collect([...previews].reverse())).comparisonId, comparison.comparisonId);
+});
+
+test("global resolution recalculates active file collisions and retains occupied or library blockers", async () => {
+  const previews = fixtures();
+  const second = previews[1].assets[0];
+  second.assetId = otherAssetId;
+  second.files[0].stepId = `original:${otherAssetId}`;
+  second.files[1].sidecarId = "88888888-8888-4888-8888-888888888888";
+  second.files[1].stepId = "sidecar:88888888-8888-4888-8888-888888888888";
+  for (const preview of previews) for (const file of preview.assets[0].files) file.blockers = ["target_name_collision"];
+  previews[0].assets[0].files[0].blockers.push("target_occupied");
+  const comparison = await collect(previews);
+  const resolved = resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, []);
+  assert.equal(resolved.fileCount, 4);
+  assert.equal(resolved.requiredBytes, "52");
+  assert.equal(resolved.blockers.length, 4);
+  assert.ok(resolved.blockers.every((blocker) => blocker.reasons.includes("target_name_collision")));
+  assert.ok(resolved.blockers[0].reasons.includes("target_occupied"));
+  const different = fixtures(true);
+  different[1].assets[0].files[0].blockers = ["target_library_change"];
+  different[0].assets[0].files[0].blockers = ["target_name_collision"];
+  const compared = await collect(different);
+  const conflict = compared.conflicts[0];
+  const result = resolveOrganizationPreviewComparison(compared, compared.comparisonId,
+    [{ assetId, action: "move", targetId: "/external/target", expectedTargets: conflict.targets }]);
+  assert.deepEqual(result.blockers, []);
+  const blocked = resolveOrganizationPreviewComparison(compared, compared.comparisonId,
+    [{ assetId, action: "move", targetId: "/external/different", expectedTargets: conflict.targets }]);
+  assert.deepEqual(blocked.blockers[0].reasons, ["target_library_change"]);
+});
+
+test("global resolution does not split Live-Photo pairs across targets or skip only half", async () => {
+  const previews = fixtures(true);
+  const pairId = "88888888-8888-4888-8888-888888888888";
+  for (const preview of previews) {
+    const image = preview.assets[0];
+    image.livePhotoVideoId = pairId;
+    const video = structuredClone(image);
+    video.assetId = pairId;
+    video.livePhotoVideoId = null;
+    video.files = [{ ...video.files[0], stepId: `original:${pairId}`,
+      sourcePath: "/external/a/pair.mov", targetPath: image.files[0].targetPath.replace("photo.jpg", "pair.mov") }];
+    preview.assets.push(video);
+  }
+  const comparison = await collect(previews, 140);
+  const decisions = comparison.conflicts.map((conflict) => ({
+    assetId: conflict.assetId, action: "move", targetId: "/external/target", expectedTargets: conflict.targets
+  }));
+  assert.equal(resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, decisions).moves.length, 2);
+  assert.throws(() => resolveOrganizationPreviewComparison(comparison, comparison.comparisonId,
+    [decisions[0], { ...decisions[1], targetId: "/external/different" }]), { statusCode: 400 });
+  assert.throws(() => resolveOrganizationPreviewComparison(comparison, comparison.comparisonId,
+    [{ ...decisions[0], action: "skip" }]), { statusCode: 400 });
+  assert.deepEqual(resolveOrganizationPreviewComparison(comparison, comparison.comparisonId,
+    decisions.map(({ assetId, expectedTargets }) => ({ assetId, expectedTargets, action: "skip" }))).skipped, [assetId, pairId]);
+});
+
+test("frontend binds resolved decisions and exact active counts or blockers to the request", async () => {
+  const previews = fixtures(true);
+  const comparison = await collect(previews);
+  const decisions = [{ assetId, action: "move", targetId: "/external/target", expectedTargets: comparison.conflicts[0].targets }];
+  const choices = { expectedComparisonId: comparison.comparisonId, decisions };
+  const response = { ...comparison, resolution: resolveOrganizationPreviewComparison(comparison, comparison.comparisonId, decisions) };
+  assert.deepEqual(parseOrganizationPreviewComparison(response, references(previews), choices), response);
+  for (const changed of [{ ...response, comparisonId: "c".repeat(64) },
+    { ...response, resolution: { ...response.resolution, requiredBytes: "0" } },
+    { ...response, resolution: { ...response.resolution, decisions: [] } },
+    { ...response, resolution: { ...response.resolution, blockers: [{ assetId, stepId: "wrong", targetPath: "/external/target", reasons: [] }] } }]) {
+    assert.throws(() => parseOrganizationPreviewComparison(changed, references(previews), choices), /Ungültige/);
+  }
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_url, options) => {
+      assert.deepEqual(JSON.parse(options.body), { previews: references(previews), ...choices });
+      return Response.json(response);
+    };
+    assert.deepEqual(await api.organizationPreviewComparison(references(previews), choices), response);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("admin comparison API reads only own revisions and rechecks roles, keys, operations and stored changes without persisting a plan", async () => {
   const root = await mkdtemp(join(tmpdir(), "mapper-preview-comparison-"));
   const config = testConfig(root, {
@@ -193,6 +300,24 @@ test("admin comparison API reads only own revisions and rechecks roles, keys, op
     assert.ok(!response.body.includes(config.legacyImmichApiKey));
     assert.deepEqual(database.prepare("SELECT * FROM organization_previews ORDER BY album_id").all(), before);
     assert.equal((await app.inject({ method: "GET", url: "/api/settings", headers })).json().backup.dirty, false);
+    const comparison = response.json();
+    const decisions = [{ assetId, action: "move", targetId: "/external/target", expectedTargets: comparison.conflicts[0].targets }];
+    const decisionPayload = { ...payload, expectedComparisonId: comparison.comparisonId, decisions };
+    const resolved = await app.inject({ method: "POST", url, headers, payload: decisionPayload });
+    assert.equal(resolved.statusCode, 200, resolved.body);
+    assert.equal(resolved.json().resolution.moves.length, 1);
+    assert.equal(resolved.json().resolution.conflicts.length, 0);
+    assert.deepEqual(database.prepare("SELECT * FROM organization_previews ORDER BY album_id").all(), before);
+    assert.equal((await app.inject({ method: "GET", url: "/api/settings", headers })).json().backup.dirty, false);
+    assert.equal((await app.inject({ method: "POST", url, headers,
+      payload: { ...decisionPayload, expectedComparisonId: "c".repeat(64) } })).statusCode, 409);
+    for (const invalid of [{ ...decisionPayload, expectedComparisonId: null },
+      { ...payload, expectedComparisonId: comparison.comparisonId }, { ...decisionPayload, decisions: null },
+      { ...decisionPayload, decisions: [decisions[0], decisions[0]] },
+      { ...decisionPayload, decisions: [{ ...decisions[0], targetId: "/external/not-offered" }] },
+      { ...decisionPayload, decisions: [{ ...decisions[0], expectedTargets: null }] }]) {
+      assert.equal((await app.inject({ method: "POST", url, headers, payload: invalid })).statusCode, 400);
+    }
     database.prepare("UPDATE users SET role = 'admin' WHERE username = 'member'").run();
     assert.equal((await app.inject({ method: "POST", url, headers: member, payload })).statusCode, 409);
     unsupported = true;

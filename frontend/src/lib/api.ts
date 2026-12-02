@@ -161,15 +161,30 @@ export type OrganizationAlbumFileEvidence = {
 };
 
 export type OrganizationPreviewReference = { albumId: string; expectedRevision: string };
+export type OrganizationGlobalDecision = {
+  assetId: string; expectedTargets: Array<{ targetId: string; albumIds: string[] }>;
+} & ({ action: "move"; targetId: string } | { action: "skip" });
+export type OrganizationComparisonResolution = {
+  decisions: OrganizationGlobalDecision[];
+  moves: Array<{ assetId: string; targetId: string; albumIds: string[] }>;
+  conflicts: OrganizationPreviewComparison["conflicts"];
+  skipped: string[];
+  fileCount: number;
+  requiredBytes: string;
+  blockers: Array<{ assetId: string; stepId: string; targetPath: string; reasons: string[] }>;
+};
 export type OrganizationPreviewComparison = {
   previews: OrganizationMovePreview[];
   assetCount: number;
   assignmentCount: number;
   conflicts: Array<{ assetId: string; targets: Array<{ targetId: string; albumIds: string[] }> }>;
+  comparisonId: string;
+  resolution?: OrganizationComparisonResolution;
 };
 
 export function parseOrganizationPreviewComparison(
-  value: unknown, references: readonly OrganizationPreviewReference[]
+  value: unknown, references: readonly OrganizationPreviewReference[],
+  choices?: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] }
 ): OrganizationPreviewComparison {
   const invalid = () => new Error("Ungültige Antwort zum Albumvorschau-Vergleich");
   const expected = new Map(references.map((reference) => [reference.albumId, reference.expectedRevision]));
@@ -204,8 +219,64 @@ export function parseOrganizationPreviewComparison(
   }));
   const assignmentCount = [...assets.values()].reduce((total, targets) => total + targets.size, 0);
   if (value.assetCount !== assets.size || value.assignmentCount !== assignmentCount ||
+      typeof value.comparisonId !== "string" || !/^[0-9a-f]{64}$/.test(value.comparisonId) ||
       JSON.stringify(value.conflicts) !== JSON.stringify(conflicts)) throw invalid();
-  return { previews, assetCount: assets.size, assignmentCount, conflicts };
+  const result: OrganizationPreviewComparison = { previews, assetCount: assets.size, assignmentCount, conflicts, comparisonId: value.comparisonId };
+  if (choices) {
+    if (value.comparisonId !== choices.expectedComparisonId || !isRecord(value.resolution)) throw invalid();
+    const decisions = [...choices.decisions].sort((a, b) => compare(a.assetId, b.assetId));
+    const byAsset = new Map(decisions.map((decision) => [decision.assetId, decision]));
+    if (byAsset.size !== decisions.length || decisions.some((decision) => {
+      const conflict = conflicts.find((item) => item.assetId === decision.assetId);
+      return !conflict || JSON.stringify(decision.expectedTargets) !== JSON.stringify(conflict.targets) ||
+        (decision.action !== "skip" && (decision.action !== "move" || !conflict.targets.some((target) => target.targetId === decision.targetId)));
+    })) throw invalid();
+    const moves: OrganizationComparisonResolution["moves"] = [];
+    const unresolved: typeof conflicts = [];
+    const skipped: string[] = [];
+    for (const [assetId, targets] of [...assets].sort(([a], [b]) => compare(a, b))) {
+      const decision = byAsset.get(assetId);
+      const options = [...targets.keys()].sort();
+      if (decision?.action === "skip") skipped.push(assetId);
+      else if (options.length === 1 || decision?.action === "move") {
+        moves.push({ assetId, targetId: decision?.action === "move" ? decision.targetId : options[0],
+          albumIds: [...targets.values()].flatMap((ids) => [...ids]).sort() });
+      } else {
+        const conflict = conflicts.find((item) => item.assetId === assetId);
+        if (!conflict) throw invalid();
+        unresolved.push(conflict);
+      }
+    }
+    for (const asset of previews.flatMap((preview) => preview.assets)) {
+      if (asset.livePhotoVideoId) {
+        const first = moves.find((move) => move.assetId === asset.assetId);
+        const second = moves.find((move) => move.assetId === asset.livePhotoVideoId);
+        if (skipped.includes(asset.assetId) !== skipped.includes(asset.livePhotoVideoId) ||
+            first && second && first.targetId !== second.targetId) throw invalid();
+      }
+    }
+    const files = moves.flatMap((move) => {
+      const candidates = previews.flatMap((preview) => preview.assets).filter((asset) => asset.assetId === move.assetId &&
+        asset.files.some((file) => file.kind === "original" &&
+          (file.targetPath.slice(0, file.targetPath.lastIndexOf("/")) || "/") === move.targetId));
+      if (!candidates.length) throw invalid();
+      return candidates[0].files.map((file) => ({ ...file, assetId: move.assetId,
+        reasons: [...new Set(candidates.flatMap((asset) => asset.files.filter((candidate) => candidate.stepId === file.stepId)
+          .flatMap((candidate) => candidate.blockers.filter((reason) => reason !== "target_name_collision"))))] }));
+    });
+    const blockers = files.flatMap((file) => {
+      const reasons = [...file.reasons];
+      if (files.filter((candidate) => candidate.targetPath === file.targetPath).length > 1) reasons.push("target_name_collision");
+      return reasons.length ? [{ assetId: file.assetId, stepId: file.stepId, targetPath: file.targetPath, reasons: reasons.sort() }] : [];
+    });
+    const resolution = { moves, conflicts: unresolved, skipped, decisions,
+      fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers };
+    for (const key of ["moves", "conflicts", "skipped", "decisions", "fileCount", "requiredBytes", "blockers"] as const) {
+      if (JSON.stringify(value.resolution[key]) !== JSON.stringify(resolution[key])) throw invalid();
+    }
+    result.resolution = resolution;
+  } else if ("resolution" in value) throw invalid();
+  return result;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -673,11 +744,13 @@ export const api = {
   organizationMovePreview: async (albumId: string) => parseOrganizationMovePreview(
     await request<unknown>(`/api/admin/album-organization/albums/${encodeURIComponent(albumId)}/preview`), albumId
   ),
-  organizationPreviewComparison: async (references: OrganizationPreviewReference[]) => {
+  organizationPreviewComparison: async (references: OrganizationPreviewReference[],
+    choices?: { expectedComparisonId: string; decisions: OrganizationGlobalDecision[] }) => {
     const stable = references.map((reference) => ({ ...reference }));
+    const stableChoices = choices ? structuredClone(choices) : undefined;
     return parseOrganizationPreviewComparison(await request<unknown>("/api/admin/album-organization/preview-comparison", {
-      method: "POST", body: JSON.stringify({ previews: stable })
-    }), stable);
+      method: "POST", body: JSON.stringify({ previews: stable, ...stableChoices })
+    }), stable, stableChoices);
   },
   createOrganizationMovePreview: async (albumId: string, selection: { rootId: string; segments: string[] },
     expectedRevision: string | null) => {

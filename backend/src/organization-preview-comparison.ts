@@ -1,15 +1,81 @@
 import { posix } from "node:path";
+import { createHash } from "node:crypto";
 import type { AppConfig } from "./config.js";
 import type { OrganizationPostgresConfig } from "./organization-postgres-connection.js";
-import { analyzeAssetAssignments, type AssetConflict } from "./organization-conflicts.js";
-import { collectOrganizationMovePreview, type OrganizationMovePreview } from "./organization-move-preview.js";
+import { analyzeAssetAssignments, findPlannedFileTargetCollisions,
+  type AssetConflict, type ConflictDecision, type AssignmentAnalysis } from "./organization-conflicts.js";
+import { collectOrganizationMovePreview, type OrganizationMovePreview, type OrganizationMovePreviewBlocker } from "./organization-move-preview.js";
 
 export type OrganizationPreviewComparison = {
   previews: OrganizationMovePreview[];
   assetCount: number;
   assignmentCount: number;
   conflicts: AssetConflict[];
+  comparisonId: string;
 };
+
+export type OrganizationComparisonResolution = AssignmentAnalysis & {
+  decisions: ConflictDecision[];
+  fileCount: number;
+  requiredBytes: string;
+  blockers: Array<{ assetId: string; stepId: string; targetPath: string; reasons: OrganizationMovePreviewBlocker[] }>;
+};
+
+export function resolveOrganizationPreviewComparison(
+  comparison: OrganizationPreviewComparison, expectedComparisonId: string, decisions: readonly ConflictDecision[]
+): OrganizationComparisonResolution {
+  if (comparison.comparisonId !== expectedComparisonId) {
+    throw Object.assign(new Error("Mehralbum-Stand hat sich geändert; neu vergleichen und Entscheidungen erneut treffen"), { statusCode: 409 });
+  }
+  const assignments = comparison.previews.flatMap((preview) => preview.assets.map((asset) => {
+    const original = asset.files.find((file) => file.kind === "original");
+    if (!original) throw new Error("Originaldatei fehlt im geprüften Vorschau-Stand");
+    return { assetId: asset.assetId, albumId: preview.albumId, targetId: posix.dirname(original.targetPath) };
+  }));
+  let analysis: AssignmentAnalysis;
+  try { analysis = analyzeAssetAssignments(assignments, decisions); }
+  catch (cause) {
+    throw Object.assign(new Error(cause instanceof Error ? cause.message : "Ungültige globale Zielentscheidungen", { cause }), { statusCode: 400 });
+  }
+  const moves = new Map(analysis.moves.map((move) => [move.assetId, move]));
+  const skipped = new Set(analysis.skipped);
+  const assets = comparison.previews.flatMap((preview) => preview.assets);
+  for (const asset of assets) {
+    if (asset.livePhotoVideoId) {
+      const counterpart = assets.find((pair) => pair.assetId === asset.livePhotoVideoId);
+      if (!counterpart) throw new Error("Live-Photo-Gegenstück fehlt im geprüften Vergleich");
+      const first = moves.get(asset.assetId);
+      const second = moves.get(counterpart.assetId);
+      if (skipped.has(asset.assetId) !== skipped.has(counterpart.assetId) ||
+          first && second && first.targetId !== second.targetId) {
+        throw Object.assign(new Error("Live-Photo-Paare benötigen gemeinsam dasselbe Ziel oder eine gemeinsame Überspringen-Entscheidung"),
+          { statusCode: 400 });
+      }
+    }
+  }
+  const files = analysis.moves.flatMap((move) => {
+    const candidates = assets.filter((asset) => asset.assetId === move.assetId &&
+      asset.files.some((file) => file.kind === "original" && posix.dirname(file.targetPath) === move.targetId));
+    const selected = candidates[0];
+    if (!selected) throw new Error("Gewähltes Ziel fehlt in der geprüften Quellevidenz");
+    return selected.files.map((file) => ({
+      ...file, assetId: move.assetId,
+      blockers: [...new Set(candidates.flatMap((asset) => asset.files.filter((candidate) => candidate.stepId === file.stepId)
+        .flatMap((candidate) => candidate.blockers.filter((reason) => reason !== "target_name_collision"))))]
+    }));
+  });
+  const collisions = findPlannedFileTargetCollisions(files.map((file) => ({
+    assetId: file.assetId, stepId: file.stepId, targetDirectoryId: posix.dirname(file.targetPath), name: posix.basename(file.targetPath)
+  })));
+  const collided = new Set(collisions.flatMap((collision) => collision.files.map((file) => file.stepId)));
+  const blockers = files.flatMap((file) => {
+    const reasons: OrganizationMovePreviewBlocker[] = [...file.blockers];
+    if (collided.has(file.stepId)) reasons.push("target_name_collision");
+    return reasons.length ? [{ assetId: file.assetId, stepId: file.stepId, targetPath: file.targetPath, reasons: reasons.sort() }] : [];
+  });
+  return { ...analysis, decisions: structuredClone([...decisions]).sort((a, b) => a.assetId.localeCompare(b.assetId)),
+    fileCount: files.length, requiredBytes: files.reduce((total, file) => total + BigInt(file.size), 0n).toString(), blockers };
+}
 
 export async function collectOrganizationPreviewComparison(
   config: AppConfig, postgres: OrganizationPostgresConfig, apiKey: string, version: string,
@@ -72,6 +138,8 @@ export async function collectOrganizationPreviewComparison(
     previews: fresh.sort((a, b) => a.albumId.localeCompare(b.albumId)),
     assetCount: sourceEvidence.size,
     assignmentCount: analysis.moves.length + analysis.conflicts.reduce((total, conflict) => total + conflict.targets.length, 0),
-    conflicts: analysis.conflicts
+    conflicts: analysis.conflicts,
+    comparisonId: createHash("sha256").update(JSON.stringify(stable.map(({ albumId, revision }) => ({ albumId, revision }))
+      .sort((a, b) => a.albumId.localeCompare(b.albumId)))).digest("hex")
   };
 }

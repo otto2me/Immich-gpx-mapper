@@ -275,11 +275,27 @@ Gleiche Assets am selben Immich-Ziel werden dedupliziert; verschiedene
 Ziele desselben Assets werden mit den betroffenen Alben als Konflikt
 angezeigt. Alle Assets zählen mit, auch einzeln übersprungene: lokale
 Überspringen-Entscheidungen sind keine globale Konfliktauflösung.
-Der Vergleich speichert keinen Gesamtplan. Auch null Zielkonflikte
-bestätigen weder globale Dateinamenskollisionen noch Gesamtkapazität
-oder Ausführungsgates.
-Mehralbum-Zielentscheidungen und eine
-ausführbare Gesamtplanung fehlen weiterhin; es gibt keinen Move-Start.
+Für jeden Zielkonflikt kann ein angebotenes Ziel ausdrücklich gewählt
+oder das ganze Asset samt Sidecars global übersprungen werden.
+Standard ist **Ungelöst lassen**, keine automatische Zielwahl.
+Live-Photo-Paare werden gemeinsam behandelt. **Globale Entscheidungen
+lesend erneut prüfen** liest alle Quellen und Ziele erneut; geänderte
+Vorschau-Versionen oder eine abweichende Vergleichskennung werden abgewiesen.
+Die Antwort zeigt aufgelöste Zuordnungen, verbleibende Konflikte,
+deduplizierte Dateizahl, konservativen Kopierbedarf und Dateiblocker.
+Dateinamenskollisionen werden für die aufgelösten aktiven Zuordnungen
+neu berechnet; belegte Ziele und Library-Blocker bleiben erhalten.
+Ungelöste Assets sind nicht in diesen Dateizählern enthalten und verhindern
+eine vollständige Planung. Alle Assets global übersprungen ergibt keinen
+Move-Plan.
+
+Globale Entscheidungen sind vorerst **flüchtig**, nicht dauerhaft
+gespeichert: Neuladen, Auswahlwechsel oder eine neue Vergleichsprüfung
+verwirft sie. Gespeicherte Einzelalbumvorschauen bleiben unverändert;
+der Vergleich speichert keinen Gesamtplan.
+Dateisystem-Aliasprüfung zwischen Alben, Gesamtkapazität und eine
+ausführbare, dauerhaft versionierte Gesamtplanung fehlen weiterhin.
+Auch null Konflikte und null Dateiblocker sind keine Move-Freigabe.
 
 Die Admin-Einstellungen enthalten bereits das Vorschau-Limit: Standardmäßig
 50 GB, einstellbar von 1 bis 200 GB. Das Limit umfasst Originale und Sidecars
