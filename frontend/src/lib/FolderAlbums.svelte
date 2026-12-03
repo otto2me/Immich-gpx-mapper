@@ -54,7 +54,7 @@
     listing = null; browsing = false; folderError = "";
     ready = false; loading = true; error = ""; notice = "";
     try {
-      const [profiles, allowed] = await Promise.all([api.organizationCreatorProfiles(), api.organizationFolderRoots()]);
+      const [profiles, allowed] = await Promise.all([api.organizationCreatorProfiles(), api.organizationCreatorRoots()]);
       if (revision !== loadRevision) return;
       saved = profiles; roots = allowed; dirty = false; edit(); ready = true;
     } catch (reason) { if (revision === loadRevision) error = message(reason); }
@@ -75,7 +75,7 @@
     const revision = ++browseRevision;
     browsing = true; folderError = ""; listing = null;
     try {
-      const result = await api.organizationFolders(rootId, segments);
+      const result = await api.organizationCreatorFolders(rootId, segments);
       if (revision === browseRevision) listing = result;
     } catch (reason) { if (revision === browseRevision) folderError = message(reason); }
     finally { if (revision === browseRevision) browsing = false; }
@@ -178,16 +178,23 @@
 
 <svelte:window onbeforeunload={(event) => { if (dirty || busy) event.preventDefault(); }} />
 <section class="creator" aria-labelledby="folder-albums-title">
-  <h1 id="folder-albums-title">Ordner zu Alben</h1>
-  <p>Eigenständiger Adminbereich ohne geöffnetes Album. Hier werden persönliche Konfigurationsprofile vorbereitet – keine neuen Dateien verschoben und keine Immich-Alben verändert.</p>
+  <p class="eyebrow">Adminbereich</p>
+  <h1 id="folder-albums-title">Folder Album Creator</h1>
+  <p>Wähle vorhandene Ordner und lege fest, wie daraus Immich-Alben benannt werden sollen.
+    Speichere die Einstellungen als Profil und prüfe anschließend die Vorschau.</p>
   <div class="warning" role="note">
-    <strong>Konfiguration und rein lesende Vorschau – keine Ausführung</strong>
-    <p>Vorgesehen: Creator 2.0.3 mit immichpy 9.2.4, zunächst CREATE. Dessen Dry-Run schützt CREATE nicht.
+    <strong>Aktuell nur Konfiguration und Vorschau</strong>
+    <p>Es werden noch keine Immich-Alben angelegt oder geändert und keine Dateien verschoben.</p>
+  </div>
+  <details class="technical">
+    <summary>Hinweise zur geplanten Ausführung</summary>
+    <p>Das Mapper-Docker-Image enthält die Laufzeit für Creator 2.0.3 mit immichpy 9.2.4.
+      Ein Aufruf ist noch nicht angebunden. Dessen Dry-Run schützt CREATE nicht.
       Die Vorschau wird deshalb separat im Mapper berechnet, ohne das Skript auszuführen.
       Profil speichern ist weder Vorschau noch Freigabe. CLEANUP, DELETE_ALL und synchronisierendes Entfernen sind nicht verfügbar.</p>
     <p>Vor einem Lauf müssen persönliche Immich-Rechte, kompatible Version, Quellzuordnung, Auswahlkonflikte und Operationssperre erneut geprüft werden.
       Ein Profil enthält keine API-Keys, Passwörter oder ausführbaren Befehle.</p>
-  </div>
+  </details>
   <section aria-label="Organisationssperre">
     {#if operationLoading}<p role="status">Operationsregister wird geprüft ...</p>
     {:else if operationError}<p class="error" role="alert">{operationError} Die Vorschau bleibt bis zur erfolgreichen Prüfung gesperrt.</p>
@@ -202,6 +209,8 @@
   {#if loading}<p role="status">Creator-Konfiguration wird geladen ...</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
+  <h2>1. Profil auswählen oder erstellen</h2>
+  <p>Profile sind persönlich und speichern die Ordnerauswahl und Albumbenennung.</p>
   <div class="actions">
     <button type="button" disabled={busy || loading} onclick={load}>Profile erneut laden</button>
     <button type="button" disabled={!ready || busy} onclick={() => edit()}>Neues Profil</button>
@@ -217,12 +226,12 @@
       <fieldset disabled={busy}>
         <legend>{editingId ? "Profil bearbeiten" : "Neues Profil konfigurieren"}{dirty ? " – ungespeichert" : ""}</legend>
         <label>Profilname<input required maxlength="80" bind:value={name} oninput={edited} /></label>
-        <h2>Quellordner</h2>
-        <p>Nur vorhandene, freigegebene Ordner auswählen. Unterschiedliche Roots können dieselben NAS-Dateien bezeichnen; physische Überschneidungen sind hier noch nicht geprüft.</p>
+        <h2>2. Quellordner auswählen</h2>
+        <p>Wähle einen Importpfad deiner Immich-Bibliotheken und darin einen bereits indexierten Ordner. Dafür sind keine zusätzlichen Mounts im Mapper nötig. Leere oder noch nicht indexierte Ordner werden nicht angezeigt.</p>
         <div class="actions" aria-label="Freigegebene Quellroots">
           {#each roots as root (root.id)}<button type="button" disabled={browsing} onclick={() => browse(root.id, [])}>{root.label}</button>{/each}
         </div>
-        {#if !roots.length}<p>Keine Ordnerfreigaben konfiguriert. Eine serverseitige Root-Konfiguration ist erforderlich.</p>{/if}
+        {#if !roots.length}<p>Keine eigenen externen Immich-Bibliothekspfade gefunden.</p>{/if}
         {#if browsing}<p role="status">Ordner werden gelesen ...</p>{/if}
         {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
         {#if listing}
@@ -243,7 +252,7 @@
           {/each}
         </ul>
         {#if unavailable}<p class="error" role="alert">Mindestens eine Root ist nicht mehr freigegeben. Vor dem Speichern entfernen oder neu auswählen.</p>{/if}
-        <h2>Albumbenennung und Auswahl</h2>
+        <h2>3. Albumbenennung und Auswahl</h2>
         <label>Albumebenen<input required bind:value={levels} oninput={edited} aria-describedby="creator-level-help" /></label>
         <p id="creator-level-help">ALBUM_LEVELS gemäß Creator 2.0.3: -1 für den untersten Ordnernamen; eine positive Zahl ist die Anzahl der ersten Ebenen; zwei Zahlen sind Start,Ende eines zusammenhängenden Bereichs (1 bis 64). Beispiel für Jahr / Reise / Tag: 2 → Jahr Reise, 2,3 → Reise Tag. Keine frei wählbare Ebenenliste. Dateien direkt im ausgewählten Quellordner bilden kein Album.</p>
         <label>Trennzeichen<input required maxlength="16" bind:value={separator} oninput={edited} /></label>
@@ -255,19 +264,15 @@
         </div>
       </fieldset>
     </form>
-    <details>
-      <summary>Profil importieren / exportieren</summary>
-      <p>Nur JSON-Konfiguration ohne Secrets. Import wird als ungespeicherte Kopie geladen und erneut validiert.</p>
-      <label>Profil-JSON<textarea rows="10" maxlength={128 * 1024} bind:value={transfer} disabled={busy}></textarea></label>
-      <div class="actions">
-        <button type="button" disabled={busy} onclick={exportProfile}>Aktuelles Profil als JSON anzeigen</button>
-        <button type="button" disabled={busy || !transfer.trim()} onclick={importProfile}>JSON als Kopie übernehmen</button>
-      </div>
-    </details>
     <section aria-labelledby="creator-preview-title">
-      <h2 id="creator-preview-title">CREATE-Vorschau</h2>
-      <p>Nur gespeichertes, unverändertes Profil. Für Albumzuordnungen werden ausschließlich eigene, bereits indexierte Timeline-Assets berücksichtigt. Die API kann auch Partnerassets liefern; diese werden nicht zugeordnet. Archivassets dienen ausschließlich der Erkennung von Live-Photo-Videos. Nicht indexierte Dateien, Filter/Regex und .albumprops werden nicht ausgewertet. Höchstens 1000 sichtbare Timeline-/Archivassets im gesamten API-Bestand (nicht nur im ausgewählten Ordner), 1000 bestehende Zielalbum-Zuordnungen und 120 Sekunden; bei Überschreitung kein Teilergebnis.</p>
-      <p>Diese Momentaufnahme ist keine Lauf-Freigabe und kein atomarer Immich-Snapshot. Dateiinhalte, vollständige NAS-ACLs und physische Überschneidungen verschiedener Rootpfade werden nicht nachgewiesen. Es gibt keine automatische Zusammenführung mehrdeutiger Albumzuordnungen.</p>
+      <h2 id="creator-preview-title">4. Vorschau prüfen</h2>
+      <p>Die Vorschau zeigt geplante Albumzuordnungen und Konflikte für eigene, bereits in Immich
+        indexierte Dateien. Sie verändert keine Alben.</p>
+      <details class="technical">
+        <summary>Umfang und Grenzen der Vorschau</summary>
+        <p>Nur gespeichertes, unverändertes Profil. Für Albumzuordnungen werden ausschließlich eigene, bereits indexierte Timeline-Assets berücksichtigt. Die API kann auch Partnerassets liefern; diese werden nicht zugeordnet. Archivassets dienen ausschließlich der Erkennung von Live-Photo-Videos. Nicht indexierte Dateien, Filter/Regex und .albumprops werden nicht ausgewertet. Höchstens 1000 sichtbare Timeline-/Archivassets im gesamten API-Bestand (nicht nur im ausgewählten Ordner), 1000 bestehende Zielalbum-Zuordnungen und 120 Sekunden; bei Überschreitung kein Teilergebnis.</p>
+        <p>Diese Momentaufnahme ist keine Lauf-Freigabe und kein atomarer Immich-Snapshot. Dateiinhalte, vollständige NAS-ACLs und physische Überschneidungen verschiedener Rootpfade werden nicht nachgewiesen. Es gibt keine automatische Zusammenführung mehrdeutiger Albumzuordnungen.</p>
+      </details>
       <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable || operationLoading || !!operationError || !!operation} onclick={previewProfile}>{busy ? "Prüfung läuft ..." : "Rein lesende Vorschau berechnen"}</button>
       {#if dirty}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
       {#if preview}
@@ -286,12 +291,25 @@
         <p>Vorschau-ID: <code>{preview.previewId}</code>. Bei Profil-, Bestands- oder Rechteänderungen erneut prüfen. Live-Ausführung bleibt gesperrt.</p>
       {/if}
     </section>
+    <details class="technical">
+      <summary>Profil importieren / exportieren</summary>
+      <p>Nur JSON-Konfiguration ohne Secrets. Import wird als ungespeicherte Kopie geladen und erneut validiert.</p>
+      <label>Profil-JSON<textarea rows="10" maxlength={128 * 1024} bind:value={transfer} disabled={busy}></textarea></label>
+      <div class="actions">
+        <button type="button" disabled={busy} onclick={exportProfile}>Aktuelles Profil als JSON anzeigen</button>
+        <button type="button" disabled={busy || !transfer.trim()} onclick={importProfile}>JSON als Kopie übernehmen</button>
+      </div>
+    </details>
   {/if}
 </section>
 
 <style>
-  .creator { max-width: 950px; margin: 2rem auto; overflow-wrap: anywhere; }
+  .creator { max-width: 950px; margin: 1.5rem auto 2rem; overflow-wrap: anywhere; }
+  .eyebrow { color: #64856b; font-size: .8rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
   .warning { background: #fff7e6; border: 1px solid #d6aa54; border-radius: 12px; padding: 1rem; margin: 1rem 0; }
+  .warning p { margin-bottom: 0; }
+  .technical { margin: 1rem 0; }
+  summary { cursor: pointer; font-weight: 600; }
   .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }
   fieldset { display: grid; gap: .8rem; min-width: 0; border: 1px solid #ced8d3; border-radius: 12px; padding: 1rem; }
   label { display: grid; gap: .4rem; }

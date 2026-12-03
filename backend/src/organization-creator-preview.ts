@@ -8,6 +8,7 @@ import { parseOrganizationCreatorProfiles, type OrganizationCreatorProfile } fro
 import { inspectOrganizationPreviewFolder } from "./organization-folders.js";
 import { compareOrganizationDirectoryIdentities } from "./organization-directory-identity.js";
 import { isCanonicalOrganizationAbsolutePath, resolveOrganizationTargetPaths } from "./organization-source-paths.js";
+import { collectCreatorLibraryRoots } from "./organization-creator-folders.js";
 
 type CreatorAsset = OrganizationAssetMetadata & { visibility: "timeline" | "archive"; type: "IMAGE" | "VIDEO" };
 type CreatorAlbum = { id: string; name: string; ownerId: string; updatedAt: string; assetCount: number };
@@ -28,6 +29,13 @@ export type OrganizationCreatorPreview = {
   missingWritePermissions: string[];
   albums: Array<{ name: string; action: "create" | "append" | "conflict"; assetCount: number; addCount: number | null;
     existingAssetCount: number | null; conflicts: CreatorAlbumConflict[] }>;
+};
+export type OrganizationCreatorExecutionPlan = {
+  previewId: string;
+  profileId: string;
+  profileRevision: string;
+  ownerId: string;
+  albums: Array<{ name: string; albumId: string | null; beforeAssetIds: string[]; addAssetIds: string[] }>;
 };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const date = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
@@ -119,28 +127,37 @@ async function libraries(config: AppConfig, key: string, signal: AbortSignal): P
   }).sort((a, b) => compare(a.id, b.id));
 }
 
-export async function collectOrganizationCreatorPreview(
+async function collectOrganizationCreatorPreviewEvidence(
   config: AppConfig, apiKey: string, profileInput: OrganizationCreatorProfile, profileRevision: string, signal: AbortSignal,
   inspectFolder = inspectOrganizationPreviewFolder
-): Promise<OrganizationCreatorPreview> {
+): Promise<{ preview: OrganizationCreatorPreview; ownerId: string; albums: OrganizationCreatorExecutionPlan["albums"] }> {
   const profile = parseOrganizationCreatorProfiles([profileInput])[0];
   if (!/^[0-9a-f]{64}$/.test(profileRevision)) fail("Ungültige Creator-Profilrevision", 400);
   organizationCreatorAlbumName([], profile.albumLevels, profile.albumSeparator);
-  if (!config.organizationRoots.length || !config.organizationSourceMappings.length) fail("Quellroots und Immich-Quellpfadzuordnungen für Creator-Vorschau fehlen", 503);
-  if (profile.roots.some((root) => !config.organizationRoots.some((allowed) => allowed.id === root.rootId))) {
-    fail("Creator-Profil enthält eine nicht mehr freigegebene Root", 409);
-  }
-  // Resolve a synthetic leaf through the same bijective mapping used by move targets; no file is created.
-  const prefixes = resolveOrganizationTargetPaths(config.organizationRoots, config.organizationSourceMappings,
-    profile.roots.map((root) => ({ ...root, name: "__creator_mapping_probe__" }))).map((path) => posix.dirname(path));
+  const needsLibraryRoots = profile.roots.some((root) => !config.organizationRoots.some((allowed) => allowed.id === root.rootId));
+  const libraryRoots = needsLibraryRoots ? await collectCreatorLibraryRoots(config, apiKey, signal) : [];
+  const prefixes = profile.roots.map((root) => {
+    if (config.organizationRoots.some((allowed) => allowed.id === root.rootId)) {
+      if (!config.organizationSourceMappings.length) fail("Quellpfadzuordnungen für Creator-Vorschau fehlen", 503);
+      return posix.dirname(resolveOrganizationTargetPaths(config.organizationRoots, config.organizationSourceMappings,
+        [{ ...root, name: "__creator_mapping_probe__" }])[0]);
+    }
+    const library = libraryRoots.find((candidate) => candidate.id === root.rootId);
+    if (!library) fail("Creator-Profil enthält eine nicht mehr verfügbare Immich-Bibliothek", 409);
+    return [library.path, ...root.segments].join("/");
+  });
   if (prefixes.some((path, i) => prefixes.some((other, j) => i !== j && (path === other || inside(path, other))))) {
     fail("Creator-Quellzuordnungen überlappen; Auswahl auflösen", 409);
   }
-  const folders: Awaited<ReturnType<typeof inspectOrganizationPreviewFolder>>[] = [];
+  const folders: Array<Awaited<ReturnType<typeof inspectOrganizationPreviewFolder>> | null> = [];
   for (const root of profile.roots) {
     signal.throwIfAborted();
+    if (!config.organizationRoots.some((allowed) => allowed.id === root.rootId)) {
+      folders.push(null);
+      continue;
+    }
     const folder = await inspectFolder(config.organizationRoots, root.rootId, root.segments);
-    if (folders.some((previous) => compareOrganizationDirectoryIdentities(previous.identity, folder.identity) === "matching_identity")) {
+    if (folders.some((previous) => previous && compareOrganizationDirectoryIdentities(previous.identity, folder.identity) === "matching_identity")) {
       fail("Creator-Quellordner bezeichnen dieselbe Dateisystemidentität", 409);
     }
     folders.push(folder);
@@ -191,6 +208,7 @@ export async function collectOrganizationCreatorPreview(
     groups.set(normalized, group);
   }
   const planned: OrganizationCreatorPreview["albums"] = [], snapshots = [];
+  const executionAlbums: OrganizationCreatorExecutionPlan["albums"] = [];
   let existingTotal = 0;
   for (const [normalized, group] of [...groups].sort(([a], [b]) => compare(a, b))) {
     const matches = knownAlbums.filter((album) => album.name.normalize("NFC") === normalized);
@@ -200,6 +218,7 @@ export async function collectOrganizationCreatorPreview(
     if (matches.length > 1) conflicts.push("ambiguous_existing_album");
     if (matches.some((album) => album.ownerId !== ownerId)) conflicts.push("foreign_album");
     let addCount: number | null = group.ids.length, existingAssetCount: number | null = 0;
+    let existingAlbumId: string | null = null, beforeAssetIds: string[] = [], addAssetIds = [...group.ids];
     if (matches.length === 1 && !conflicts.length) {
       const match = matches[0];
       existingTotal += match.assetCount;
@@ -208,10 +227,15 @@ export async function collectOrganizationCreatorPreview(
       if (snapshot.updatedAt !== match.updatedAt || snapshot.assetIds.length !== match.assetCount) fail("Zielalbum wurde während der Creator-Vorschau geändert", 409);
       snapshots.push(snapshot);
       existingAssetCount = snapshot.assetIds.length;
+      existingAlbumId = match.id;
+      beforeAssetIds = [...snapshot.assetIds];
       const ids = new Set(snapshot.assetIds);
-      addCount = group.ids.filter((id) => !ids.has(id)).length;
+      addAssetIds = group.ids.filter((id) => !ids.has(id));
+      addCount = addAssetIds.length;
     }
     if (conflicts.length) { addCount = null; existingAssetCount = null; }
+    else executionAlbums.push({ name: group.name, albumId: existingAlbumId,
+      beforeAssetIds: beforeAssetIds.sort(compare), addAssetIds: addAssetIds.sort(compare) });
     planned.push({ name: group.name, action: conflicts.length ? "conflict" : matches.length ? "append" : "create",
       assetCount: group.ids.length, addCount, existingAssetCount, conflicts });
   }
@@ -230,16 +254,47 @@ export async function collectOrganizationCreatorPreview(
   stable(knownAlbums, await albums(config, apiKey, signal));
   stable(knownLibraries, await libraries(config, apiKey, signal));
   for (const [index, root] of profile.roots.entries()) {
+    const before = folders[index];
+    if (!before) continue;
     const after = await inspectFolder(config.organizationRoots, root.rootId, root.segments);
-    if (compareOrganizationDirectoryIdentities(folders[index].identity, after.identity) !== "matching_identity" ||
-        folders[index].identity.mountId !== after.identity.mountId) fail("Creator-Quellordner wurde während der Vorschau ersetzt", 409);
+    if (compareOrganizationDirectoryIdentities(before.identity, after.identity) !== "matching_identity" ||
+        before.identity.mountId !== after.identity.mountId) fail("Creator-Quellordner wurde während der Vorschau ersetzt", 409);
   }
+  if (needsLibraryRoots) stable(libraryRoots, await collectCreatorLibraryRoots(config, apiKey, signal));
   signal.throwIfAborted();
   const previewId = createHash("sha256").update(JSON.stringify({ profile, profileRevision, ownerId, timeline, archive, candidateAssets,
-    knownAlbums, knownLibraries, snapshots, planned, folders: folders.map((f) => ({
+    knownAlbums, knownLibraries, snapshots, planned, folders: folders.map((f, index) => f ? ({
       device: f.identity.device.toString(), inode: f.identity.inode.toString(), mountId: f.identity.mountId
-    })) })).digest("hex");
-  return { schemaVersion: 1, mode: "CREATE", executionAllowed: false, profileId: profile.id, profileRevision, previewId,
-    immichVersion: supportedOrganizationImmichVersion, checkedAt: new Date().toISOString(), scannedAssetCount: timeline.length + archive.length,
-    selectedAssetCount, skipped, missingWritePermissions: missing(["album.create", "albumAsset.create"]), albums: planned };
+    }) : { immichPrefix: prefixes[index] }) })).digest("hex");
+  return {
+    preview: { schemaVersion: 1, mode: "CREATE", executionAllowed: false, profileId: profile.id, profileRevision, previewId,
+      immichVersion: supportedOrganizationImmichVersion, checkedAt: new Date().toISOString(), scannedAssetCount: timeline.length + archive.length,
+      selectedAssetCount, skipped, missingWritePermissions: missing(["album.create", "albumAsset.create"]), albums: planned },
+    ownerId, albums: executionAlbums
+  };
+}
+
+export async function collectOrganizationCreatorPreview(
+  config: AppConfig, apiKey: string, profileInput: OrganizationCreatorProfile, profileRevision: string, signal: AbortSignal,
+  inspectFolder = inspectOrganizationPreviewFolder
+): Promise<OrganizationCreatorPreview> {
+  return (await collectOrganizationCreatorPreviewEvidence(config, apiKey, profileInput, profileRevision, signal, inspectFolder)).preview;
+}
+
+/** Internal candidate only; this does not verify or authorize upstream selection or writes. */
+export async function collectOrganizationCreatorExecutionPlan(
+  config: AppConfig, apiKey: string, profileInput: OrganizationCreatorProfile, profileRevision: string,
+  expectedPreviewId: string, signal: AbortSignal, inspectFolder = inspectOrganizationPreviewFolder
+): Promise<OrganizationCreatorExecutionPlan> {
+  if (!/^[0-9a-f]{64}$/.test(expectedPreviewId)) fail("Ungültige Creator-Vorschauversion", 400);
+  const evidence = await collectOrganizationCreatorPreviewEvidence(config, apiKey, profileInput, profileRevision, signal, inspectFolder);
+  if (evidence.preview.previewId !== expectedPreviewId) fail("Creator-Vorschau ist veraltet; erneut prüfen", 409);
+  if (evidence.preview.missingWritePermissions.length) fail("Immich-Schreibberechtigungen für Creator fehlen", 403);
+  if (evidence.preview.albums.some((album) => album.conflicts.length)) fail("Creator-Vorschau enthält ungelöste Konflikte", 409);
+  if (!evidence.albums.length || evidence.albums.length > 100) fail("Creator-Ausführungsplan benötigt 1 bis 100 Albumziele", 409);
+  if (evidence.albums.some((album) => album.beforeAssetIds.length + album.addAssetIds.length > 1000)) {
+    fail("Creator-Ausführungsplan überschreitet die Albumgrößengrenze", 409);
+  }
+  return { previewId: evidence.preview.previewId, profileId: evidence.preview.profileId,
+    profileRevision: evidence.preview.profileRevision, ownerId: evidence.ownerId, albums: evidence.albums };
 }

@@ -430,8 +430,9 @@ zusammen; die spätere Vorschau muss bei Überschreitung vollständig abbrechen.
 
 ## Einstellungen und ZIP-Sicherungen
 
-Administratoren erreichen **Ordner zu Alben konfigurieren** direkt auf der
-Albumübersicht, ohne ein Album zu öffnen. Der separate Bereich verwaltet
+Administratoren erreichen **Folder Album Creator öffnen** direkt auf der
+Albumübersicht, ohne ein Album zu öffnen. Der separate Bereich führt durch
+Profilauswahl, Quellordner, Albumbenennung und lesende Vorschau und verwaltet
 persönliche, verschlüsselt gespeicherte Profile: freigegebene Quellordner,
 Albumebenen, Trennzeichen und Berücksichtigung bereits zugeordneter Assets.
 Profile lassen sich als validiertes JSON ohne Zugangsdaten übertragen; ein
@@ -439,6 +440,15 @@ Import ist zunächst eine ungespeicherte Kopie. Gleichzeitige Änderungen werden
 über Profilrevisionen erkannt. Die Profile sind Bestandteil der bestehenden
 Mapper-ZIP-Sicherung. **Speichern ist keine Vorschau oder Ausführung:**
 Immich-Alben und Dateien bleiben unverändert.
+
+Für die Ordnerauswahl können die Importpfade der eigenen externen
+Immich-Bibliotheken verwendet werden. Unterordner werden aus den in Immich
+indexierten Timeline- und Archiv-Assets ermittelt; dafür braucht der Mapper
+keinen zusätzlichen Foto-Mount und keine Quellpfadzuordnung. Leere und noch
+nicht indexierte Ordner sind dort nicht sichtbar. Der Ordnerbrowser prüft
+höchstens 100.000 sichtbare Assets und 1.000 Unterordner pro Verzeichnis;
+bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
+Mapper-Roots bleiben für bestehende Profile verfügbar.
 
 Für ein gespeichertes, unverändertes Profil kann die **rein lesende
 CREATE-Vorschau** ausdrücklich berechnet werden. Sie zeigt neue und bestehende
@@ -456,6 +466,13 @@ vollständig ab. Partnerassets werden nie einem Album zugeordnet. Archivassets
 dienen nur zur Live-Photo-Videoerkennung.
 **Die Vorschau ist keine Ausführungsfreigabe.** Erweiterte Filter, Regex,
 `.albumprops` und Live-Läufe fehlen weiterhin.
+
+Das Mapper-Docker-Image enthält bereits den originalen Creator 2.0.3 und
+seine Python-Laufzeit aus einem unveränderlich gepinnten Upstream-Image.
+Der Creator ist noch nicht an die Anwendung angeschlossen und wird durch
+Vorschau oder Profilspeicherung nicht gestartet. Seine Dateiauswahl weicht
+von der Mapper-Vorschau ab; vor einer Live-Freigabe müssen Auswahl,
+Ausführungsgrenzen und Wiederherstellung geprüft und verbunden werden.
 
 Der Creator-Bereich zeigt zusätzlich die globale Organisationssperre und,
 falls vorhanden, den dauerhaften CREATE-Journalstatus. Ungelöste Vorgänge

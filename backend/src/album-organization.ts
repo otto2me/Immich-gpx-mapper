@@ -24,8 +24,9 @@ import { refreshOrganizationSourceExclusions } from "./organization-source-exclu
 import type { ConflictDecision } from "./organization-conflicts.js";
 import { organizationPlanId, isOrganizationGlobalDecision, readOrganizationPlan, saveOrganizationPlan,
   deleteOrganizationPlan } from "./organization-plan-store.js";
-import { readOrganizationCreatorProfiles, saveOrganizationCreatorProfiles } from "./organization-creator-profiles.js";
+import { parseOrganizationCreatorProfiles, readOrganizationCreatorProfiles, saveOrganizationCreatorProfiles } from "./organization-creator-profiles.js";
 import { collectOrganizationCreatorPreview } from "./organization-creator-preview.js";
+import { collectCreatorLibraryRoots, listCreatorLibraryFolders } from "./organization-creator-folders.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -131,7 +132,71 @@ export function registerAlbumOrganizationRoutes(
     const user = getSession(request);
     if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
     if (operations.unresolved()) return reply.code(423).send({ message: "Ungelöster Organisationsvorgang sperrt Profiländerungen" });
-    return saveOrganizationCreatorProfiles(database, encryptionKey, user.id, request.body, config.organizationRoots);
+    const body = request.body;
+    const profiles = body && typeof body === "object" && "profiles" in body
+      ? parseOrganizationCreatorProfiles(body.profiles) : [];
+    let roots = config.organizationRoots;
+    if (profiles.some((profile) => profile.roots.some((root) => !roots.some((allowed) => allowed.id === root.rootId)))) {
+      const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+      if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+      const libraries = await withOrganizationReadDeadline((signal) => collectCreatorLibraryRoots(config, apiKey, signal));
+      const denied = requireAdmin(database, request, reply);
+      if (denied) return denied;
+      if (getImmichApiKey(database, user.id, encryptionKey) !== apiKey || getSession(request)?.role !== "admin" || operations.unresolved()) {
+        return reply.code(409).send({ message: "Voraussetzungen wurden geändert; erneut prüfen" });
+      }
+      roots = [...roots, ...libraries.map(({ id, label, path }) => ({ id, label, path }))];
+    }
+    return saveOrganizationCreatorProfiles(database, encryptionKey, user.id, body, roots);
+  });
+  app.get("/api/admin/album-organization/creator-roots", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) {
+      if (config.organizationRoots.length) return { roots: config.organizationRoots.map(({ id, label }) => ({ id, label })) };
+      return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    }
+    const libraries = await withOrganizationReadDeadline((signal) => collectCreatorLibraryRoots(config, apiKey, signal));
+    const denied = requireAdmin(database, request, reply);
+    if (denied) return denied;
+    if (getImmichApiKey(database, user.id, encryptionKey) !== apiKey || getSession(request)?.role !== "admin") {
+      return reply.code(409).send({ message: "Voraussetzungen wurden geändert; erneut prüfen" });
+    }
+    const roots = [...config.organizationRoots.map(({ id, label }) => ({ id, label })),
+      ...libraries.map(({ id, label }) => ({ id, label }))];
+    if (roots.length > 32 || new Set(roots.map((root) => root.id)).size !== roots.length) {
+      return reply.code(409).send({ message: "Creator-Ordnerroots sind mehrdeutig oder überschreiten die Grenze" });
+    }
+    return { roots };
+  });
+  app.get<{ Querystring: { rootId?: string; segments?: string } }>("/api/admin/album-organization/creator-folders", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    const segments = parseFolderSegments(request.query.segments);
+    if (config.organizationRoots.some((root) => root.id === request.query.rootId)) {
+      return listOrganizationFolders(config.organizationRoots, request.query.rootId, segments);
+    }
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const result = await withOrganizationReadDeadline(async (signal) => {
+      const roots = await collectCreatorLibraryRoots(config, apiKey, signal);
+      const root = roots.find((item) => item.id === request.query.rootId);
+      if (!root) throw Object.assign(new Error("Immich-Bibliothekspfad nicht gefunden"), { statusCode: 404 });
+      return listCreatorLibraryFolders(config, apiKey, root, segments, signal);
+    });
+    const denied = requireAdmin(database, request, reply);
+    if (denied) return denied;
+    if (getImmichApiKey(database, user.id, encryptionKey) !== apiKey || getSession(request)?.role !== "admin") {
+      return reply.code(409).send({ message: "Voraussetzungen wurden geändert; erneut prüfen" });
+    }
+    return result;
   });
   app.get("/api/admin/album-organization/folder-roots", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },

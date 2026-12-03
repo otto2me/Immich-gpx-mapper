@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import Fastify from "fastify";
-import { collectOrganizationCreatorPreview, organizationCreatorAlbumName } from "../dist/organization-creator-preview.js";
+import { collectOrganizationCreatorPreview, collectOrganizationCreatorExecutionPlan, organizationCreatorAlbumName } from "../dist/organization-creator-preview.js";
+import { collectCreatorLibraryRoots, listCreatorLibraryFolders } from "../dist/organization-creator-folders.js";
+import { normalizeOrganizationCreatorIntent } from "../dist/organization-creator-journal.js";
 import { parseOrganizationCreatorPreview } from "../../frontend/src/lib/api.ts";
 import { openDatabase } from "../dist/database.js";
 import { registerAlbumOrganizationRoutes } from "../dist/album-organization.js";
@@ -68,6 +70,87 @@ const collect = (selected = profile(), options = {}) => collectOrganizationCreat
   options.signal ?? AbortSignal.timeout(10000), options.inspect ?? inspectFolder);
 const target = (extra = {}) => ({ id: albumId, albumName: "Trip", ownerId: owner, updatedAt: timestamp, assetCount: 0, ...extra });
 
+test("creator browses indexed own external library folders without mapper mounts", async () => {
+  const timeline = [
+    asset("/external/Trip/a.jpg"), asset("/external/Trip/Day/b.jpg"),
+    asset("/external/Other/c.jpg"), asset("/external-other/Wrong/d.jpg"),
+    asset("/external/Foreign/e.jpg", { ownerId: randomUUID() })
+  ];
+  const archive = [asset("/external/Archived/f.jpg", { visibility: "archive" })];
+  const mock = mockImmich({ timeline, archive });
+  try {
+    const emptyConfig = testConfig("/synthetic");
+    const roots = await collectCreatorLibraryRoots(emptyConfig, apiKey, AbortSignal.timeout(10000));
+    assert.equal(roots.length, 1);
+    assert.equal(roots[0].path, "/external");
+    const list = (segments) => listCreatorLibraryFolders(emptyConfig, apiKey, roots[0], segments, AbortSignal.timeout(10000));
+    assert.deepEqual((await list([])).entries.map((entry) => entry.name), ["Archived", "Other", "Trip"]);
+    assert.deepEqual((await list(["Trip"])).entries.map((entry) => entry.name), ["Day"]);
+    await assert.rejects(list([".."]), { statusCode: 400 });
+    await assert.rejects(list(["Missing"]), { statusCode: 404 });
+    assert.ok(mock.calls.every((call) => call.method === "GET" || call.path === "search/metadata"));
+  } finally { mock.restore(); }
+});
+
+test("creator preview uses an Immich library root without filesystem inspection or source mappings", async () => {
+  const mock = mockImmich();
+  try {
+    const emptyConfig = testConfig("/synthetic");
+    const roots = await collectCreatorLibraryRoots(emptyConfig, apiKey, AbortSignal.timeout(10000));
+    const input = profile({ roots: [{ rootId: roots[0].id, segments: [] }] });
+    const preview = await collectOrganizationCreatorPreview(emptyConfig, apiKey, input, revision,
+      AbortSignal.timeout(10000), () => { throw new Error("Filesystem must not be accessed"); });
+    assert.equal(preview.albums[0].name, "Trip");
+    assert.equal(preview.selectedAssetCount, 1);
+    assert.equal(preview.executionAllowed, false);
+  } finally { mock.restore(); }
+});
+
+test("creator folder browser reads later asset pages without exposing foreign or prefix-matching folders", async () => {
+  const timeline = Array.from({ length: 1000 }, (_, index) => asset(`/elsewhere/${index}/a.jpg`));
+  timeline.push(asset("/external/Later/a.jpg"), asset("/external-other/NotSelected/a.jpg"));
+  const mock = mockImmich({ timeline });
+  try {
+    const emptyConfig = testConfig("/synthetic");
+    const [root] = await collectCreatorLibraryRoots(emptyConfig, apiKey, AbortSignal.timeout(10000));
+    const listing = await listCreatorLibraryFolders(emptyConfig, apiKey, root, [], AbortSignal.timeout(10000));
+    assert.deepEqual(listing.entries.map((entry) => entry.name), ["Later"]);
+    assert.ok(mock.calls.some((call) => call.path === "search/metadata" && call.body.page === 2));
+  } finally { mock.restore(); }
+});
+
+test("creator folder API supports library selections without mounting them in the mapper", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-creator-folders-")), settings = testConfig(join(root, "data"));
+  const database = await openDatabase(settings), operations = await OrganizationOperations.open(settings.dataDir), app = Fastify();
+  const mock = mockImmich();
+  try {
+    const { admin, encryptionKey } = await registerTestAuth(app, database, settings);
+    registerAlbumOrganizationRoutes(app, settings, database, encryptionKey, operations);
+    const rootsUrl = "/api/admin/album-organization/creator-roots";
+    assert.equal((await app.inject({ url: rootsUrl })).statusCode, 401);
+    const headers = await login(app);
+    database.prepare("UPDATE users SET immich_api_key=? WHERE id=?").run(encryptSecret(apiKey, encryptionKey), admin.id);
+    const response = await app.inject({ url: rootsUrl, headers });
+    assert.equal(response.statusCode, 200);
+    const libraryRoot = response.json().roots[0];
+    assert.equal(libraryRoot.label, "/external");
+    const folders = await app.inject({ url: `/api/admin/album-organization/creator-folders?rootId=${libraryRoot.id}&segments=%5B%5D`, headers });
+    assert.equal(folders.statusCode, 200);
+    assert.deepEqual(folders.json().entries.map((entry) => entry.name), ["Trip"]);
+    const input = profile({ roots: [{ rootId: libraryRoot.id, segments: [] }] });
+    const saved = await app.inject({ method: "PUT", url: "/api/admin/album-organization/creator-profiles", headers,
+      payload: { expectedRevision: null, profiles: [input] } });
+    assert.equal(saved.statusCode, 200);
+    const preview = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-preview", headers,
+      payload: { profileId: input.id, expectedRevision: saved.json().revision } });
+    assert.equal(preview.statusCode, 200);
+    assert.equal(preview.json().albums[0].name, "Trip");
+  } finally {
+    mock.restore(); await app.close(); operations.close(); database.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("creator naming implements count, contiguous positive range and deepest folder, not a discrete list", () => {
   const chunks = ["Year", "Trip", "Day"];
   for (const [levels, expected] of [[[1], "Year"], [[2], "Year / Trip"], [[64], "Year / Trip / Day"],
@@ -106,6 +189,86 @@ test("read-only preview plans create/append, counts existing membership, suppres
     assert.equal(mock.calls.filter((call) => call.path === "search/metadata" && call.body.isNotInAlbum).length, 0);
     assert.equal((await collect(input)).previewId, preview.previewId);
   } finally { mock.restore(); }
+});
+test("private execution plan rechecks the approved preview and binds exact additions and existing memberships", async () => {
+  const existing = asset("/external/Trip/existing.jpg"), added = asset("/external/Trip/new.jpg");
+  const fresh = asset("/external/New/image.jpg"), foreign = asset("/external/Trip/foreign.jpg", { ownerId: randomUUID() });
+  const mock = mockImmich({ timeline: [existing, added, fresh, foreign], albums: [target({ assetCount: 1 })], albumAssets: [existing],
+    transform: (data, call) => call.path === "api-keys/me" ? { permissions: ["all"] } : data });
+  try {
+    const input = profile({ includeAssignedAssets: true });
+    const preview = await collect(input);
+    const plan = await collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, preview.previewId,
+      AbortSignal.timeout(10000), inspectFolder);
+    assert.deepEqual(plan, { previewId: preview.previewId, profileId: input.id, profileRevision: revision, ownerId: owner,
+      albums: [
+        { name: "New", albumId: null, beforeAssetIds: [], addAssetIds: [fresh.id] },
+        { name: "Trip", albumId, beforeAssetIds: [existing.id], addAssetIds: [added.id] }
+      ] });
+    assert.deepEqual(normalizeOrganizationCreatorIntent({ operationId: randomUUID(), ...plan }).albums, plan.albums);
+    assert.ok(!JSON.stringify(preview).includes(fresh.id));
+    await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, "0".repeat(64),
+      AbortSignal.timeout(10000), inspectFolder), /Vorschau ist veraltet/);
+    await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, "invalid",
+      AbortSignal.timeout(10000), inspectFolder), { statusCode: 400 });
+  } finally { mock.restore(); }
+});
+test("private execution plans reject missing write permissions, unresolved conflicts and empty previews", async () => {
+  for (const [options, expected] of [
+    [{}, { statusCode: 403 }],
+    [{ albums: [target({ ownerId: randomUUID() })],
+      transform: (data, call) => call.path === "api-keys/me" ? { permissions: ["all"] } : data }, { statusCode: 409 }],
+    [{ timeline: [], transform: (data, call) => call.path === "api-keys/me" ? { permissions: ["all"] } : data }, { statusCode: 409 }]
+  ]) {
+    const mock = mockImmich(options);
+    try {
+      const input = profile(), preview = await collect(input);
+      await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, preview.previewId,
+        AbortSignal.timeout(10000), inspectFolder), expected);
+    } finally { mock.restore(); }
+  }
+});
+test("private execution plan rejects a genuinely changed preview and rechecks write rights", async () => {
+  const source = asset("/external/Trip/a.jpg");
+  let writeAllowed = true;
+  const mock = mockImmich({ timeline: [source],
+    transform: (data, call) => call.path === "api-keys/me" && writeAllowed ? { permissions: ["all"] } : data });
+  try {
+    const input = profile(), preview = await collect(input);
+    writeAllowed = false;
+    await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, preview.previewId,
+      AbortSignal.timeout(10000), inspectFolder), { statusCode: 403 });
+    writeAllowed = true;
+    source.originalPath = "/external/Other/a.jpg";
+    await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, preview.previewId,
+      AbortSignal.timeout(10000), inspectFolder), /Vorschau ist veraltet/);
+  } finally { mock.restore(); }
+});
+test("private execution plan enforces exact journal album-count and membership limits", async () => {
+  const many = Array.from({ length: 101 }, (_, index) => asset(`/external/Trip${index}/a.jpg`));
+  const mock = mockImmich({ timeline: many,
+    transform: (data, call) => call.path === "api-keys/me" ? { permissions: ["all"] } : data });
+  try {
+    const input = profile(), preview = await collect(input);
+    await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, preview.previewId,
+      AbortSignal.timeout(10000), inspectFolder), /1 bis 100 Albumziele/);
+    many.pop();
+    const boundary = await collect(input);
+    const plan = await collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, boundary.previewId,
+      AbortSignal.timeout(10000), inspectFolder);
+    assert.equal(plan.albums.length, 100);
+    normalizeOrganizationCreatorIntent({ operationId: randomUUID(), ...plan });
+  } finally { mock.restore(); }
+
+  const prior = Array.from({ length: 1000 }, (_, index) => asset(`/external/Old/${index}.jpg`));
+  const targetMock = mockImmich({ timeline: [asset("/external/Trip/new.jpg")], albumAssets: prior,
+    albums: [target({ assetCount: prior.length })],
+    transform: (data, call) => call.path === "api-keys/me" ? { permissions: ["all"] } : data });
+  try {
+    const input = profile(), preview = await collect(input);
+    await assert.rejects(collectOrganizationCreatorExecutionPlan(config(), apiKey, input, revision, preview.previewId,
+      AbortSignal.timeout(10000), inspectFolder), /Albumgrößengrenze/);
+  } finally { targetMock.restore(); }
 });
 test("default selection excludes assigned assets, requests fresh memberships and never turns empty scope into success-shaped execution", async () => {
   const first = asset("/external/Trip/a.jpg"), assigned = asset("/external/Assigned/b.jpg");

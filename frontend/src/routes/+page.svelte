@@ -690,10 +690,13 @@
   {#if shareToken}
     {#key shareToken}<SharedReport token={shareToken} />{/key}
   {:else if folderAlbumsView}
+    <div class="folder-albums-back">
+      <button class="secondary-button" type="button" disabled={settingsBusy} onclick={backToAlbums}>← Zur Albumübersicht</button>
+    </div>
     {#if authenticated && user?.role === "admin"}
       <FolderAlbums bind:busy={settingsBusy} bind:dirty={creatorDirty} />
     {:else}
-      <h1>Ordner zu Alben</h1>
+      <h1>Folder Album Creator</h1>
       <p role="alert">{authenticated ? "Dieser Bereich ist nur für Administratoren verfügbar." : "Bitte mit einem Administratorkonto anmelden."}</p>
     {/if}
   {:else if settingsView}
@@ -1207,7 +1210,10 @@
           Wähle ein Album und ergänze es um GPX-Tracks, Komoot-Infos und Erinnerungen.
         </p>
         {#if authenticated && user?.role === "admin"}
-          <button class="secondary-button" type="button" disabled={busy || settingsBusy} onclick={openFolderAlbums}>Ordner zu Alben konfigurieren</button>
+          <div class="creator-entry">
+            <button class="secondary-button" type="button" disabled={busy || settingsBusy} onclick={openFolderAlbums}>Folder Album Creator öffnen</button>
+            <p>Alben aus Ordnern vorbereiten und prüfen</p>
+          </div>
         {/if}
       </div>
       <div class="hero-orbit" aria-hidden="true"><span>⌖</span></div>
@@ -1370,6 +1376,9 @@
   h1 { margin: 0; font-size: clamp(2.2rem, 5vw, 3.65rem); line-height: 1.08; letter-spacing: -.055em; }
   .hero h1 span { color: #65846a; }
   .hero-copy { max-width: 31rem; margin: 1.2rem 0 0; color: #67736a; line-height: 1.65; }
+  .creator-entry { margin-top: 1.4rem; }
+  .creator-entry p { margin: .45rem 0 0; color: #67736a; font-size: .8rem; }
+  .folder-albums-back { max-width: 950px; margin: 1.5rem auto 0; }
   .hero-orbit { display: grid; flex: 0 0 170px; width: 170px; height: 170px; place-items: center; margin: 0 4% 0 2rem; border: 1px solid #b9cbb9; border-radius: 50%; color: #64856b; font-size: 4.2rem; }
   .hero-orbit:before, .hero-orbit:after { position: absolute; width: 125px; height: 125px; border: 1px solid #c8d6c6; border-radius: 50%; content: ""; }
   .hero-orbit:after { width: 80px; height: 80px; }

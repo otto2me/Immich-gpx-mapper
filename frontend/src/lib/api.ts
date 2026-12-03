@@ -1361,6 +1361,13 @@ export const api = {
       method: "POST", body: JSON.stringify({ profileId, expectedRevision })
     }), profileId, expectedRevision
   ),
+  organizationCreatorRoots: async () => parseFolderRoots(
+    await request<unknown>("/api/admin/album-organization/creator-roots")
+  ),
+  organizationCreatorFolders: async (rootId: string, segments: string[]) => {
+    const query = new URLSearchParams({ rootId, segments: JSON.stringify(segments) });
+    return parseFolderListing(await request<unknown>(`/api/admin/album-organization/creator-folders?${query}`), rootId, segments);
+  },
   saveOrganizationCreatorProfiles: async (value: OrganizationCreatorProfiles) => parseOrganizationCreatorProfiles(
     await request<unknown>("/api/admin/album-organization/creator-profiles", {
       method: "PUT", body: JSON.stringify({ expectedRevision: value.revision, profiles: value.profiles })

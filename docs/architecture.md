@@ -619,12 +619,17 @@ Prüfungen erneut kontrolliert.
 Der Collector akzeptiert ausschließlich Immich 3.3.5 und prüft `asset.read`,
 `album.read`, `library.read` und `user.read` mit dem persönlichen Key.
 Fehlende spätere Rechte `album.create`/`albumAsset.create` werden ausgewiesen,
-vollständige Rechte schalten aber nichts frei. Quellpräfixe verwenden die
-vorhandene bijektive Root-/Immich-Pfadzuordnung; nur segmentgenaue Präfixe,
-keine Upstream-Substringsuche. Die ausgewählten Verzeichnisse werden ohne
-Symlink-/Mountüberschreitung geöffnet und vor/nach der Prüfung anhand
-Gerät/Inode/Mount-ID verglichen; identische Quellidentitäten blockieren.
-Dies beweist weder beliebige übergreifende NAS-Aliase noch Dateiinhalte/ACLs.
+vollständige Rechte schalten aber nichts frei. Quellpräfixe können aus den
+eigenen externen Immich-Bibliotheken stammen, ohne lokale Foto-Mounts oder
+Quellpfadzuordnungen. Der Creator-Ordnerbrowser ermittelt Unterordner aus
+indexierten Timeline- und Archivassets; leere und nicht indexierte Ordner
+sind nicht sichtbar. Er liest höchstens 100.000 sichtbare Assets und zeigt
+höchstens 1.000 Unterordner ohne Teilergebnis an. Für bereits konfigurierte
+Mapper-Roots bleibt die bijektive Root-/Immich-Pfadzuordnung verfügbar;
+diese Verzeichnisse werden ohne Symlink-/Mountüberschreitung geöffnet und
+vor/nach der Prüfung anhand Gerät/Inode/Mount-ID verglichen. Beide Varianten
+verwenden segmentgenaue Präfixe, keine Upstream-Substringsuche. Dies beweist
+weder beliebige übergreifende NAS-Aliase noch Dateiinhalte/ACLs.
 
 Asset-Suche liest Timeline und Archiv für die Live-Photo-Verknüpfungen;
 Albumzuordnungen entstehen ausschließlich für eigene Timeline-Assets in

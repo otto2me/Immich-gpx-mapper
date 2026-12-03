@@ -45,6 +45,37 @@ die Entscheidungen dokumentiert.
 
 ## Geplante Erweiterung: Alben und Ordner verwalten
 
+Das Mapper-Docker-Image enthält nun die Python-Laufzeit und das unveränderte
+Skript von Folder Album Creator 2.0.3 aus dem per Digest gepinnten
+Upstream-Image; Skript-Hash, Offline-`--help` und Python-Abhängigkeiten
+werden beim Image-Build geprüft. Der Upstream-Aufruf ist noch nicht
+angebunden. Die Vorschau bleibt rein lesend.
+
+Für die noch ausstehende Integration ist das Originalverhalten des Creators
+mit seiner eigenen Vorschau und anschließender Bestätigung gewünscht; eine
+exakte Übereinstimmung mit den Asset-IDs der bisherigen Mapper-Vorschau ist
+keine Anforderung. Die tatsächliche Auswahl muss trotzdem auf die
+ausgewählten Ordner begrenzt werden: Upstream verwendet einen
+Substringvergleich. Ein Regex auf dem von Upstream bereits verkürzten Pfad
+allein ist dafür nicht ausreichend, wenn Immich einen relativen Pfad liefert.
+Die Begrenzung, die Behandlung von Teilfehlern und die Recovery müssen vor
+der Live-Freigabe isoliert getestet werden. Für den Creator sollen die
+bereits in Immich indexierten Pfade verwendet werden; zusätzliche Mounts
+oder Mapper-Quellpfadzuordnungen sollen nicht vorausgesetzt werden.
+
+Für die bisherige lesende Mapper-Vorschau können eigene externe
+Immich-Bibliothekspfade inzwischen ohne zusätzliche Mapper-Mounts ausgewählt
+werden. Der Ordnerbrowser verwendet indexierte Timeline- und Archiv-Assets;
+leere oder noch nicht indexierte Ordner werden nicht angezeigt. Der
+Original-Creator wird dadurch noch nicht gestartet.
+
+Für eine spätere Ausführung kann die Vorschau nun intern erneut gelesen und
+an ihre bestätigte ID gebunden werden. Der private Plan enthält Eigentümer,
+Albumkennungen und genaue bisherige und neue Asset-Zuordnungen; fehlende
+Schreibrechte, Konflikte, leere oder für das Journal zu große Pläne werden
+abgewiesen. Er ist noch weder an eine API noch an den Creator angebunden
+und beweist nicht, dass der Upstream dieselbe Auswahl verwendet.
+
 Der aktuelle offene Arbeits- und Abnahmeumfang für das Verschieben steht
 gebündelt im [Umsetzungsplan](album-folder-implementation-plan.md#alben-verschieben-aktueller-restaufwand).
 
