@@ -1198,6 +1198,11 @@ Testimage installiert; Host und produktives Mapperimage bleiben unverändert.
 
 #### Aktuelle Zielrechte-Entscheidung vom 02.12.2026
 
+**Historisch:** Diese Entscheidung wurde durch die aktuelle Regel in
+[development-status.md](development-status.md) ersetzt: Vererbung der
+Verzeichnisrechte statt Garantie individueller Datei-ACLs beim Rückweg.
+Gespeicherte Vorschauen und Journale behalten ihre jeweilige alte Regel.
+
 **Verbindliche Präzisierung nach dem NAS-Test:** Bestehende übergeordnete
 Zugriffssperren bleiben erhalten. Die Gruppe `users` erhält Zielrechte
 nur im Rahmen dieser Elternberechtigungen; nicht alle Gruppenmitglieder

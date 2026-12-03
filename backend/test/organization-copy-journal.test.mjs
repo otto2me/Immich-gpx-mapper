@@ -70,8 +70,8 @@ async function fixture(run) {
 }
 const advance = (store, group, event) => store.recordCopyEvent(group.intent.operationId, group.intent.id, group.revision, event);
 
-test("both target policies are immutable and durable but cannot advance without a verified NAS adapter", async () => {
-  for (const policy of ["target-shared-users-immich-v1", "target-parent-scoped-users-immich-v1"]) {
+test("target policies are immutable and durable but cannot advance without a verified filesystem driver", async () => {
+  for (const policy of ["target-shared-users-immich-v1", "target-parent-scoped-users-immich-v1", "target-directory-inherited-v1"]) {
   await fixture(async ({ root, store }) => {
     const operation = store.reserve("move", "admin"), input = {
       ...intent(operation.id, 1), permissionPolicy: policy

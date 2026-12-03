@@ -45,18 +45,32 @@ die Entscheidungen dokumentiert.
 
 ## Geplante Erweiterung: Alben und Ordner verwalten
 
+Der aktuelle offene Arbeits- und Abnahmeumfang für das Verschieben steht
+gebündelt im [Umsetzungsplan](album-folder-implementation-plan.md#alben-verschieben-aktueller-restaufwand).
+
 Aktueller Folgeschritt: Auch ein Verschieben zwischen verschiedenen externen
 Immich-Bibliotheken ist gewünscht. Neue Dateivorschauen zeigen dafür die
 Quell- und die eindeutig ermittelte Zielbibliothek je Asset; alte Vorschauen
-ohne diese Zielangabe bleiben lesbar. Ein Wechsel bleibt in der Zielprüfung
-und Ausführung blockiert. Die interne Kopier-Recovery kann nun Vorwärts- und
+ohne diese Zielangabe bleiben lesbar. Ziele in einer anderen aktiven externen
+Bibliothek desselben Eigentümers sind rein lesend prüfbar; die Ausführung
+bleibt blockiert. Die interne Kopier-Recovery kann nun Vorwärts- und
 Rückwärtszustände für einen solchen Wechsel beurteilen, verlangt dabei aber
 eine exakt passende Änderung von `asset.libraryId` neben allen Pfadänderungen.
 Kopierjournal und Runner erlauben weiterhin keine Dateiphasen für diese
 Wechsel. Produktiver Dateisystem- und Datenbanktreiber, geprüfte Recovery
 und die tatsächliche Freigabe fehlen weiterhin.
 
-Aktuelle Rechteentscheidung vom 02.12.2026: Der Betreiber erlaubt bewusst
+Aktuelle Rechteentscheidung: Neue Dateien sollen die Rechte des jeweiligen
+Zielverzeichnisses übernehmen (`target-directory-inherited-v1`). Individuelle
+Datei-ACLs sind weder am Ziel noch beim Rückverschieben garantiert; ein
+zusätzlicher Zugriff für `users` wird nicht eingerichtet. Immich muss
+zugreifen können. Alte Vorschauen und Journale behalten ihre bisherige
+versionierte Bedeutung und werden nicht automatisch umgedeutet. Die
+Ausführung bleibt gesperrt, bis Dateisystemtreiber, Immich-Zugriff und
+Recovery geprüft sind.
+
+Historische Rechteentscheidung vom 02.12.2026 (durch die obige Entscheidung
+ersetzt): Der Betreiber erlaubte bewusst
 einheitliche Zielrechte statt unveränderter bisheriger Datei-ACLs.
 Die nach dem NAS-Test ausdrücklich eingegrenzte Regel lautet:
 `users` erhält Lesen, Schreiben und Löschen nur im Rahmen der
@@ -77,7 +91,7 @@ zehn isolierte NAS-/Home-Tests und zwei Container-Zugriffstests erfolgreich,
 ebenso Gesamtbuild, strikter Frontend-API-Typecheck und IDE-Diagnostik.
 Ältere `strict-preserve`-Abschnitte unten beschreiben den
 bisherigen Stand. Sichere Wiederherstellung der Quellrechte, Inhaltserhalt
-und DB-Konsistenz bleiben erforderlich. Details:
+und DB-Konsistenz waren erforderlich. Details:
 [aktuelle Zielrechte-Entscheidung](architecture.md#aktuelle-zielrechte-entscheidung-vom-02122026).
 
 Aktueller NAS-Prüfstand: Die eingeschränkte Schlüsselanmeldung ist noch

@@ -215,14 +215,13 @@ im vorhandenen Zielordner. Es werden weder Unterordner angelegt noch
 Dateien umbenannt oder verschoben. Die Prüfung umfasst eindeutige
 Pfadzuordnungen, geplante Namenskonflikte, belegte Ziele und die Import-/
 Ausschlussregeln aller Bibliotheken, auch anderer Eigentümer.
-Nur ein eindeutiges Ziel innerhalb derselben aktiven externen Bibliothek
-mit passendem Eigentümer kann diese Teilprüfung bestehen. Die erste Version
-unterstützt ausschließlich Verschieben innerhalb derselben externen Bibliothek.
-Bibliothekswechsel, Eigentümerwechsel und die Umwandlung interner Uploads
-bleiben gesperrt.
+Nur ein eindeutiges Ziel innerhalb einer aktiven externen Bibliothek mit
+passendem Eigentümer kann diese Teilprüfung bestehen. Ein Ziel in einer
+anderen externen Bibliothek desselben Eigentümers kann ebenfalls geprüft
+werden. Eigentümerwechsel und die Umwandlung interner Uploads bleiben gesperrt.
 Die gespeicherte Dateivorschau zeigt nun Quell- und, soweit eindeutig,
-Zielbibliothek je Asset. Ein Bibliothekswechsel bleibt auch in der Vorschau
-blockiert; ältere gespeicherte Vorschauen ohne Zielbibliothek bleiben lesbar.
+Zielbibliothek je Asset. Auch bei bestandener Prüfung ist kein Verschieben
+freigegeben; ältere gespeicherte Vorschauen ohne Zielbibliothek bleiben lesbar.
 Die Ausschlussmuster folgen Immich 3.3.5 (`picomatch`, ohne Beachtung der
 Groß-/Kleinschreibung); fehlerhafte Klammermuster werden zusätzlich strikt
 abgewiesen. Änderungen an erneut gelesenen Album-, Asset-, Sidecar- oder
@@ -467,19 +466,15 @@ Schreibausgang keine automatische Wiederholung, Rücknahme oder Albumlöschung.
 Der interne journalisierte CREATE-Runner ist noch nicht öffentlich
 ausführbar; diese Anzeige schaltet keinen Live-Lauf frei.
 
-Für spätere Dateiverschiebungen ist eine bewusste Zielrechte-Regel
-vorgesehen: NAS-Gruppe `users` erhält Lesen, Schreiben und Löschen nur im
-Rahmen der übergeordneten Berechtigungen. Bestehende Zugriffssperren bleiben
-erhalten; nicht alle Gruppenmitglieder erhalten dadurch Zugriff. Immich
-muss zugreifen können. Alte Datei-ACLs müssen im Ziel nicht erhalten bleiben.
-Neue Move-Vorschauen speichern diese Regel versioniert. Alte Vorschauen
-und Journale, einschließlich der früheren uneingeschränkten `users`-Regel,
-werden nicht automatisch umgedeutet. Ausgeschlossene Identitäten müssen
-vor der Ausführung ausgewiesen werden. Ein Container mit
-`1026:100` allein beweist diese Rechte nicht. NAS-Treiber, wirksamer
-Zielzugriff und Wiederherstellung der Quellrechte sind noch nicht
-abgenommen; Ausführung bleibt gesperrt. Kein pauschales `chmod 777` und
-keine Änderung von Immich-Albumfreigaben.
+Für spätere Dateiverschiebungen ist vorgesehen, die Rechte des jeweiligen
+Zielverzeichnisses zu übernehmen. Individuelle Datei-ACLs werden weder am Ziel
+noch beim Rückverschieben garantiert; ein zusätzlicher Zugriff für `users`
+wird nicht eingerichtet. Immich muss auf das Ziel zugreifen können. Neue
+Move-Vorschauen speichern diese Regel versioniert; ältere Vorschauen und
+Journale behalten ihre ursprüngliche Bedeutung. Dateisystemtreiber,
+wirksamer Immich-Zugriff und Recovery sind noch nicht abgenommen; die
+Ausführung bleibt gesperrt. Kein pauschales `chmod 777` und keine Änderung
+von Immich-Albumfreigaben.
 
 Nach der Anmeldung öffnet das Zahnrad oben die **Einstellungen**. Ohne
 Anmeldung sind Seite und Verwaltungs-API gesperrt.

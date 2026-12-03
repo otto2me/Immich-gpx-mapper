@@ -129,9 +129,11 @@ export type OrganizationAlbumTargetPreflight = {
   fileCount: number; plannedCollisionCount: number; occupiedTargetCount: number;
   libraryBlockers: Array<{ stepId: string; assetId: string; reasons: string[] }>;
 };
-export type OrganizationPermissionPolicy = "target-shared-users-immich-v1" | "target-parent-scoped-users-immich-v1";
+export type OrganizationPermissionPolicy = "target-shared-users-immich-v1" | "target-parent-scoped-users-immich-v1" |
+  "target-directory-inherited-v1";
 function isOrganizationPermissionPolicy(value: unknown): value is OrganizationPermissionPolicy {
-  return value === "target-shared-users-immich-v1" || value === "target-parent-scoped-users-immich-v1";
+  return value === "target-shared-users-immich-v1" || value === "target-parent-scoped-users-immich-v1" ||
+    value === "target-directory-inherited-v1";
 }
 export type OrganizationMovePreview = {
   schemaVersion: 1; immichVersion: "3.3.5"; albumId: string;
@@ -592,8 +594,8 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
       if (!original ||
           (asset.targetLibraryId === null) !==
             (original.blockers.includes("target_library_missing") || original.blockers.includes("target_library_ambiguous")) ||
-          (asset.targetLibraryId !== null && asset.targetLibraryId !== asset.libraryId) !==
-            original.blockers.includes("target_library_change")) throw invalid();
+          original.blockers.includes("target_library_change") &&
+            (asset.targetLibraryId === null || asset.targetLibraryId === asset.libraryId)) throw invalid();
     }
     return { assetId: asset.assetId, libraryId: asset.libraryId, livePhotoVideoId: asset.livePhotoVideoId,
       skipped: asset.skipped, files,

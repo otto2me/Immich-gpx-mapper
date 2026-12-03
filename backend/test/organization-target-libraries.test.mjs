@@ -14,20 +14,24 @@ const target = { stepId: "original", assetId, immichPath: "/external/photos/albu
 const inspect = (assets = [asset], libraries = [library], targets = [target]) =>
   inspectOrganizationTargetLibraries("3.3.5", assets, libraries, targets);
 
-test("accepts only unambiguous same-owner same-library external targets", () => {
+test("accepts unambiguous same-owner external targets, including another library", () => {
   assert.deepEqual(inspect(), { ready: true, files: [
     { stepId: "original", assetId, libraryId, reasons: [] }
   ] });
   assert.equal(inspect([asset], [library, { ...library, id: otherId, importPaths: ["/elsewhere"] }]).ready, true);
   assert.equal(inspect([asset], [{ ...library, importPaths: ["/external/photos", "/external/photos/album"] }]).ready, true);
   assert.equal(inspect([asset], [library, { ...library, id: otherId, deletedAt: "2026-01-01T00:00:00Z" }]).ready, true);
+  const cross = inspect([asset], [library, { ...library, id: otherId, importPaths: ["/elsewhere"] }],
+    [{ ...target, immichPath: "/elsewhere/album/new.jpg" }]);
+  assert.deepEqual(cross, { ready: true, files: [
+    { stepId: "original", assetId, libraryId: otherId, reasons: [] }
+  ] });
   for (const [assets, libraries, targets, reason] of [
     [[asset], [], [target], "target_library_missing"],
     [[asset], [{ ...library, deletedAt: "2026-01-01T00:00:00Z" }], [target], "target_library_missing"],
     [[asset], [library], [{ ...target, immichPath: "/external/photos-other/new.jpg" }], "target_library_missing"],
     [[asset], [library, { ...library, id: otherId, importPaths: ["/external/photos/album"] }], [target], "target_library_ambiguous"],
     [[asset], [{ ...library, ownerId: otherId }], [target], "target_library_owner_mismatch"],
-    [[asset], [{ ...library, id: otherId }], [target], "target_library_change"],
     [[{ ...asset, isExternal: false }], [library], [target], "target_internal_asset"],
     [[asset], [library], [{ ...target, immichPath: asset.originalPath }], "target_unchanged"]
   ]) {
@@ -35,6 +39,11 @@ test("accepts only unambiguous same-owner same-library external targets", () => 
     assert.equal(result.ready, false);
     assert.ok(result.files[0].reasons.includes(reason), reason);
   }
+  const foreignTarget = inspect([asset], [{ ...library, id: otherId, ownerId: otherId }], [target]);
+  assert.deepEqual(foreignTarget.files[0].reasons, ["target_library_owner_mismatch"]);
+  const excludedTarget = inspect([asset], [{ ...library, id: otherId, exclusionPatterns: ["**/*.jpg"] }], [target]);
+  assert.deepEqual(excludedTarget.files[0].reasons, ["target_excluded"]);
+  assert.throws(() => inspect([{ ...asset, libraryId: null }]), /Assetdaten/);
 });
 
 test("matches exclusion globs case-insensitively with picomatch semantics for originals and sidecars", () => {

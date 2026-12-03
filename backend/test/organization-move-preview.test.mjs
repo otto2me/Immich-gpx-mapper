@@ -10,11 +10,12 @@ import { createHash } from "node:crypto";
 import { isOrganizationMovePreview } from "../dist/organization-preview-store.js";
 import { parseOrganizationMovePreview } from "../../frontend/src/lib/api.ts";
 import { buildOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
+import { inspectOrganizationTargetLibraries } from "../dist/organization-target-libraries.js";
 
 test("target permission policy binds new revisions, preserves legacy snapshots and rejects silent policy changes", () => {
   const { inspection, folder } = previewFixture();
   const preview = buildOrganizationMovePreview(inspection, folder);
-  assert.equal(preview.permissionPolicy, "target-parent-scoped-users-immich-v1");
+  assert.equal(preview.permissionPolicy, "target-directory-inherited-v1");
   assert.equal(isOrganizationMovePreview(preview), true);
   assert.deepEqual(parseOrganizationMovePreview({ preview }, albumId), preview);
   const stripped = structuredClone(preview);
@@ -36,6 +37,12 @@ test("target permission policy binds new revisions, preserves legacy snapshots a
   assert.deepEqual(parseOrganizationMovePreview({ preview: previous }, albumId), previous);
   assert.notEqual(previous.revision, preview.revision);
   assert.equal(isOrganizationMovePreview({ ...previous, permissionPolicy: preview.permissionPolicy }), false);
+  const parentScoped = { ...previous, permissionPolicy: "target-parent-scoped-users-immich-v1" };
+  parentScoped.revision = createHash("sha256").update(JSON.stringify({
+    snapshotId: parentScoped.snapshotId, skippedAssetIds: parentScoped.skippedAssetIds, permissionPolicy: parentScoped.permissionPolicy
+  })).digest("hex");
+  assert.equal(isOrganizationMovePreview(parentScoped), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: parentScoped }, albumId), parentScoped);
   for (const policy of ["strict-preserve", "target-shared", null, undefined, { group: "users" }]) {
     assert.equal(isOrganizationMovePreview({ ...preview, permissionPolicy: policy }), false);
     assert.throws(() => parseOrganizationMovePreview({ preview: { ...preview, permissionPolicy: policy } }, albumId));
@@ -76,7 +83,7 @@ test("builds deterministic original/sidecar path previews and exact conservative
   }
 });
 
-test("records source and destination libraries without allowing cross-library execution", () => {
+test("previews cross-library targets and retains compatibility with blocked historical previews", () => {
   const { inspection, folder } = previewFixture();
   const original = buildOrganizationMovePreview(inspection, folder);
   assert.equal(original.assets[0].targetLibraryId, original.assets[0].libraryId);
@@ -87,20 +94,30 @@ test("records source and destination libraries without allowing cross-library ex
 
   for (const file of inspection.result.libraryInspection.files) {
     file.libraryId = otherAssetId;
-    file.reasons = ["target_library_change"];
+    file.reasons = [];
   }
   const changed = buildOrganizationMovePreview(inspection, folder);
   assert.equal(changed.assets[0].targetLibraryId, otherAssetId);
-  assert.equal(changed.checksPassed, false);
+  assert.equal(changed.checksPassed, true);
   assert.notEqual(changed.snapshotId, original.snapshotId);
   assert.equal(isOrganizationMovePreview(changed), true);
   assert.deepEqual(parseOrganizationMovePreview({ preview: changed }, albumId), changed);
-  for (const targetLibraryId of [null, changed.assets[0].libraryId, "invalid"]) {
+  for (const targetLibraryId of [null, "invalid"]) {
     const invalid = structuredClone(changed);
     invalid.assets[0].targetLibraryId = targetLibraryId;
     assert.equal(isOrganizationMovePreview(invalid), false);
     assert.throws(() => parseOrganizationMovePreview({ preview: invalid }, albumId));
   }
+
+  for (const file of inspection.result.libraryInspection.files) file.reasons = ["target_library_change"];
+  const historical = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(historical.checksPassed, false);
+  assert.equal(isOrganizationMovePreview(historical), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: historical }, albumId), historical);
+  const inconsistent = structuredClone(historical);
+  inconsistent.assets[0].targetLibraryId = inconsistent.assets[0].libraryId;
+  assert.equal(isOrganizationMovePreview(inconsistent), false);
+  assert.throws(() => parseOrganizationMovePreview({ preview: inconsistent }, albumId));
 
   for (const file of inspection.result.libraryInspection.files) {
     file.libraryId = null;
@@ -111,6 +128,28 @@ test("records source and destination libraries without allowing cross-library ex
   assert.equal(ambiguous.checksPassed, false);
   assert.equal(isOrganizationMovePreview(ambiguous), true);
   assert.deepEqual(parseOrganizationMovePreview({ preview: ambiguous }, albumId), ambiguous);
+});
+
+test("target inspection feeds a cross-library preview while enforcing target exclusions", () => {
+  const { inspection, folder } = previewFixture();
+  const source = inspection.result.libraries[0];
+  const target = { ...source, id: otherAssetId, importPaths: ["/external/target"], exclusionPatterns: [] };
+  inspection.result.libraries = [{ ...source, importPaths: ["/external/a"] }, target];
+  const inspect = () => inspectOrganizationTargetLibraries("3.3.5",
+    inspection.evidence.databaseSnapshot.assets, inspection.result.libraries,
+    inspection.result.targets.paths.map((path) => ({ ...path, assetId })));
+  inspection.result.libraryInspection = inspect();
+  const preview = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(preview.checksPassed, true);
+  assert.equal(preview.assets[0].libraryId, source.id);
+  assert.equal(preview.assets[0].targetLibraryId, target.id);
+  assert.deepEqual(parseOrganizationMovePreview({ preview }, albumId), preview);
+
+  target.exclusionPatterns = ["**/*.xmp"];
+  inspection.result.libraryInspection = inspect();
+  const excluded = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(excluded.checksPassed, false);
+  assert.deepEqual(excluded.assets[0].files[1].blockers, ["target_excluded"]);
 });
 
 test("filesystem observations are snapshot-bound for originals and sidecars, without accepting partial identities", () => {

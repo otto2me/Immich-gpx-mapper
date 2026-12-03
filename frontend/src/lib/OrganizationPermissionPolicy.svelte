@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { OrganizationPermissionPolicy } from "./api";
-  let { legacy = false, policy = "target-parent-scoped-users-immich-v1" }: {
+  let { legacy = false, policy = "target-directory-inherited-v1" }: {
     legacy?: boolean; policy?: OrganizationPermissionPolicy
   } = $props();
 </script>
@@ -17,21 +17,18 @@
       Dieser ältere Vertrag berücksichtigt die inzwischen bestätigten übergeordneten Ausschlüsse
       nicht als zulässige Einschränkung. Er bleibt unverändert lesbar; für die neue Regel Vorschauen
       neu berechnen und Entscheidungen erneut prüfen. Begonnene Journale nicht umschreiben.</p>
-  {:else}
-    <strong>Geplant: gemeinsame Zielrechte unter Beachtung bestehender Sperren</strong>
+  {:else if policy === "target-parent-scoped-users-immich-v1"}
+    <strong>Historischer Stand: gemeinsame Zielrechte unter Beachtung bestehender Sperren</strong>
     <p>Die NAS-Gruppe users erhält Zielzugriff nur im Rahmen der übergeordneten Berechtigungen.
-      Bestehende Zugriffssperren bleiben erhalten; damit erhalten nicht automatisch alle Gruppenmitglieder
-      Zugriff. Für zugelassene Identitäten werden Lesen, Schreiben und Löschen geprüft.
-      Immich muss auf das Ziel zugreifen können; andernfalls bleibt die Ausführung gesperrt.</p>
-    <p>Bisherige Datei-ACLs müssen im Ziel nicht erhalten bleiben. Das erweitert bewusst Dateisystemzugriffe
-      innerhalb dieser Grenzen, nicht Immich-Albumfreigaben. Kein gemeinsamer Mount,
-      keine Änderung übergeordneter Rechte und kein pauschales chmod 777.</p>
+      Dieser Vertrag bleibt unverändert lesbar. Für die aktuelle Regel Vorschauen neu berechnen
+      und Entscheidungen erneut prüfen; begonnene Journale nicht umschreiben.</p>
+  {:else}
+    <strong>Geplant: Rechte des Zielverzeichnisses übernehmen</strong>
+    <p>Neue Dateien sollen die Rechte und Vererbung des Zielverzeichnisses übernehmen.
+      Individuelle Datei-ACLs werden weder am Ziel noch beim Rückverschieben garantiert.
+      Es wird kein zusätzlicher Zugriff für die Gruppe users eingerichtet.
+      Immich muss auf das Ziel zugreifen können.</p>
   {/if}
-  <p>1026:100 ist die Containeridentität, kein Nachweis des NAS-Eigentümers oder wirksamer Rechte.
-    NFS-Zuordnung, Synology-Deny-Regeln und Verzeichnisvererbung müssen berücksichtigt werden.
-    Wirksame Ausschlüsse müssen vor der Ausführung ermittelt und angezeigt werden; dieser Nachweis fehlt noch.
-    Vor Quellentfernung müssen Zielzugriff und Wiederherstellbarkeit der Quellrechte nachgewiesen sein.
-    Sonstige Metadaten und Bildinhalt dürfen nicht stillschweigend verloren gehen.</p>
-  <p>Der erforderliche NAS-Treiber und seine Abnahme fehlen noch. Dateiausführung bleibt gesperrt;
+  <p>Der erforderliche Dateisystemtreiber und seine Abnahme fehlen noch. Dateiausführung bleibt gesperrt;
     keine automatische Rechteänderung oder Einrichtung eines privilegierten Zugangs.</p>
 </div>

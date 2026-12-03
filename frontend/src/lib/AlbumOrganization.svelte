@@ -267,7 +267,7 @@
 <section class="organization" aria-labelledby="organization-title">
   <h2 id="organization-title">Alben organisieren</h2>
   <p>Wähle einen Zielordner und prüfe anschließend die Dateivorschau. Das tatsächliche Verschieben ist noch nicht verfügbar; es werden keine Dateien oder Immich-Daten verändert.</p>
-  <p>Auch Ziele in einer anderen externen Immich-Bibliothek sind vorgesehen, werden derzeit aber noch blockiert.</p>
+  <p>Auch Ziele in einer anderen externen Immich-Bibliothek können geprüft werden. Der Bibliothekswechsel selbst ist noch nicht ausführbar.</p>
   <div class="operation-warning"><OrganizationPermissionPolicy /></div>
   <div class="operation-warning">
     <strong>Vorgesehene manuelle Wartung</strong>
@@ -424,7 +424,7 @@
     {/if}
     {#if selected}
       <p role="status">Ordner vorläufig ausgewählt. Vor einer späteren Verwendung sind erneute Prüfungen erforderlich.</p>
-      <p>Read-only Zielvorprüfung für dieses Album: Originale und referenzierte Sidecars behalten ihre Dateinamen und werden direkt im ausgewählten Ordner geprüft. Maximal 1.000 Zieldateien; keine Ordneranlage. Bibliothekswechsel und die Umwandlung verwalteter Uploads bleiben gesperrt.</p>
+      <p>Read-only Zielvorprüfung für dieses Album: Originale und referenzierte Sidecars behalten ihre Dateinamen und werden direkt im ausgewählten Ordner geprüft. Maximal 1.000 Zieldateien; keine Ordneranlage. Ziele in einer anderen Bibliothek desselben Eigentümers sind prüfbar, aber noch nicht ausführbar. Verwaltete Uploads bleiben ausgeschlossen.</p>
       <button type="button" disabled={targetLoading || folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} onclick={checkTargetPreflight}>Zielordner für dieses Album prüfen</button>
       {#if targetLoading}<p role="status">Quellen, Zielnamen und Bibliotheksregeln werden lesend geprüft (maximal 120 Sekunden) ...</p>{/if}
       {#if targetError}<p class="error" role="alert">{targetError}</p>{/if}

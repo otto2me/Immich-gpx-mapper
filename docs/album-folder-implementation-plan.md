@@ -19,6 +19,110 @@ Verbindliche Anforderungen und UI-/Architekturentscheidungen stehen in
 Die ursprüngliche Funktionsliste ist in
 [immich album to folder spec.docx](./immich%20album%20to%20folder%20spec.docx).
 
+## Alben verschieben: aktueller Restaufwand
+
+Stand: 03.12.2026. Dieser Abschnitt beschreibt den offenen Weg zur
+ausführbaren Funktion und hat Vorrang vor abweichenden historischen
+Zwischenständen weiter unten.
+
+**Ziel:** Ein Administrator wählt ein Album und einen vorhandenen Zielordner.
+Originale und zugehörige, von Immich referenzierte Sidecars werden dorthin
+verschoben; die Immich-Datenbankreferenzen werden angepasst. Ein Asset in
+mehreren Alben wird dabei für alle diese Alben verschoben. Der Wechsel zwischen
+aktiven externen Bibliotheken desselben Eigentümers gehört zum Zielumfang.
+Verwaltete Uploads und Ziele mit unklarer oder fremder Bibliothekszuordnung
+bleiben ausgeschlossen.
+
+Die NAS-Freigaben sind bereits auf dem Docker-Host eingebunden. Der Mapper
+benötigt Zugriff auf die betreffenden vorhandenen Host-Verzeichnisse und
+eine korrekte Zuordnung zu den Immich-Pfaden; ein zusätzlicher NAS-Mount
+oder gemeinsamer Mount ist nicht vorgesehen.
+
+**Bereits vorhanden:** Zielordnerauswahl, lesende Vorprüfungen und
+Dateivorschau einschließlich Cross-Library-Zielprüfung; außerdem Bausteine
+für DB-Sicherung, dauerhaftes Journal, internen Kopierablauf und
+Recovery-Auswertung. Diese Bausteine ergeben noch keinen produktiven Move.
+Es gibt keinen öffentlichen Ausführungs- oder Recovery-Endpunkt; auch
+Cross-Library-Dateiphasen sind gesperrt. Eine erfolgreiche Vorschau ist
+keine Ausführungsfreigabe.
+
+### Noch zu implementieren
+
+1. **Ausführungsplan und erneute Prüfung:** Aktuelle Vorschau bzw. aufgelösten
+   Gesamtentwurf in vollständige, dauerhafte Kopier- und DB-Absichten
+   überführen. Vor dem Start Albumzugehörigkeiten, gemeinsame Assets,
+   Live-Photo-Paare, Sidecars, Dateiinhalte und -identitäten, Zielordner,
+   Kapazität sowie Bibliotheken und deren Ausschlüsse erneut prüfen.
+   Änderungen, Aliase, Konflikte, unvollständige Evidenz oder uneindeutige
+   Ziele müssen vor Änderungen stoppen.
+2. **Wartung und DB-Sicherung anbinden:** Die vorhandenen Sicherungsbausteine
+   vor jedem Lauf zu einer nachweislich verwendbaren Immich-DB-Sicherung
+   verbinden und deren Referenz dauerhaft am Vorgang speichern. Der
+   Administrator muss die externe Wartung ausdrücklich bestätigen:
+   Immich-Jobs, Bibliotheksscans und andere mögliche Schreiber müssen während
+   Move und Recovery pausiert sein. Der Mapper kann deren Stillstand nicht
+   selbst garantieren. Journal- und Sicherungsplatz ebenfalls prüfen.
+3. **Produktiven Dateisystemtreiber entwickeln:** Bestehende Ordner sicher
+   ansprechen, gegen Pfad-/Identitätswechsel und Alias-Risiken absichern,
+   Ziele exklusiv und ohne Überschreiben anlegen. Über Mountgrenzen hinweg
+   Kopieren, Dateisystem-Sync und Größen-/Hashprüfung vorsehen; `EXDEV`
+   darf keinen unsicheren Rename-Fallback auslösen. Quellen erst nach
+   bestätigtem DB-Commit und persistiertem Journal entfernen.
+4. **Rechte und Metadaten berücksichtigen:** Neue Dateien sollen die Rechte
+   und Vererbung des jeweiligen Zielverzeichnisses übernehmen
+   (`target-directory-inherited-v1`); zusätzlicher `users`-Zugriff wird
+   nicht eingerichtet. Individuelle Datei-ACLs sind weder am Ziel noch beim
+   Rückverschieben garantiert. Immich-Zugriff muss vor Quellentfernung
+   geprüft werden; Container-UID/GID allein beweist ihn nicht. Keine
+   pauschalen Rechteänderungen oder automatisch eingerichteten privilegierten
+   Helfer. Sonstige erforderliche Metadaten dürfen nicht stillschweigend
+   verloren gehen; deren Umgang ist vor Freigabe nachzuweisen. Historische
+   Vorschauen und Journale behalten ihre ursprüngliche Rechtepolitik.
+5. **Produktiven PostgreSQL-Schreibtreiber entwickeln:** Für die getestete
+   Immich-Version und das geprüfte Schema eine getrennte, minimal berechtigte
+   Schreibidentität vorsehen. `asset.originalPath`, referenzierte
+   `asset_file.path`-Einträge und bei Bibliothekswechsel `asset.libraryId`
+   pro zusammengehöriger Gruppe atomar und nur bei unveränderten erwarteten
+   Ausgangswerten aktualisieren. Eigentümer, Library-Regeln, Constraints und
+   Auswirkungen auf Live Photos prüfen. Bei unklarem Commit-Ausgang nicht
+   blind erneut schreiben, sondern Recovery verlangen. Direkte DB-Eingriffe
+   sind nicht als offiziell unterstützter Immich-Vorgang nachgewiesen.
+6. **Recovery und Gesamtabschluss fertigstellen:** Für Abbruch oder Neustart
+   in jeder Phase tatsächliche Dateien, Hashes, DB-Werte und Journal abgleichen;
+   sichere Fortsetzung bzw. geprüftes Rückverschieben mit No-Overwrite
+   ermöglichen. Bei widersprüchlichem oder unklarem Zustand anhalten und
+   eine manuelle Klärung anzeigen. DB-Restore und Dateirückführung
+   koordinieren. Den Gesamtvorgang erst nach Prüfung sämtlicher Gruppen und
+   des finalen Zustands abschließen und die Sperre freigeben. Ein erfolgreiches
+   Einzelgruppenjournal reicht dafür nicht.
+7. **Admin-API und Oberfläche verbinden:** Autorisierten Start mit frischer
+   Bestätigung, verständlichem Fortschritt, Fehlern und Recovery-Bedienung
+   bereitstellen. Auf globale Auswirkungen gemeinsam verwendeter Assets,
+   Wartung, Sicherung und die Rechteentscheidung hinweisen. Keine Secrets,
+   internen Dateisystemidentitäten oder unnötigen Pfade offenlegen.
+
+### Abnahme vor Freigabe
+
+- [ ] Automatisierte Tests für vollständige Moves innerhalb und zwischen
+  Bibliotheken, Originale und Sidecars, gemeinsame Assets und Live Photos.
+- [ ] Konflikt-, Alias-, Rechte-, Kapazitäts- und Schreibkonkurrenztests;
+  vorhandene Ziele dürfen niemals überschrieben werden.
+- [ ] Fehler- und Neustarttests an jeder Journal-/Datei-/DB-Grenze,
+  einschließlich unbekanntem DB-Commit und vollständiger Recovery.
+- [ ] Isolierter Linux-/PostgreSQL-/Immich-Test mit synthetischen Daten,
+  überprüfter Sicherung und Restore; NFS-/Mountgrenzen und effektiven
+  Immich-Zugriff unter der neuen Rechtepolitik separat realistisch prüfen.
+  Keine produktiven Fotos oder Datenbanken als Testdaten verwenden.
+- [ ] Getestete Versionen und Deployment-Anleitung dokumentieren; danach
+  kontrollierte Betreiberabnahme. Andere oder nicht geprüfte Kombinationen
+  bleiben gesperrt.
+
+Zuletzt bestanden Backend- und Frontend-Build sowie 55 gezielte Tests; neun
+Linux-spezifische Tests wurden unter Windows übersprungen. Der lokale
+Docker-Daemon war nicht erreichbar. Die frühere isolierte Immich-/NAS-Probe
+belegt einzelne Kopier- und DB-Schritte, aber weder die vollständige
+Cross-Library-Ausführung noch eine produktionsreife Recovery.
+
 ### Verbindliche Klarstellung: Medienbackup und Move-Recovery
 
 Nach ausdrücklicher Betreiberbestätigung gilt: Die unabhängige Sicherung

@@ -145,10 +145,10 @@ test("a failed prerequisite or already aborted run performs no file creation or 
   });
 });
 
-test("both target policies require adapter approval before any driver call or mutation", {
+test("target policies require adapter approval before any driver call or mutation", {
   skip: process.platform !== "linux"
 }, async () => {
-  for (const policy of ["target-shared-users-immich-v1", "target-parent-scoped-users-immich-v1"]) {
+  for (const policy of ["target-shared-users-immich-v1", "target-parent-scoped-users-immich-v1", "target-directory-inherited-v1"]) {
   await fixture(async ({ operations, operation, intent, driver, calls, observe }) => {
     const shared = { ...intent, permissionPolicy: policy };
     await assert.rejects(runOrganizationCopyGroup(operations, shared, driver),

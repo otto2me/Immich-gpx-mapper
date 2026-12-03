@@ -71,8 +71,8 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
       if (!original ||
           (asset.targetLibraryId === null) !==
             (original.blockers.includes("target_library_missing") || original.blockers.includes("target_library_ambiguous")) ||
-          (asset.targetLibraryId !== null && asset.targetLibraryId !== asset.libraryId) !==
-            original.blockers.includes("target_library_change")) return false;
+          original.blockers.includes("target_library_change") &&
+            (asset.targetLibraryId === null || asset.targetLibraryId === asset.libraryId)) return false;
     }
   }
   if (steps.size > 1000 || JSON.stringify([...skipped].sort()) !== JSON.stringify(value.skippedAssetIds)) return false;

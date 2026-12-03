@@ -31,6 +31,7 @@ export function inspectOrganizationTargetLibraries(
     if (!asset || !isOrganizationUuid(asset.id) || !isOrganizationUuid(asset.ownerId) ||
         typeof asset.isExternal !== "boolean" ||
         !(asset.libraryId === null || isOrganizationUuid(asset.libraryId)) ||
+        asset.isExternal && asset.libraryId === null ||
         !isCanonicalOrganizationAbsolutePath(asset.originalPath) || byId.has(asset.id)) {
       throw new Error("Ungültige Assetdaten für die Ziel-Libraryprüfung");
     }
@@ -68,7 +69,6 @@ export function inspectOrganizationTargetLibraries(
     else {
       const library = candidates[0];
       if (library.ownerId !== asset.ownerId) reasons.push("target_library_owner_mismatch");
-      if (library.id !== asset.libraryId) reasons.push("target_library_change");
       if (matchers.get(library.id)?.some((match) => match(target.immichPath))) reasons.push("target_excluded");
     }
     return {

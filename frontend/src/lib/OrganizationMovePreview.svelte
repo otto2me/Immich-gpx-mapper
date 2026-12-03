@@ -102,7 +102,7 @@
 
 <section aria-labelledby="move-preview-title" class="preview">
   <h3 id="move-preview-title">2. Dateivorschau und Konfliktauflösung</h3>
-  <p>Vorschau für dieses Album innerhalb derselben externen Bibliothek, mit unveränderten Dateinamen im vorhandenen Zielordner.
+  <p>Vorschau für dieses Album innerhalb oder zwischen externen Bibliotheken desselben Eigentümers, mit unveränderten Dateinamen im vorhandenen Zielordner.
     Originale und referenzierte Sidecars werden vollständig gelesen. Maximal 1.000 Zieldateien, globales Leselimit und 120 Sekunden.</p>
   <p>Aktive Quellen müssen die vollständige Datei-/Datenbankevidenzprüfung bestehen. Für blockierte Quellen kann eine oben ausdrücklich
     geprüfte Quell-Ausschlussauswahl separat übernommen werden. Diese Quellen bleiben ungeprüft und ohne Dateiplan.
@@ -156,9 +156,12 @@
           <p>Quellbibliothek: <code>{asset.libraryId}</code>.
             {#if asset.targetLibraryId === null}Keine eindeutige Zielbibliothek gefunden.
             {:else if asset.targetLibraryId}Zielbibliothek: <code>{asset.targetLibraryId}</code>.
-              {#if asset.targetLibraryId !== asset.libraryId}Ein Bibliothekswechsel ist erforderlich und derzeit blockiert.{/if}
+              {#if asset.targetLibraryId !== asset.libraryId}Ein Bibliothekswechsel ist erforderlich; die Ausführung ist noch nicht verfügbar.{/if}
             {:else}Zielbibliothek in dieser älteren Vorschau nicht gespeichert.{/if}
           </p>
+          {#if asset.targetLibraryId && asset.targetLibraryId !== asset.libraryId}
+            <p>Vorgesehene DB-Änderung: <code>asset.libraryId</code> von <code>{asset.libraryId}</code> auf <code>{asset.targetLibraryId}</code>. Dies ist nur eine Vorschau.</p>
+          {/if}
           <label>
             <input type="checkbox" checked={skippedAssetIds.includes(asset.assetId)} disabled={disabled || loading || !matchingSelection}
               onchange={(event) => chooseSkip(asset.assetId, event.currentTarget.checked)} />

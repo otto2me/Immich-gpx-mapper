@@ -1,18 +1,20 @@
-export const organizationTargetPermissionPolicy = "target-parent-scoped-users-immich-v1" as const;
-export type OrganizationPermissionPolicy = typeof organizationTargetPermissionPolicy | "target-shared-users-immich-v1";
+export const organizationTargetPermissionPolicy = "target-directory-inherited-v1" as const;
+export type OrganizationPermissionPolicy = typeof organizationTargetPermissionPolicy |
+  "target-parent-scoped-users-immich-v1" | "target-shared-users-immich-v1";
 
 export function isOrganizationPermissionPolicy(value: unknown): value is OrganizationPermissionPolicy {
-  return value === organizationTargetPermissionPolicy || value === "target-shared-users-immich-v1";
+  return value === organizationTargetPermissionPolicy ||
+    value === "target-parent-scoped-users-immich-v1" || value === "target-shared-users-immich-v1";
 }
 
 /**
- * Legacy journals remain readable, but new target rights need a separately verified
- * NAS adapter. Process UID/GID or a successful byte copy cannot satisfy this gate.
+ * Persisted policies remain readable, but no production filesystem driver or
+ * recovery has been verified for any of them.
  */
 export function assertOrganizationPermissionExecutionAvailable(policy: OrganizationPermissionPolicy | undefined): void {
   if (policy !== undefined) {
     throw Object.assign(new Error(
-      "Einheitliche Zielrechte noch nicht ausführbar: NAS-Identitätszuordnung, wirksame Elternrechte und Ausschlüsse, Zielzugriff für users und Immich sowie Wiederherstellung der Quellrechte sind nicht nachgewiesen"
+      "Dateiausführung noch nicht verfügbar: Dateisystemtreiber, Zielzugriff für Immich und Recovery sind nicht ausreichend geprüft"
     ), { statusCode: 409, code: "TARGET_PERMISSION_ADAPTER_REQUIRED" });
   }
 }
