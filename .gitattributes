@@ -1,0 +1,2 @@
+scripts/organization-e2e/*.sh text eol=lf
+backend/test/support-synoacltool.sh text eol=lf

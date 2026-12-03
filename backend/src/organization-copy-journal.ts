@@ -3,7 +3,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { normalizeDatabaseChanges, assessDatabaseEvidence, type DatabaseObservation } from "./organization-database-evidence.js";
 import { assessFileEvidence, type FileObservation } from "./organization-file-evidence.js";
 import type { OrganizationDatabaseIntent, OrganizationFileIntent } from "./organization-operations.js";
-import { validateOrganizationCopyGroup } from "./organization-recovery-evidence.js";
+import { assertOrganizationCopyExecutionLibrarySupported, validateOrganizationCopyGroup } from "./organization-recovery-evidence.js";
+import {
+  isOrganizationPermissionPolicy, assertOrganizationPermissionExecutionAvailable, type OrganizationPermissionPolicy
+} from "./organization-permission-policy.js";
 
 type CopyFileIdentity = { stepId: string; sourceFileId: string; sourceParentId: string; targetParentId: string };
 export type OrganizationCopyIntent = {
@@ -13,6 +16,7 @@ export type OrganizationCopyIntent = {
   files: OrganizationFileIntent[];
   database: OrganizationDatabaseIntent;
   identities: CopyFileIdentity[];
+  permissionPolicy?: OrganizationPermissionPolicy;
 };
 type CopyFileEvidence = {
   fileId: string;
@@ -45,6 +49,7 @@ export type OrganizationCopyProgress = {
   groupCount: number; fileCount: number; verifiedTargetCount: number; removedSourceCount: number; completeGroupCount: number;
   pendingPhase: "copying" | "database_intent" | "database_confirmed" | null;
   failureCode: string | null;
+  permissionPolicy?: OrganizationPermissionPolicy;
 };
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -71,6 +76,9 @@ function normalizeIntent(input: OrganizationCopyIntent): OrganizationCopyIntent 
       !Array.isArray(input.files) || !Array.isArray(input.identities) || !input.database ||
       input.database.operationId !== input.operationId || !text(input.database.id)) {
     throw new Error("Ungültige Kopierjournal-Absicht");
+  }
+  if ("permissionPolicy" in input && !isOrganizationPermissionPolicy(input.permissionPolicy)) {
+    throw new Error("Unbekannte Kopierjournal-Zielrechtepolitik");
   }
   validateOrganizationCopyGroup(input.files, input.database);
   const ids = new Set<string>();
@@ -100,7 +108,8 @@ function normalizeIntent(input: OrganizationCopyIntent): OrganizationCopyIntent 
   }
   const database = { id: input.database.id, operationId: input.operationId, direction: input.database.direction,
     changes: normalizeDatabaseChanges(input.database.changes).sort((a, b) => serialized(a.field).localeCompare(serialized(b.field))) };
-  const intent = { id: input.id, operationId: input.operationId, planRevision: input.planRevision, files, database, identities };
+  const intent = { id: input.id, operationId: input.operationId, planRevision: input.planRevision, files, database, identities,
+    ...("permissionPolicy" in input ? { permissionPolicy: input.permissionPolicy } : {}) };
   serialized(intent);
   return intent;
 }
@@ -154,6 +163,8 @@ function applyEvent(group: OrganizationCopyGroup, event: OrganizationCopyEvent):
     group.failureCode = event.code;
     return;
   }
+  assertOrganizationCopyExecutionLibrarySupported(group.intent.files);
+  assertOrganizationPermissionExecutionAvailable(group.intent.permissionPolicy);
   const fileId = "evidence" in event ? event.evidence?.fileId : "fileId" in event ? event.fileId : undefined;
   const file = group.files.find((file) => file.id === fileId);
   switch (event.kind) {
@@ -249,6 +260,11 @@ export function organizationCopyProgress(database: DatabaseSync, operationId: st
     if (typeof row.id !== "string") throw new Error("Ungültige Kopiergruppen-ID");
     const group = readGroup(database, operationId, row.id);
     if (!group) throw new Error("Kopiergruppe fehlt");
+    if (row === rows[0]) {
+      if (group.intent.permissionPolicy) progress.permissionPolicy = group.intent.permissionPolicy;
+    } else if (group.intent.permissionPolicy !== progress.permissionPolicy) {
+      throw new Error("Widersprüchliche Zielrechtepolitiken im Kopierjournal");
+    }
     progress.fileCount += group.files.length;
     progress.verifiedTargetCount += group.files.filter((file) =>
       ["target_verified", "source_remove_intent", "source_removed"].includes(file.phase)).length;
@@ -321,6 +337,7 @@ export function recordOrganizationCopyIntent(database: DatabaseSync, input: Orga
       const group = readGroup(database, intent.operationId, row.id);
       if (!group || group.phase !== "files_complete" || group.failureCode) throw new Error("Vorherige Kopiergruppe ist ungeklärt");
       if (group.intent.planRevision !== intent.planRevision) throw new Error("Kopiergruppen gehören zu unterschiedlichen Planversionen");
+      if (group.intent.permissionPolicy !== intent.permissionPolicy) throw new Error("Kopiergruppen gehören zu unterschiedlichen Zielrechtepolitiken");
       if (group.intent.database.id === intent.database.id ||
           group.intent.files.some((file) => intent.files.some((other) => other.id === file.id))) {
         throw new Error("Kopierjournal-Schritt-ID wurde bereits verwendet");

@@ -45,6 +45,106 @@ die Entscheidungen dokumentiert.
 
 ## Geplante Erweiterung: Alben und Ordner verwalten
 
+Aktueller Folgeschritt: Auch ein Verschieben zwischen verschiedenen externen
+Immich-Bibliotheken ist gewünscht. Neue Dateivorschauen zeigen dafür die
+Quell- und die eindeutig ermittelte Zielbibliothek je Asset; alte Vorschauen
+ohne diese Zielangabe bleiben lesbar. Ein Wechsel bleibt in der Zielprüfung
+und Ausführung blockiert. Die interne Kopier-Recovery kann nun Vorwärts- und
+Rückwärtszustände für einen solchen Wechsel beurteilen, verlangt dabei aber
+eine exakt passende Änderung von `asset.libraryId` neben allen Pfadänderungen.
+Kopierjournal und Runner erlauben weiterhin keine Dateiphasen für diese
+Wechsel. Produktiver Dateisystem- und Datenbanktreiber, geprüfte Recovery
+und die tatsächliche Freigabe fehlen weiterhin.
+
+Aktuelle Rechteentscheidung vom 02.12.2026: Der Betreiber erlaubt bewusst
+einheitliche Zielrechte statt unveränderter bisheriger Datei-ACLs.
+Die nach dem NAS-Test ausdrücklich eingegrenzte Regel lautet:
+`users` erhält Lesen, Schreiben und Löschen nur im Rahmen der
+übergeordneten Berechtigungen; bestehende Sperren bleiben erhalten.
+Immich-Zugang ist zwingend. Ein gemeinsamer Mount ist ausgeschlossen.
+`1026:100` allein beweist diese
+Rechte wegen NFS-Abbildung und Synology-ACLs nicht. Die neue Politik ist
+jetzt in Vorschauversionen, verschlüsselten Gesamtentwürfen und optionalen
+Kopierabsichten gebunden; alte Stände werden nicht umgedeutet, gemischte
+Vorschaupolitiken abgewiesen. Neue Vorschauen verwenden
+`target-parent-scoped-users-immich-v1`; die frühere uneingeschränkte
+`target-shared-users-immich-v1`-Regel bleibt als historischer Vertrag lesbar.
+UI-Hinweise unterscheiden beide Regeln sowie Stände ohne Politik.
+Der produktive NAS-Treiber und die Rechte-/Recoveryabnahme fehlen:
+Runner und Journal blockieren neue Zielrechte-Dateiphasen explizit mit
+`TARGET_PERMISSION_ADAPTER_REQUIRED`. 62 gezielte Vorschau-/Plan-/Journaltests,
+zehn isolierte NAS-/Home-Tests und zwei Container-Zugriffstests erfolgreich,
+ebenso Gesamtbuild, strikter Frontend-API-Typecheck und IDE-Diagnostik.
+Ältere `strict-preserve`-Abschnitte unten beschreiben den
+bisherigen Stand. Sichere Wiederherstellung der Quellrechte, Inhaltserhalt
+und DB-Konsistenz bleiben erforderlich. Details:
+[aktuelle Zielrechte-Entscheidung](architecture.md#aktuelle-zielrechte-entscheidung-vom-02122026).
+
+Aktueller NAS-Prüfstand: Die eingeschränkte Schlüsselanmeldung ist noch
+nicht nutzbar. Die Vorbereitung einer Home-Rechteänderung wurde vor
+`apply` abgebrochen: Native ACL-Kopien unter einem anderen Elternordner
+enthielten nicht dieselben geerbten Allow-/Deny-Einträge. Gleiche
+Archive-Flags genügen nicht als Wiederherstellungsnachweis. Keine weitere
+Home- oder SSH-Konfigurationsänderung; fehlgeschlagene Metadatensicherung
+nicht überschreiben oder löschen.
+Stattdessen ist ausschließlich ein neuer synthetischer Testunterordner
+freigegeben. Das neue [NAS-Testskript](../scripts/organization-e2e/nas-permission-test.sh)
+benötigt kein `getent`, prüft lokale effektive Gruppenmitgliedschaften
+und echte Zugriffe nach Identitätswechsel, einschließlich gegenseitigem
+Lesen, Schreiben und Löschen. Nach der ausdrücklichen Entscheidung,
+bestehende Sperren zu erhalten, weist es ausgeschlossene lokale
+Identitäten numerisch aus. Fehlender Immich-Elternzugang blockiert.
+Es legt einen frischen Unterordner `parent-policy-v1` innerhalb des
+nachweislich vorhandenen synthetischen Testbereichs an. Der alte
+Zwischenstand bleibt unberührt; existierende neue Testziele werden
+abgewiesen, unbekannte Testbereiche nicht übernommen.
+Es verändert weder übergeordnete ACLs noch produktive Dateien und behält
+den Testordner zur Prüfung. Fehler lassen synthetischen Zwischenstand
+stehen; kein automatischer privilegierter Aufräumlauf.
+Die isolierten Linux-Tests verwenden nur einen ausdrücklich simulierten
+ACL-Treiber. Der echte eingegrenzte DSM-Lauf ist inzwischen erfolgreich:
+14 lokale Identitäten bestanden gegenseitiges Lesen, Schreiben und
+Löschen; drei übergeordnete Ausschlüsse blieben nachweislich erhalten.
+Dies ist ein lokaler Mitgliedschafts-Snapshot, kein Vollständigkeitsbeweis
+für Verzeichnisdienste oder Nachweis der Quell-ACL-Recovery.
+Der produktive Adapter bleibt gesperrt.
+Der erste echte Lauf brach bereits vor der Verzeichnisanlage ab:
+`su` verweigerte ein abgelaufenes Konto. Es wurde kein Konto aktiviert.
+Ein separat geprüfter numerischer `sudo`-Prozess konnte dessen UID lesen.
+Das Skript verwendet deshalb jetzt ausschließlich nichtinteraktives
+`sudo -n -u '#UID'` für feste Prüfprozesse, ohne Login oder Kontoänderung.
+Der angepasste DSM-Test erreichte echte Dateizugriffe und brach bei einem
+lokalen Gruppenmitglied ab. Eine separate unprivilegierte Prüfung
+bestätigte: Dieses Mitglied darf bereits den übergeordneten Bilderordner
+nicht durchqueren. Der Testordner mit synthetischem Zwischenstand bleibt
+erhalten. Keine produktiven Dateien oder Parent-Rechte wurden geändert.
+Die Anforderung „alle users können zugreifen“ ist damit unter unveränderten
+übergeordneten Sperren nicht erfüllt. Der Betreiber hat ausdrücklich
+`preserve-exclusions` gewählt. Deshalb neue Politik statt stiller
+Abschwächung vorhandener Revisionen oder Journale.
+Beide temporären Downloadserver sind beendet, öffentliche Stagingdateien
+entfernt. Die frühere uneingeschränkte NAS-Abnahme bleibt ausdrücklich
+fehlgeschlagen; die ausdrücklich eingegrenzte Regel wurde anschließend
+erfolgreich geprüft. Alle drei temporären Downloadserver sind beendet.
+
+Zusätzlicher echter NFS-Zielzugriff über
+[nfs-target-access.mjs](../scripts/organization-e2e/nfs-target-access.mjs):
+Ein separater, netzloser Container mit unveränderlichem lokal vorhandenem
+Immich-Image, UID/GID `1026:100`, ohne Zusatzgruppen oder Capabilities
+bestand exklusives Anlegen, Lesen, Schreiben, Datei-/Verzeichnissync und
+geprüftes Löschen ausschließlich im synthetischen Ziel.
+Verzeichnisowner bleibt `1026:100`, die neue Datei wurde durch NFS jedoch
+`1024:100` zugeordnet. Container-UID und NAS-Dateiowner sind also weiterhin
+nicht identisch. Die Testdatei und der kurzlebige Container sind entfernt.
+Ein zunächst zu strenger Test auf `nlink=0` bei noch offenem gelöschtem
+NFS-Handle wurde korrigiert: erst schließen, Verzeichnis synchronisieren
+und fehlenden ursprünglichen Namen prüfen; keine `.nfs`-Dateien manuell
+löschen. Der zweite reale Lauf war erfolgreich, ohne Zwischenreste.
+Dieser Zugriffstest ist ausdrücklich **kein** Kopier-/Move-/DB-Test.
+Native Quellrechte- und Eigentümerwiederherstellung, vollständige
+NFS-Übertragung samt Fehlerabnahme sowie ein freigegebener
+NAS-Schreib-/Recoveryadapter fehlen weiterhin.
+
 Die Spezifikation „immich album to folder spec“ wird als Erweiterung des
 bestehenden Mappers umgesetzt, nicht als neues Produkt. Die verbindlichen
 Architektur- und Abnahmeanforderungen stehen in
@@ -71,9 +171,48 @@ Mapper-ZIP-Backup/Restore einschließlich Legacy-Archiven ohne Profiltabelle.
 Unbekannte Felder (insbesondere Secrets und CLI-Modi), überlappende Auswahl
 innerhalb einer Root und nicht mehr konfigurierte Roots werden abgewiesen.
 Navigation berücksichtigt ungespeicherte Änderungen; direkte Nichtadmin-
-Navigation lädt keine Profile. Das ist ausschließlich Konfiguration, keine
-CREATE-Vorschau oder Skriptausführung. Erweiterte Filter, Regex, `.albumprops`,
-physische Überschneidungsprüfung zwischen Roots und Creator-Lauf fehlen.
+Navigation lädt keine Profile. Hinzu kommt jetzt eine separat berechnete,
+rein lesende CREATE-Vorschau für gespeicherte, unveränderte Profile:
+persönlicher Key, Immich 3.3.5, vier Leserechte, eindeutige eigene externe
+Library-Zuordnung, Dateisystemidentität der ausgewählten Verzeichnisse,
+neue/bestehende Albumziele und tatsächliche Zusatzzuordnungen. Mehrdeutige
+Namen, fremde Zielalben, mehrere Quellordner pro Name und Unicode-Kollisionen
+werden sichtbar blockiert. Bei Bestandsänderungen, ungültigen Antworten oder
+Grenzüberschreitungen kein Teilergebnis. Die gesamte sichtbare Timeline-/
+Archivauswahl ist zunächst auf 1000 Assets begrenzt, auch wenn nur ein
+Unterordner gewählt ist; Partnerassets werden nicht zugeordnet. Archivassets
+dienen nur zur Unterdrückung von Live-Photo-Videokomponenten. Dateien direkt
+in der ausgewählten Root bilden kein Album.
+
+Wichtige Korrektur gegenüber der ersten Profiloberfläche: Ein positiver
+`ALBUM_LEVELS`-Wert ist eine Anzahl von Ebenen, zwei positive Werte sind ein
+zusammenhängender Bereich, keine beliebige Ebenenliste. Die UI erklärt dies
+ausdrücklich. Gespeicherte Altprofile mit mehr als zwei Werten oder fallender
+Reihenfolge bleiben lesbar, werden aber vor jeder Vorschau mit erklärtem
+Fehler abgewiesen; keine stille Interpretation als CLI-Parameter.
+
+Gesamtbuild, strikter API-Typecheck und gezielte Linux-Tests sind erfolgreich.
+Die echte rein lesende Vorschau wurde gegen die wieder gestartete isolierte
+Immich-3.3.5-Restoreinstanz mit einem synthetischen Asset geprüft:
+20 API-GETs und acht Metadatensuchen, keine mutierende Immich-Route,
+Albumliste/Assetmetadaten und Originalbytes unverändert. Danach ausschließlich
+den Teststack wieder gestoppt; Produktions-IDs, Startzeiten und Images
+unverändert. Erweiterte Filter, Regex, `.albumprops`, vollständige physische
+Überschneidungsprüfung zwischen Roots und Creator-Lauf fehlen weiterhin.
+
+Zusätzlich lokal implementiert: interner CREATE-Runner mit dauerhaftem
+Intent-/Ergebnisjournal in der separaten Operationsdatenbank, exakten
+Album-/Eigentümer-/Mitgliedschaftsnachweisen und atomarem Gesamtabschluss.
+Fehler oder ein unterbrochener Serverlauf führen zur Recovery-Sperre,
+nicht zur automatischen Wiederholung oder Löschung. Generischer Abschluss,
+neue Operation und Mapper-Restore können das Journal nicht umgehen.
+Sanitisierter Status ist in Creator-Bereich, Albumorganisation und
+Einstellungen sichtbar. Die öffentliche Oberfläche bleibt ausdrücklich
+Konfiguration plus Lesevorschau: kein Live-Endpunkt, kein produktiver
+Schreibtreiber, keine Recoveryausführung und kein neues Deployment.
+Anbindung eines privaten, aus der Vorschau neu geprüften Ausführungsplans,
+vollständige Schreibkoordination und evidenzbasierte Recovery sind weiter
+offen. Der NAS-ACL-Blocker für produktive Moves bleibt unverändert.
 
 Nächster read-only Zielprüfungsbaustein: Aus freigegebener Root,
 Unterordnersegmenten und Dateiname wird über die bestehenden

@@ -35,6 +35,14 @@ export type CopyRecoveryAssessment = {
     "target_missing_after_commit" | "journal_outcome_conflict" | "database_state_unverified" }>;
 };
 
+export function assertOrganizationCopyExecutionLibrarySupported(files: readonly OrganizationFileIntent[]): void {
+  if (files.some((file) => file.sourceLibraryId !== file.targetLibraryId)) {
+    throw Object.assign(new Error("Bibliotheksübergreifende Ausführung ist noch nicht verfügbar"), {
+      statusCode: 409, code: "CROSS_LIBRARY_EXECUTION_UNAVAILABLE"
+    });
+  }
+}
+
 export function validateOrganizationCopyGroup(
   files: readonly OrganizationFileIntent[], database: OrganizationDatabaseIntent
 ): void {
@@ -45,9 +53,9 @@ export function validateOrganizationCopyGroup(
   }
   const changes = normalizeDatabaseChanges(database.changes);
   const first = files[0];
-  if (!first || !validId(first.assetId) || !validId(first.sourceLibraryId) ||
-      first.sourceLibraryId !== first.targetLibraryId || files.filter((file) => file?.fileKind === "original").length !== 1) {
-    throw new Error("Kopier-Recovery benötigt genau ein externes Original derselben Bibliothek");
+  if (!first || !validId(first.assetId) || !validId(first.sourceLibraryId) || !validId(first.targetLibraryId) ||
+      files.filter((file) => file?.fileKind === "original").length !== 1) {
+    throw new Error("Kopier-Recovery benötigt genau ein externes Original mit Quell- und Zielbibliothek");
   }
   const paths = new Set<string>(), fields = new Set<number>();
   const albums = (value: readonly string[]) => {
@@ -83,6 +91,11 @@ export function validateOrganizationCopyGroup(
       !(change.field.entity === "asset" && change.field.id === first.assetId && change.field.column === "libraryId" &&
         change.before === first.sourceLibraryId && change.after === first.targetLibraryId))) {
     throw new Error("Nicht zugeordnete Datenbankänderung der Kopier-Recovery");
+  }
+  if (first.sourceLibraryId !== first.targetLibraryId && !changes.some((change) =>
+    change.field.entity === "asset" && change.field.id === first.assetId && change.field.column === "libraryId" &&
+    change.before === first.sourceLibraryId && change.after === first.targetLibraryId)) {
+    throw new Error("Bibliothekswechsel benötigt eine passende Datenbankänderung");
   }
 }
 

@@ -4,6 +4,8 @@
   import { api, type AppSettings, type BackupInfo, type BackupStatus, type OrganizationBackupAttemptStatus, type RestoreResult, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
   import OrganizationCopyStatus from "./OrganizationCopyStatus.svelte";
+  import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
+  import type { OrganizationCreatorProgress } from "./api.js";
   import type { OrganizationCopyProgress } from "./api.js";
 
   let { onSaved, onRestored, busy = $bindable(false) }: {
@@ -29,6 +31,7 @@
   let unresolvedOperation = $state<UnresolvedOrganizationOperation | null>(null);
   let organizationBackupAttempt = $state<OrganizationBackupAttemptStatus | null>(null);
   let organizationCopyProgress = $state<OrganizationCopyProgress | null>(null);
+  let organizationCreatorProgress = $state<OrganizationCreatorProgress | null>(null);
 
   function message(reason: unknown) { return reason instanceof Error ? reason.message : "Einstellungen konnten nicht geladen werden"; }
   function date(value: string) { return new Date(value).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }); }
@@ -60,12 +63,14 @@
       unresolvedOperation = result.operation;
       organizationBackupAttempt = result.backupAttempt;
       organizationCopyProgress = result.copyProgress ?? null;
+      organizationCreatorProgress = result.creatorProgress ?? null;
       operationCheck = "ready";
       return result.operation === null;
     } catch (reason) {
       unresolvedOperation = null;
       organizationBackupAttempt = null;
       organizationCopyProgress = null;
+      organizationCreatorProgress = null;
       operationCheck = "error";
       operationCheckError = message(reason);
       return false;
@@ -174,6 +179,7 @@
         <p class="error" role="alert">Import gesperrt: Organisationsvorgang {unresolvedOperation.id} ist ungelöst. Den Eintrag und zugehörige Daten nicht manuell löschen.</p>
         {#if organizationBackupAttempt}<OrganizationBackupStatus attempt={organizationBackupAttempt} />{/if}
         {#if organizationCopyProgress}<OrganizationCopyStatus progress={organizationCopyProgress} />{/if}
+        {#if organizationCreatorProgress}<OrganizationCreatorStatus progress={organizationCreatorProgress} />{/if}
       {:else}
         <p role="status">Kein ungelöster Organisationsvorgang eingetragen. Der Server prüft den Status beim Import erneut.</p>
       {/if}

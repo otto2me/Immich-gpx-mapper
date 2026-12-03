@@ -6,6 +6,47 @@ import { join } from "node:path";
 import { buildOrganizationMovePreview, collectOrganizationMovePreview } from "../dist/organization-move-preview.js";
 import { inspectOrganizationPreviewFolder } from "../dist/organization-folders.js";
 import { previewFixture, albumId, assetId, otherAssetId, selection } from "./organization-preview-fixture.mjs";
+import { createHash } from "node:crypto";
+import { isOrganizationMovePreview } from "../dist/organization-preview-store.js";
+import { parseOrganizationMovePreview } from "../../frontend/src/lib/api.ts";
+import { buildOrganizationPreviewComparison } from "../dist/organization-preview-comparison.js";
+
+test("target permission policy binds new revisions, preserves legacy snapshots and rejects silent policy changes", () => {
+  const { inspection, folder } = previewFixture();
+  const preview = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(preview.permissionPolicy, "target-parent-scoped-users-immich-v1");
+  assert.equal(isOrganizationMovePreview(preview), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview }, albumId), preview);
+  const stripped = structuredClone(preview);
+  delete stripped.permissionPolicy;
+  assert.equal(isOrganizationMovePreview(stripped), false);
+  const legacy = { ...stripped, revision: createHash("sha256").update(JSON.stringify({
+    snapshotId: stripped.snapshotId, skippedAssetIds: stripped.skippedAssetIds
+  })).digest("hex") };
+  assert.equal(isOrganizationMovePreview(legacy), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: legacy }, albumId), legacy);
+  assert.notEqual(legacy.revision, preview.revision);
+  assert.equal("permissionPolicy" in parseOrganizationMovePreview({ preview: legacy }, albumId), false);
+  const previous = { ...preview, permissionPolicy: "target-shared-users-immich-v1" };
+  assert.equal(isOrganizationMovePreview(previous), false);
+  previous.revision = createHash("sha256").update(JSON.stringify({
+    snapshotId: previous.snapshotId, skippedAssetIds: previous.skippedAssetIds, permissionPolicy: previous.permissionPolicy
+  })).digest("hex");
+  assert.equal(isOrganizationMovePreview(previous), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: previous }, albumId), previous);
+  assert.notEqual(previous.revision, preview.revision);
+  assert.equal(isOrganizationMovePreview({ ...previous, permissionPolicy: preview.permissionPolicy }), false);
+  for (const policy of ["strict-preserve", "target-shared", null, undefined, { group: "users" }]) {
+    assert.equal(isOrganizationMovePreview({ ...preview, permissionPolicy: policy }), false);
+    assert.throws(() => parseOrganizationMovePreview({ preview: { ...preview, permissionPolicy: policy } }, albumId));
+  }
+  assert.throws(() => buildOrganizationPreviewComparison([
+    preview, { ...legacy, albumId: otherAssetId }
+  ]), /Zielrechtepolitiken/);
+  assert.throws(() => buildOrganizationPreviewComparison([
+    preview, { ...previous, albumId: otherAssetId }
+  ]), /Zielrechtepolitiken/);
+});
 
 test("builds deterministic original/sidecar path previews and exact conservative capacity", () => {
   const { inspection, folder } = previewFixture();
@@ -33,6 +74,43 @@ test("builds deterministic original/sidecar path previews and exact conservative
     change(copy);
     assert.notEqual(buildOrganizationMovePreview(copy, folder).snapshotId, result.snapshotId);
   }
+});
+
+test("records source and destination libraries without allowing cross-library execution", () => {
+  const { inspection, folder } = previewFixture();
+  const original = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(original.assets[0].targetLibraryId, original.assets[0].libraryId);
+  const legacy = structuredClone(original);
+  delete legacy.assets[0].targetLibraryId;
+  assert.equal(isOrganizationMovePreview(legacy), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: legacy }, albumId), legacy);
+
+  for (const file of inspection.result.libraryInspection.files) {
+    file.libraryId = otherAssetId;
+    file.reasons = ["target_library_change"];
+  }
+  const changed = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(changed.assets[0].targetLibraryId, otherAssetId);
+  assert.equal(changed.checksPassed, false);
+  assert.notEqual(changed.snapshotId, original.snapshotId);
+  assert.equal(isOrganizationMovePreview(changed), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: changed }, albumId), changed);
+  for (const targetLibraryId of [null, changed.assets[0].libraryId, "invalid"]) {
+    const invalid = structuredClone(changed);
+    invalid.assets[0].targetLibraryId = targetLibraryId;
+    assert.equal(isOrganizationMovePreview(invalid), false);
+    assert.throws(() => parseOrganizationMovePreview({ preview: invalid }, albumId));
+  }
+
+  for (const file of inspection.result.libraryInspection.files) {
+    file.libraryId = null;
+    file.reasons = ["target_library_ambiguous"];
+  }
+  const ambiguous = buildOrganizationMovePreview(inspection, folder);
+  assert.equal(ambiguous.assets[0].targetLibraryId, null);
+  assert.equal(ambiguous.checksPassed, false);
+  assert.equal(isOrganizationMovePreview(ambiguous), true);
+  assert.deepEqual(parseOrganizationMovePreview({ preview: ambiguous }, albumId), ambiguous);
 });
 
 test("filesystem observations are snapshot-bound for originals and sidecars, without accepting partial identities", () => {

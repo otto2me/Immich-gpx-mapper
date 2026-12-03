@@ -70,6 +70,62 @@ async function fixture(run) {
 }
 const advance = (store, group, event) => store.recordCopyEvent(group.intent.operationId, group.intent.id, group.revision, event);
 
+test("both target policies are immutable and durable but cannot advance without a verified NAS adapter", async () => {
+  for (const policy of ["target-shared-users-immich-v1", "target-parent-scoped-users-immich-v1"]) {
+  await fixture(async ({ root, store }) => {
+    const operation = store.reserve("move", "admin"), input = {
+      ...intent(operation.id, 1), permissionPolicy: policy
+    };
+    backup(store, operation.id);
+    for (const permissionPolicy of [null, undefined, "strict-preserve", "uid:1026", {}]) {
+      assert.throws(() => store.recordCopyIntent({ ...input, permissionPolicy }), /Zielrechtepolitik/);
+    }
+    const group = store.recordCopyIntent(input);
+    assert.equal(group.intent.permissionPolicy, input.permissionPolicy);
+    const legacy = { ...input }; delete legacy.permissionPolicy;
+    assert.throws(() => store.recordCopyIntent(legacy), /anderer Absicht/);
+    const changed = { ...input, permissionPolicy: policy === "target-shared-users-immich-v1"
+      ? "target-parent-scoped-users-immich-v1" : "target-shared-users-immich-v1" };
+    assert.throws(() => store.recordCopyIntent(changed), /anderer Absicht/);
+    const reopened = await OrganizationOperations.open(root);
+    try {
+      assert.deepEqual(reopened.copyGroup(operation.id, input.id), group);
+      assert.equal(reopened.unresolvedStatus().copyProgress.permissionPolicy, input.permissionPolicy);
+      assert.deepEqual(parseOrganizationOperationResponse(reopened.unresolvedStatus()), reopened.unresolvedStatus());
+      assert.throws(() => parseOrganizationOperationResponse({
+        ...reopened.unresolvedStatus(), copyProgress: { ...reopened.unresolvedStatus().copyProgress, permissionPolicy: "uid:1026" }
+      }), /Zielrechtepolitik/);
+      for (const event of events(input)) {
+        assert.throws(() => advance(reopened, group, event), { code: "TARGET_PERMISSION_ADAPTER_REQUIRED" });
+        assert.equal(reopened.copyGroup(operation.id, input.id).events.length, 0);
+      }
+      assert.throws(() => reopened.finish(operation.id, "completed"), /Abschlussprüfung/);
+      const failed = advance(reopened, group, { kind: "failure", code: "TARGET_PERMISSION_ADAPTER_REQUIRED" });
+      assert.equal(failed.intent.permissionPolicy, input.permissionPolicy);
+      assert.equal(reopened.get(operation.id).state, "recovery_required");
+    } finally { reopened.close(); }
+  });
+  }
+});
+
+test("cross-library intents remain durable but cannot advance before execution support exists", async () => {
+  await fixture(async ({ root, store }) => {
+    const operation = store.reserve("move", "admin"), input = intent(operation.id, 2);
+    for (const file of input.files) file.targetLibraryId = "other-library";
+    input.database.changes.at(-1).after = "other-library";
+    backup(store, operation.id);
+    const group = store.recordCopyIntent(input);
+    assert.throws(() => advance(store, group, { kind: "target_intent", fileId: input.files[0].id }),
+      { code: "CROSS_LIBRARY_EXECUTION_UNAVAILABLE" });
+    const reopened = await OrganizationOperations.open(root);
+    try {
+      assert.deepEqual(reopened.copyGroup(operation.id, input.id), group);
+      assert.throws(() => advance(reopened, group, { kind: "target_intent", fileId: input.files[0].id }),
+        { code: "CROSS_LIBRARY_EXECUTION_UNAVAILABLE" });
+    } finally { reopened.close(); }
+  });
+});
+
 test("copy groups require a recorded DB backup, preserve immutable intents and serialize open groups", async () => {
   await fixture(async ({ root, store }) => {
     const operation = store.reserve("move", "admin"), input = intent(operation.id);

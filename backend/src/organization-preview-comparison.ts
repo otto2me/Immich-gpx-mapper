@@ -224,6 +224,9 @@ export function buildOrganizationPreviewComparison(previews: readonly Organizati
         (preview.sourceExclusions?.assets.length ?? 0), 0) > 1000) {
     throw new Error("Ungültige Albumvorschauen für Gesamtplanung");
   }
+  if (previews.some((preview) => preview.permissionPolicy !== previews[0].permissionPolicy)) {
+    throw Object.assign(new Error("Unterschiedliche Zielrechtepolitiken; alle ausgewählten Vorschauen neu berechnen"), { statusCode: 409 });
+  }
   const sourceEvidence = new Map<string, string>();
   const exclusions = new Map<string, { assetId: string; albumIds: string[]; excludedAlbumIds: string[] }>();
   const inventoryIds = new Set(previews.flatMap((preview) =>

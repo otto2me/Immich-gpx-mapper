@@ -1,12 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
+  import type { OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
   import { api, parseOrganizationCreatorProfiles, type OrganizationCreatorProfile, type OrganizationCreatorProfiles,
-    type FolderRoot, type FolderListing } from "./api.js";
+    type FolderRoot, type FolderListing, type OrganizationCreatorPreview, type CreatorAlbumConflict } from "./api.js";
   let { busy = $bindable(false), dirty = $bindable(false) }: { busy?: boolean; dirty?: boolean } = $props();
   let saved = $state<OrganizationCreatorProfiles>({ revision: null, profiles: [] });
   let roots = $state<FolderRoot[]>([]);
   let listing = $state<FolderListing | null>(null);
   let loading = $state(true);
+  let operation = $state<UnresolvedOrganizationOperation | null>(null);
+  let creatorProgress = $state<OrganizationCreatorProgress | null>(null);
+  let operationError = $state("");
+  let operationLoading = $state(true);
+  let operationRevision = 0;
   let browsing = $state(false);
   let error = $state("");
   let folderError = $state("");
@@ -19,14 +26,17 @@
   let separator = $state(" ");
   let includeAssigned = $state(false);
   let transfer = $state("");
+  let preview = $state<OrganizationCreatorPreview | null>(null);
+  let previewRevision = 0;
   let browseRevision = 0;
   let loadRevision = 0;
   const unavailable = $derived(selected.some((selection) => !roots.some((root) => root.id === selection.rootId)));
-  const edited = () => { dirty = true; notice = ""; };
+  const edited = () => { dirty = true; notice = ""; preview = null; ++previewRevision; };
   const message = (reason: unknown) => reason instanceof Error ? reason.message : "Creator-Konfiguration konnte nicht verarbeitet werden";
   function discard(): boolean { return !dirty || confirm("Ungespeicherte Creator-Konfiguration verwerfen?"); }
   function edit(profile?: OrganizationCreatorProfile) {
     if (!discard()) return false;
+    preview = null; ++previewRevision;
     editingId = profile?.id ?? "";
     name = profile?.name ?? "";
     selected = profile ? structuredClone($state.snapshot(profile.roots)) : [];
@@ -39,6 +49,7 @@
   async function load() {
     if (!discard()) return;
     const revision = ++loadRevision;
+    preview = null; ++previewRevision;
     ++browseRevision;
     listing = null; browsing = false; folderError = "";
     ready = false; loading = true; error = ""; notice = "";
@@ -48,6 +59,17 @@
       saved = profiles; roots = allowed; dirty = false; edit(); ready = true;
     } catch (reason) { if (revision === loadRevision) error = message(reason); }
     finally { if (revision === loadRevision) loading = false; }
+  }
+  async function checkOperation() {
+    const revision = ++operationRevision;
+    preview = null; ++previewRevision;
+    operationLoading = true; operationError = ""; operation = null; creatorProgress = null;
+    try {
+      const result = await api.albumOrganizationOperation();
+      if (revision !== operationRevision) return;
+      operation = result.operation; creatorProgress = result.creatorProgress ?? null;
+    } catch (reason) { if (revision === operationRevision) operationError = message(reason); }
+    finally { if (revision === operationRevision) operationLoading = false; }
   }
   async function browse(rootId: string, segments: string[]) {
     const revision = ++browseRevision;
@@ -70,13 +92,13 @@
     selected = [...selected, candidate]; edited(); folderError = "";
   }
   function profile(): OrganizationCreatorProfile {
-    if (!/^(?:-1|[1-9]\d*(?:\s*,\s*[1-9]\d*)*)$/.test(levels.trim())) {
-      throw new Error("Albumebenen: -1 allein oder eindeutige Zahlen von 1 bis 64, durch Komma getrennt.");
+    if (!/^(?:-1|[1-9]\d*(?:\s*,\s*[1-9]\d*)?)$/.test(levels.trim())) {
+      throw new Error("Albumebenen: -1, eine positive Anzahl oder Start,Ende als zusammenhängender Bereich.");
     }
     const albumLevels = levels.split(",").map((part) => Number(part.trim()));
-    if (albumLevels.length > 16 || new Set(albumLevels).size !== albumLevels.length ||
+    if (albumLevels.length > 2 || albumLevels.length === 2 && albumLevels[1] <= albumLevels[0] ||
         albumLevels.some((level) => !Number.isInteger(level) || level !== -1 && (level < 1 || level > 64))) {
-      throw new Error("Albumebenen: höchstens 16 unterschiedliche Ebenen von 1 bis 64 oder -1 allein.");
+      throw new Error("Albumebenen: Anzahl von 1 bis 64, aufsteigender Bereich Start,Ende oder -1 allein.");
     }
     if (!name.trim() || name.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
       throw new Error("Profilname: 1 bis 80 Zeichen ohne Steuerzeichen erforderlich.");
@@ -90,13 +112,14 @@
     return parseOrganizationCreatorProfiles({ revision: "a".repeat(64), profiles: [candidate] }).profiles[0];
   }
   async function persist(profiles: OrganizationCreatorProfile[]) {
+    preview = null; ++previewRevision;
     busy = true; error = ""; notice = "";
     try {
       saved = await api.saveOrganizationCreatorProfiles({ revision: saved.revision, profiles });
       dirty = false;
       const current = saved.profiles.find((item) => item.id === editingId);
       edit(current);
-      notice = "Konfiguration gespeichert. Keine Immich-Alben oder Dateien geändert; Vorschau und Ausführung sind noch nicht verfügbar.";
+      notice = "Konfiguration gespeichert. Keine Immich-Alben oder Dateien geändert. Die rein lesende Vorschau kann jetzt ausdrücklich gestartet werden.";
     } catch (reason) { error = message(reason); }
     finally { busy = false; }
   }
@@ -134,7 +157,23 @@
       notice = "Import als ungespeicherte Kopie geladen. Roots und Parameter prüfen; es wurde nichts ausgeführt.";
     } catch (reason) { error = message(reason); }
   }
-  onMount(() => { void load(); return () => { browseRevision++; loadRevision++; }; });
+  async function previewProfile() {
+    if (busy || dirty || !saved.revision || !editingId || operationLoading || operationError || operation) return;
+    const revision = ++previewRevision;
+    preview = null; error = ""; notice = ""; busy = true;
+    try {
+      const result = await api.organizationCreatorPreview(editingId, saved.revision);
+      if (revision === previewRevision) preview = result;
+    } catch (reason) { if (revision === previewRevision) error = message(reason); }
+    finally { if (revision === previewRevision) busy = false; }
+  }
+  const conflictLabel: Record<CreatorAlbumConflict, string> = {
+    multiple_source_folders: "Mehrere Quellordner ergeben denselben Albumnamen; Profil enger auswählen oder Benennung ändern.",
+    ambiguous_existing_album: "Mehrere bestehende Alben haben denselben normalisierten Namen; keine automatische Auswahl.",
+    foreign_album: "Namensgleiches Album gehört nicht dem persönlichen Immich-Konto.",
+    normalized_name_collision: "Unterschiedliche Schreibweisen ergeben denselben Unicode-normalisierten Namen."
+  };
+  onMount(() => { void load(); void checkOperation(); return () => { browseRevision++; loadRevision++; previewRevision++; operationRevision++; }; });
 </script>
 
 <svelte:window onbeforeunload={(event) => { if (dirty || busy) event.preventDefault(); }} />
@@ -142,13 +181,24 @@
   <h1 id="folder-albums-title">Ordner zu Alben</h1>
   <p>Eigenständiger Adminbereich ohne geöffnetes Album. Hier werden persönliche Konfigurationsprofile vorbereitet – keine neuen Dateien verschoben und keine Immich-Alben verändert.</p>
   <div class="warning" role="note">
-    <strong>Nur Konfiguration – noch keine Vorschau oder Ausführung</strong>
+    <strong>Konfiguration und rein lesende Vorschau – keine Ausführung</strong>
     <p>Vorgesehen: Creator 2.0.3 mit immichpy 9.2.4, zunächst CREATE. Dessen Dry-Run schützt CREATE nicht.
-      Die spätere Vorschau wird deshalb separat im Mapper berechnet, ohne das Skript auszuführen.
+      Die Vorschau wird deshalb separat im Mapper berechnet, ohne das Skript auszuführen.
       Profil speichern ist weder Vorschau noch Freigabe. CLEANUP, DELETE_ALL und synchronisierendes Entfernen sind nicht verfügbar.</p>
     <p>Vor einem Lauf müssen persönliche Immich-Rechte, kompatible Version, Quellzuordnung, Auswahlkonflikte und Operationssperre erneut geprüft werden.
       Ein Profil enthält keine API-Keys, Passwörter oder ausführbaren Befehle.</p>
   </div>
+  <section aria-label="Organisationssperre">
+    {#if operationLoading}<p role="status">Operationsregister wird geprüft ...</p>
+    {:else if operationError}<p class="error" role="alert">{operationError} Die Vorschau bleibt bis zur erfolgreichen Prüfung gesperrt.</p>
+    {:else if operation}
+      <p role="alert">Ein {operation.kind === "creator" ? "Creator-" : "Move-"}Vorgang ist noch
+        {operation.state === "recovery_required" ? "ungeklärt und benötigt Recovery" : "aktiv"}.
+        Neue Vorschauen bleiben gesperrt.</p>
+      {#if creatorProgress}<OrganizationCreatorStatus progress={creatorProgress} />{/if}
+    {:else}<p>Kein ungelöster Organisationsvorgang registriert. Dies ist keine Ausführungsfreigabe.</p>{/if}
+    <button type="button" disabled={busy || operationLoading} onclick={checkOperation}>Operationsstatus erneut prüfen</button>
+  </section>
   {#if loading}<p role="status">Creator-Konfiguration wird geladen ...</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
@@ -195,7 +245,7 @@
         {#if unavailable}<p class="error" role="alert">Mindestens eine Root ist nicht mehr freigegeben. Vor dem Speichern entfernen oder neu auswählen.</p>{/if}
         <h2>Albumbenennung und Auswahl</h2>
         <label>Albumebenen<input required bind:value={levels} oninput={edited} aria-describedby="creator-level-help" /></label>
-        <p id="creator-level-help">Konfigurationswert ALBUM_LEVELS: -1 allein für den untersten Ordnernamen oder eindeutige Ebenen von 1 bis 64, z. B. 2,3. Tatsächliche Albumvorschau folgt separat.</p>
+        <p id="creator-level-help">ALBUM_LEVELS gemäß Creator 2.0.3: -1 für den untersten Ordnernamen; eine positive Zahl ist die Anzahl der ersten Ebenen; zwei Zahlen sind Start,Ende eines zusammenhängenden Bereichs (1 bis 64). Beispiel für Jahr / Reise / Tag: 2 → Jahr Reise, 2,3 → Reise Tag. Keine frei wählbare Ebenenliste. Dateien direkt im ausgewählten Quellordner bilden kein Album.</p>
         <label>Trennzeichen<input required maxlength="16" bind:value={separator} oninput={edited} /></label>
         <label class="toggle"><input type="checkbox" bind:checked={includeAssigned} onchange={edited} /> Auch bereits Alben zugeordnete Assets berücksichtigen (FIND_ASSETS_IN_ALBUMS)</label>
         <p>Weitere Filter, Regex-Regeln, Albumdarstellung und lokale .albumprops-Dateien sind noch nicht integriert; keine ungeprüften CLI-Parameter möglich.</p>
@@ -214,6 +264,28 @@
         <button type="button" disabled={busy || !transfer.trim()} onclick={importProfile}>JSON als Kopie übernehmen</button>
       </div>
     </details>
+    <section aria-labelledby="creator-preview-title">
+      <h2 id="creator-preview-title">CREATE-Vorschau</h2>
+      <p>Nur gespeichertes, unverändertes Profil. Für Albumzuordnungen werden ausschließlich eigene, bereits indexierte Timeline-Assets berücksichtigt. Die API kann auch Partnerassets liefern; diese werden nicht zugeordnet. Archivassets dienen ausschließlich der Erkennung von Live-Photo-Videos. Nicht indexierte Dateien, Filter/Regex und .albumprops werden nicht ausgewertet. Höchstens 1000 sichtbare Timeline-/Archivassets im gesamten API-Bestand (nicht nur im ausgewählten Ordner), 1000 bestehende Zielalbum-Zuordnungen und 120 Sekunden; bei Überschreitung kein Teilergebnis.</p>
+      <p>Diese Momentaufnahme ist keine Lauf-Freigabe und kein atomarer Immich-Snapshot. Dateiinhalte, vollständige NAS-ACLs und physische Überschneidungen verschiedener Rootpfade werden nicht nachgewiesen. Es gibt keine automatische Zusammenführung mehrdeutiger Albumzuordnungen.</p>
+      <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable || operationLoading || !!operationError || !!operation} onclick={previewProfile}>{busy ? "Prüfung läuft ..." : "Rein lesende Vorschau berechnen"}</button>
+      {#if dirty}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
+      {#if preview}
+        <div role="status">Vorschau berechnet: {preview.albums.length} Albumziele, {preview.selectedAssetCount} zugeordnete Assets aus {preview.scannedAssetCount} gelesenen Timeline-/Archivassets. Es wurde nichts ausgeführt.</div>
+        <p>Ausgelassen: außerhalb der Auswahl {preview.skipped.outsideSelection}, direkt im Quellordner {preview.skipped.directlyInRoot}, Live-Photo-Videos {preview.skipped.livePhotoVideo}, ohne Albumname {preview.skipped.emptyName}.</p>
+        {#if preview.missingWritePermissions.length}<p class="warning">Für einen späteren Lauf fehlen mindestens: {preview.missingWritePermissions.join(", ")}. Auch vollständige Rechte entsperren keine Ausführung.</p>{/if}
+        {#if !preview.albums.length}<p>Keine Albumzuordnungen für diese Auswahl gefunden. Das ist keine Aussage über noch nicht indexierte Dateien.</p>{/if}
+        <ul class="preview-albums">
+          {#each preview.albums as album (album.name)}
+            <li><strong>{album.name}</strong> — {album.action === "create" ? "Neues Album vorgesehen" : album.action === "append" ? "Bestehendes eigenes Album ergänzen" : "Konflikt – gesperrt"}
+              <p>{album.assetCount} ausgewählte Assets{album.addCount !== null ? `, davon ${album.addCount} neu zuzuordnen; ${album.existingAssetCount} bereits im Zielalbum` : "; keine eindeutige Zielzuordnung"}.</p>
+              {#each album.conflicts as conflict}<p class="error">{conflictLabel[conflict]}</p>{/each}
+            </li>
+          {/each}
+        </ul>
+        <p>Vorschau-ID: <code>{preview.previewId}</code>. Bei Profil-, Bestands- oder Rechteänderungen erneut prüfen. Live-Ausführung bleibt gesperrt.</p>
+      {/if}
+    </section>
   {/if}
 </section>
 

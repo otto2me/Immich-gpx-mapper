@@ -710,6 +710,7 @@ test("frontend comparison validates exact versions, counts, conflict targets and
   for (const value of [
     null, {}, { ...result, assetCount: 2 }, { ...result, assignmentCount: 1 }, { ...result, conflicts: [] },
     { ...result, previews: [previews[0], previews[0]] },
+    { ...result, previews: [previews[0], { ...previews[1], permissionPolicy: "target-shared-users-immich-v1" }] },
     { ...result, conflicts: [{ ...result.conflicts[0], targets: result.conflicts[0].targets.slice(0, 1) }] }
   ]) assert.throws(() => parseOrganizationPreviewComparison(value, refs), /Ungültige/);
   assert.throws(() => parseOrganizationPreviewComparison(result, [{ ...refs[0], expectedRevision: "c".repeat(64) }, refs[1]]), /Ungültige/);

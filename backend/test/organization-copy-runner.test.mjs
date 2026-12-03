@@ -10,6 +10,14 @@ import { runOrganizationCopyGroup } from "../dist/organization-copy-runner.js";
 import { organizationFilesystemIdentityId } from "../dist/organization-directory-identity.js";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
+
+test("cross-library execution is blocked before driver calls or journal writes", async () => {
+  const intent = { files: [{ sourceLibraryId: "source", targetLibraryId: "target" }] };
+  await assert.rejects(runOrganizationCopyGroup({}, intent, {}), {
+    code: "CROSS_LIBRARY_EXECUTION_UNAVAILABLE", statusCode: 409
+  });
+});
+
 async function fixture(run) {
   const root = await mkdtemp(join(tmpdir(), "mapper-copy-runner-"));
   const operations = await OrganizationOperations.open(root);
@@ -137,6 +145,24 @@ test("a failed prerequisite or already aborted run performs no file creation or 
   });
 });
 
+test("both target policies require adapter approval before any driver call or mutation", {
+  skip: process.platform !== "linux"
+}, async () => {
+  for (const policy of ["target-shared-users-immich-v1", "target-parent-scoped-users-immich-v1"]) {
+  await fixture(async ({ operations, operation, intent, driver, calls, observe }) => {
+    const shared = { ...intent, permissionPolicy: policy };
+    await assert.rejects(runOrganizationCopyGroup(operations, shared, driver),
+      { code: "TARGET_PERMISSION_ADAPTER_REQUIRED", statusCode: 409 });
+    assert.deepEqual(calls, []);
+    assert.equal(operations.copyGroup(operation.id, intent.id), null);
+    assert.equal(operations.get(operation.id).state, "running");
+    for (const file of intent.files) {
+      assert.equal((await observe(file.sourcePath)).kind, "file");
+      assert.equal((await observe(file.targetPath)).kind, "missing");
+    }
+  });
+  }
+});
 test("all external failure boundaries retain recovery, original error and no premature source removal", {
   skip: process.platform !== "linux"
 }, async () => {

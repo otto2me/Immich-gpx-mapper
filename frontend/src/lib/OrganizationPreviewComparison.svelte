@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { api, type Album, type OrganizationMovePreview, type OrganizationPreviewComparison, type OrganizationGlobalDecision, type OrganizationPlan } from "./api.js";
+  import OrganizationPermissionPolicy from "./OrganizationPermissionPolicy.svelte";
 
   let { preview, albumName, disabled, reasonLabel }: {
     preview: OrganizationMovePreview; albumName: string; disabled: boolean; reasonLabel: (reason: string) => string;
@@ -190,6 +191,7 @@
     <button type="button" disabled={busy || disabled || selected.length < 2} onclick={() => run("previews")}>Ausgewählte Vorschauen laden</button>
   {/if}
   {#if loaded}
+    <OrganizationPermissionPolicy legacy={loaded.some((item) => !item.permissionPolicy)} policy={loaded[0]?.permissionPolicy} />
     <ul>
       {#each loaded as item (item.albumId)}
         <li>{name(item.albumId)}: {item.selection.rootId}{#each item.selection.segments as segment} / {segment}{/each}

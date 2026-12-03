@@ -5,6 +5,7 @@ import { isOrganizationUuid } from "./organization-album-snapshot.js";
 import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 import type { OrganizationMovePreview } from "./organization-move-preview.js";
 import { isOrganizationSourceExclusions } from "./organization-source-exclusions.js";
+import { isOrganizationPermissionPolicy } from "./organization-permission-policy.js";
 
 const maxPreviewBytes = 16 * 1024 * 1024;
 const blockers = new Set(["target_library_missing", "target_library_ambiguous", "target_library_owner_mismatch",
@@ -29,6 +30,7 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
       !Number.isSafeInteger(value.activeFileCount) || !Array.isArray(value.skippedAssetIds) ||
       !value.skippedAssetIds.every(isOrganizationUuid) || !Array.isArray(value.assets) ||
       value.assets.length === 0 || value.assets.length > 1000) return false;
+  if ("permissionPolicy" in value && !isOrganizationPermissionPolicy(value.permissionPolicy)) return false;
   const ids = new Set<string>();
   const steps = new Set<string>();
   let required = 0n;
@@ -38,6 +40,7 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
   for (const asset of value.assets) {
     if (!record(asset) || !isOrganizationUuid(asset.assetId) || ids.has(asset.assetId) ||
         !isOrganizationUuid(asset.libraryId) || !(asset.livePhotoVideoId === null || isOrganizationUuid(asset.livePhotoVideoId)) ||
+        ("targetLibraryId" in asset && !(asset.targetLibraryId === null || isOrganizationUuid(asset.targetLibraryId))) ||
         typeof asset.skipped !== "boolean" || !Array.isArray(asset.files) || asset.files.length === 0 || asset.files.length > 3) return false;
     ids.add(asset.assetId);
     if (asset.skipped) skipped.push(asset.assetId);
@@ -63,6 +66,14 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
       }
     }
     if (originals !== 1) return false;
+    if ("targetLibraryId" in asset) {
+      const original = asset.files.find((file: Record<string, unknown>) => file.kind === "original");
+      if (!original ||
+          (asset.targetLibraryId === null) !==
+            (original.blockers.includes("target_library_missing") || original.blockers.includes("target_library_ambiguous")) ||
+          (asset.targetLibraryId !== null && asset.targetLibraryId !== asset.libraryId) !==
+            original.blockers.includes("target_library_change")) return false;
+    }
   }
   if (steps.size > 1000 || JSON.stringify([...skipped].sort()) !== JSON.stringify(value.skippedAssetIds)) return false;
   if ("sourceExclusions" in value) {
@@ -89,7 +100,8 @@ export function isOrganizationMovePreview(value: unknown): value is Organization
   }
   const capacity = BigInt(value.availableBytes) >= required;
   const revision = createHash("sha256").update(JSON.stringify({
-    snapshotId: value.snapshotId, skippedAssetIds: value.skippedAssetIds
+    snapshotId: value.snapshotId, skippedAssetIds: value.skippedAssetIds,
+    ...("permissionPolicy" in value ? { permissionPolicy: value.permissionPolicy } : {})
   })).digest("hex");
   return value.requiredBytes === required.toString() && value.activeFileCount === activeCount &&
     value.capacitySufficient === capacity && value.checksPassed === (!("sourceExclusions" in value) && activeCount > 0 && capacity && !activeBlocked) &&

@@ -7,6 +7,11 @@ import {
   initializeOrganizationCopyJournal, organizationCopyProgress, readOrganizationCopyGroup, listOrganizationCopyGroups, recordOrganizationCopyIntent, recordOrganizationCopyEvent,
   type OrganizationCopyIntent, type OrganizationCopyEvent, type OrganizationCopyGroup, type OrganizationCopyProgress
 } from "./organization-copy-journal.js";
+import {
+  initializeOrganizationCreatorJournal, organizationCreatorProgress, readOrganizationCreatorJournal,
+  recordOrganizationCreatorIntent, recordOrganizationCreatorEvent,
+  type OrganizationCreatorIntent, type OrganizationCreatorJournal, type OrganizationCreatorEvent, type OrganizationCreatorProgress
+} from "./organization-creator-journal.js";
 
 export type OrganizationOperationKind = "move" | "creator";
 export type OrganizationOperationState = "running" | "recovery_required" | "completed" | "rolled_back";
@@ -363,6 +368,7 @@ export class OrganizationOperations {
         CREATE INDEX IF NOT EXISTS step_timeline_operation ON step_timeline(operation_id, sequence);
       `);
       initializeOrganizationCopyJournal(database);
+      initializeOrganizationCreatorJournal(database);
       return new OrganizationOperations(database);
     } catch (error) {
       database.close();
@@ -372,6 +378,18 @@ export class OrganizationOperations {
 
   close(): void {
     this.database.close();
+  }
+
+  creatorJournal(operationId: string): OrganizationCreatorJournal | null {
+    return readOrganizationCreatorJournal(this.database, operationId);
+  }
+
+  recordCreatorIntent(input: OrganizationCreatorIntent): OrganizationCreatorJournal {
+    return recordOrganizationCreatorIntent(this.database, input);
+  }
+
+  recordCreatorEvent(operationId: string, expectedRevision: string, event: OrganizationCreatorEvent): OrganizationCreatorJournal {
+    return recordOrganizationCreatorEvent(this.database, operationId, expectedRevision, event);
   }
 
   copyGroup(operationId: string, groupId: string): OrganizationCopyGroup | null {
@@ -408,12 +426,14 @@ export class OrganizationOperations {
     operation: OrganizationOperation | null;
     backupAttempt: Pick<OrganizationBackupAttempt, "state" | "failureCode"> | null;
     copyProgress?: OrganizationCopyProgress;
+    creatorProgress?: OrganizationCreatorProgress;
   } {
     this.database.exec("BEGIN");
     try {
       const current = this.unresolved();
       const attempt = current?.kind === "move" ? this.backupAttempt(current.id) : null;
       const copyProgress = current?.kind === "move" ? organizationCopyProgress(this.database, current.id) : undefined;
+      const creatorProgress = current?.kind === "creator" ? organizationCreatorProgress(this.database, current.id) : undefined;
       if (copyProgress && (attempt?.state !== "recorded" || copyProgress.failureCode && current?.state !== "recovery_required")) {
         throw new Error("Kopierjournal- und Operationsstatus sind widersprüchlich");
       }
@@ -426,7 +446,8 @@ export class OrganizationOperations {
       const result = {
         operation: current,
         backupAttempt: attempt ? { state: attempt.state, failureCode: attempt.failureCode } : null,
-        ...(copyProgress ? { copyProgress } : {})
+        ...(copyProgress ? { copyProgress } : {}),
+        ...(creatorProgress ? { creatorProgress } : {})
       };
       this.database.exec("COMMIT");
       return result;
@@ -645,6 +666,7 @@ export class OrganizationOperations {
           AND NOT EXISTS (SELECT 1 FROM step_timeline WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = operations.id)
+          AND NOT EXISTS (SELECT 1 FROM creator_runs WHERE operation_id = operations.id)
         RETURNING *
       `).get(outcome, new Date().toISOString(), id) as OperationRow | undefined;
       const result = row ?? this.database.prepare(`
@@ -654,6 +676,7 @@ export class OrganizationOperations {
           AND NOT EXISTS (SELECT 1 FROM step_timeline WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = operations.id)
+          AND NOT EXISTS (SELECT 1 FROM creator_runs WHERE operation_id = operations.id)
       `).get(id, outcome) as OperationRow | undefined;
       if (!result) throw new Error("Operation nicht gefunden, Zustandswechsel nicht zulässig oder Abschlussprüfung für Journal-Schritte fehlt");
       this.database.exec("COMMIT");

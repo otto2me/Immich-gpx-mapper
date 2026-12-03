@@ -143,6 +143,36 @@ test("rejects mixed database rows and validates the whole transaction including 
   assert.equal(assessCopyRecovery(group.files, group.database, ordered).state, "awaiting_database_commit");
 });
 
+test("classifies cross-library recovery only with matching path and library changes in both directions", () => {
+  for (const direction of ["forward", "rollback"]) {
+    const group = fixture(2, direction);
+    const source = direction === "forward" ? "library-a" : "library-b";
+    const target = direction === "forward" ? "library-b" : "library-a";
+    for (const file of group.files) {
+      file.sourceLibraryId = source;
+      file.targetLibraryId = target;
+    }
+    group.database.changes.at(-1).before = source;
+    group.database.changes.at(-1).after = target;
+    assert.equal(assess(group, [true, true], [true, true], "before").state, "awaiting_database_commit");
+    group.database.state = "confirmed";
+    assert.equal(assess(group, [true, true], [true, true], "after").state, "source_cleanup_pending");
+    const mixed = observations(group, [true, true], [true, true], "after");
+    mixed.at(-1).observations.at(-1).result.value = source;
+    assert.equal(assessCopyRecovery(group.files, group.database, mixed).state, "manual_resolution");
+    const absent = structuredClone(group);
+    absent.database.changes.pop();
+    assert.throws(() => assessCopyRecovery(absent.files, absent.database,
+      observations(absent, [true, true], [true, true])), /Bibliothekswechsel/);
+    for (const value of [source, "other"]) {
+      const wrong = structuredClone(group);
+      wrong.database.changes.at(-1).after = value;
+      assert.throws(() => assessCopyRecovery(wrong.files, wrong.database,
+        observations(wrong, [true, true], [true, true])));
+    }
+  }
+});
+
 test("rejects unbound asset, library, sidecar, operation, direction and overlapping paths", () => {
   const mutations = [
     group => { group.files = []; },

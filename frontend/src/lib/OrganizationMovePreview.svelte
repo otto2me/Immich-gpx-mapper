@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { api, type OrganizationMovePreview, type OrganizationAlbumFileEvidence } from "./api.js";
   import OrganizationPreviewComparison from "./OrganizationPreviewComparison.svelte";
+  import OrganizationPermissionPolicy from "./OrganizationPermissionPolicy.svelte";
 
   let { albumId, albumName, selection, disabled, reasonLabel, sourceEvidence = null }: {
     albumId: string; albumName: string; selection: { rootId: string; segments: string[] } | null; disabled: boolean;
@@ -100,7 +101,7 @@
 </script>
 
 <section aria-labelledby="move-preview-title" class="preview">
-  <h3 id="move-preview-title">Dateivorschau und Konfliktauflösung</h3>
+  <h3 id="move-preview-title">2. Dateivorschau und Konfliktauflösung</h3>
   <p>Vorschau für dieses Album innerhalb derselben externen Bibliothek, mit unveränderten Dateinamen im vorhandenen Zielordner.
     Originale und referenzierte Sidecars werden vollständig gelesen. Maximal 1.000 Zieldateien, globales Leselimit und 120 Sekunden.</p>
   <p>Aktive Quellen müssen die vollständige Datei-/Datenbankevidenzprüfung bestehen. Für blockierte Quellen kann eine oben ausdrücklich
@@ -120,6 +121,7 @@
   {#if loading}<p role="status">Vorschau wird geladen oder lesend neu geprüft ...</p>{/if}
   {#if error}<p class="error" role="alert">{error} Erneut laden zeigt nur den gespeicherten alten Stand; für aktuelle Evidenz neu berechnen.</p>{/if}
   {#if preview}
+    <OrganizationPermissionPolicy legacy={!preview.permissionPolicy} policy={preview.permissionPolicy} />
     {#if preview.sourceExclusions}
       <p class="warning">Teilvorschau: {preview.sourceExclusions.assets.length} Quellen ausdrücklich ausgeschlossen und nicht dateigeprüft.
         Keine Aussage zu Größe, Hash, Sidecars oder Dateisystemaliasen dieser Quellen; nicht im Kopierbedarf enthalten.</p>
@@ -151,7 +153,12 @@
       {#each preview.assets as asset (asset.assetId)}
         <article class:skipped={asset.skipped}>
           <h4>Asset <code>{asset.assetId}</code></h4>
-          <p>Bibliothek bleibt <code>{asset.libraryId}</code>.</p>
+          <p>Quellbibliothek: <code>{asset.libraryId}</code>.
+            {#if asset.targetLibraryId === null}Keine eindeutige Zielbibliothek gefunden.
+            {:else if asset.targetLibraryId}Zielbibliothek: <code>{asset.targetLibraryId}</code>.
+              {#if asset.targetLibraryId !== asset.libraryId}Ein Bibliothekswechsel ist erforderlich und derzeit blockiert.{/if}
+            {:else}Zielbibliothek in dieser älteren Vorschau nicht gespeichert.{/if}
+          </p>
           <label>
             <input type="checkbox" checked={skippedAssetIds.includes(asset.assetId)} disabled={disabled || loading || !matchingSelection}
               onchange={(event) => chooseSkip(asset.assetId, event.currentTarget.checked)} />

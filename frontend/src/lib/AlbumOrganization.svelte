@@ -3,6 +3,9 @@
   import { api, type AlbumOrganizationStatus, type FolderListing, type FolderRoot, type OrganizationAlbumAssetDetails, type OrganizationAlbumFileEvidence, type OrganizationBackupAttemptStatus, type PostgresToolStatus, type UnresolvedOrganizationOperation } from "./api.js";
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
   import OrganizationCopyStatus from "./OrganizationCopyStatus.svelte";
+  import OrganizationPermissionPolicy from "./OrganizationPermissionPolicy.svelte";
+  import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
+  import type { OrganizationCreatorProgress } from "./api.js";
   import type { OrganizationCopyProgress } from "./api.js";
   import OrganizationAlbumOverlaps from "./OrganizationAlbumOverlaps.svelte";
   import OrganizationMovePreview from "./OrganizationMovePreview.svelte";
@@ -17,6 +20,7 @@
   let operation = $state<UnresolvedOrganizationOperation | null>(null);
   let backupAttempt = $state<OrganizationBackupAttemptStatus | null>(null);
   let copyProgress = $state<OrganizationCopyProgress | null>(null);
+  let creatorProgress = $state<OrganizationCreatorProgress | null>(null);
   let toolsLoading = $state(true);
   let toolsError = $state("");
   let tools = $state<{ dump: PostgresToolStatus; restore: PostgresToolStatus } | null>(null);
@@ -176,11 +180,13 @@
     operation = null;
     backupAttempt = null;
     copyProgress = null;
+    creatorProgress = null;
     try {
       const result = await api.albumOrganizationOperation();
       operation = result.operation;
       backupAttempt = result.backupAttempt;
       copyProgress = result.copyProgress ?? null;
+      creatorProgress = result.creatorProgress ?? null;
     } catch (reason) {
       operationError = reason instanceof Error ? reason.message : "Operationsstatus konnte nicht geladen werden";
     } finally {
@@ -260,12 +266,9 @@
 
 <section class="organization" aria-labelledby="organization-title">
   <h2 id="organization-title">Alben organisieren</h2>
-  <p>Die Ordnerverwaltung wird vorbereitet. Der Verbindungsstatus gilt für die Immich-Instanz; die Bestandsprüfung unten betrifft dieses Album. Es können hier noch keine Änderungen an Immich oder Dateien vorgenommen werden.</p>
-  <div class="operation-warning" aria-label="Strikter Metadatenerhalt">
-    <strong>Verbindlich: Dateisystem-Metadaten erhalten</strong>
-    <p>Eigentümer, Dateirechte einschließlich ACLs und erweiterter Attribute sowie erhaltenswerte Zeitstempel müssen vor einer Ausführung vollständig geprüft werden. Nicht sicher erhaltbare oder ungeprüfte Fälle blockieren den Lauf. Keine stillschweigende Anpassung an Zielrechte und kein automatischer Root-Helfer.</p>
-    <p>Die bisherigen Größen-/Hashprüfungen und Vorschauen beweisen diesen Erhalt nicht. Bildinhalt und EXIF bleiben davon getrennt durch die Datei-Hashprüfung abgesichert. Aktuell ist keine Ausführung freigegeben.</p>
-  </div>
+  <p>Wähle einen Zielordner und prüfe anschließend die Dateivorschau. Das tatsächliche Verschieben ist noch nicht verfügbar; es werden keine Dateien oder Immich-Daten verändert.</p>
+  <p>Auch Ziele in einer anderen externen Immich-Bibliothek sind vorgesehen, werden derzeit aber noch blockiert.</p>
+  <div class="operation-warning"><OrganizationPermissionPolicy /></div>
   <div class="operation-warning">
     <strong>Vorgesehene manuelle Wartung</strong>
     <p>Vor einem späteren Verschieben oder Wiederherstellen müssen Immich-Schreibzugriffe und -Jobs, Scans sowie andere Programme und Geräte mit Schreibzugriff angehalten werden. Auch geplante Backups, Synchronisationen und automatische Neustarts berücksichtigen. Bis zur abgeschlossenen Wiederherstellung keine betroffenen Dateien bearbeiten.</p>
@@ -283,6 +286,7 @@
       <p>Eintrag erstellt: {operation.createdAt} · Zuletzt geändert: {operation.updatedAt}</p>
       {#if backupAttempt}<OrganizationBackupStatus attempt={backupAttempt} />{/if}
       {#if copyProgress}<OrganizationCopyStatus progress={copyProgress} />{/if}
+      {#if creatorProgress}<OrganizationCreatorStatus progress={creatorProgress} />{/if}
       <p>Keine automatische Wiederaufnahme oder Rücksetzung verfügbar. Den Eintrag und die zugehörigen Daten nicht manuell löschen. Der Status ist auch in den Einstellungen unter „Sicherung importieren“ sichtbar.</p>
     </div>
   {:else}
@@ -316,6 +320,8 @@
     </p>
   {/if}
   <button type="button" disabled={loading || operationLoading || toolsLoading} onclick={load}>Status erneut prüfen</button>
+  <details class="diagnostics">
+  <summary>Zusätzliche Album- und Datei- / Datenbankprüfungen</summary>
   <section class="folders" aria-labelledby="inventory-title">
     <h3 id="inventory-title">Albumbestand prüfen</h3>
     <p>Der Mapper liest die Asset-Zuordnungen dieses Albums mit deinem persönlichen Immich-API-Key. Es werden keine Dateien oder Datenbankeinträge verändert. Die Prüfung wird nach 120 Sekunden abgebrochen.</p>
@@ -382,9 +388,10 @@
     {/if}
   </section>
   <OrganizationAlbumOverlaps {albumId} {albumName} />
+  </details>
   <section class="folders" aria-labelledby="folder-title">
-    <h3 id="folder-title">Zielordner ansehen</h3>
-    <p>Nur freigegebene Ordner werden angezeigt. Die Auswahl bleibt zunächst vorläufig; erst die Dateivorschau unten speichert den gewählten Stand. Schreibprüfung und Verschieben sind noch nicht verfügbar.</p>
+    <h3 id="folder-title">1. Zielordner auswählen</h3>
+    <p>Wähle einen bereits freigegebenen Ordner. Dafür ist kein zusätzlicher NAS-Mount nötig; der Ordner muss im Mapper-Container zugänglich sein. Die Auswahl bleibt vorläufig, bis die Dateivorschau gespeichert wird.</p>
     {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
     {#if folderLoading}<p role="status">Ordner werden geladen ...</p>{/if}
     {#if roots && roots.length === 0}<p>Es sind keine Ordner freigegeben.</p>{/if}
@@ -413,7 +420,7 @@
           {/each}
         </ul>
       {/if}
-      <button type="button" disabled={folderLoading || capacityLoading} onclick={chooseFolder}>Diesen Ordner vorläufig auswählen</button>
+      <button type="button" disabled={folderLoading || capacityLoading} onclick={chooseFolder}>Diesen Zielordner auswählen</button>
     {/if}
     {#if selected}
       <p role="status">Ordner vorläufig ausgewählt. Vor einer späteren Verwendung sind erneute Prüfungen erforderlich.</p>
@@ -423,6 +430,9 @@
       {#if targetError}<p class="error" role="alert">{targetError}</p>{/if}
       {#if targetPreflight}
         <p role="status">Zieldateien: {targetPreflight.fileCount} · Namenskonflikte im Plan: {targetPreflight.plannedCollisionCount} · Belegte Ziele: {targetPreflight.occupiedTargetCount} · Dateien mit Bibliothekskonflikten: {targetPreflight.libraryBlockers.length}.</p>
+        {#if targetPreflight.libraryBlockers.some((file) => file.reasons.includes("target_library_change"))}
+          <p class="error" role="alert">Für {new Set(targetPreflight.libraryBlockers.filter((file) => file.reasons.includes("target_library_change")).map((file) => file.assetId)).size.toLocaleString("de-DE")} Assets wäre ein Wechsel der Immich-Bibliothek nötig. Dieser Wechsel ist noch nicht umgesetzt; es werden keine Dateien verschoben.</p>
+        {/if}
         {#if targetPreflight.libraryBlockers.length > 0}
           <ul class="eligibility-list">{#each targetPreflight.libraryBlockers as file (file.stepId)}
             <li>{file.stepId}: {file.reasons.map(eligibilityReason).join(", ")}</li>
@@ -448,7 +458,7 @@
     disabled={folderLoading || capacityLoading || operationLoading || !!operation || !!operationError} />
   <ul>
     <li><strong>Alben verschieben:</strong> Noch nicht verfügbar.</li>
-    <li><strong>Ordner zu Alben:</strong> Eigener Adminbereich vom Hauptbildschirm; Konfigurationsprofile sind vorbereitet. Vorschau und Ausführung sind noch nicht verfügbar.</li>
+    <li><strong>Ordner zu Alben:</strong> Eigener Adminbereich vom Hauptbildschirm mit persönlichen Profilen und rein lesender CREATE-Vorschau. Ausführung bleibt gesperrt.</li>
     <li><strong>Immich-Backup und Wiederherstellung:</strong> Noch nicht verfügbar. Die vorhandene Mapper-Sicherung enthält keine Immich-Datenbank oder Originalfotos.</li>
   </ul>
 </section>
@@ -462,6 +472,8 @@
   .error { color: #a02727; }
   .operation-warning { padding: .8rem 1rem; border: 1px solid #b66b22; border-radius: .5rem; background: #fff7e8; overflow-wrap: anywhere; }
   .operation-warning p { margin: .5rem 0 0; }
+  .diagnostics { margin-top: 1.5rem; }
+  .diagnostics summary { cursor: pointer; font-weight: 600; }
   .folders { margin-top: 1.5rem; border-top: 1px solid #d5dfd1; }
   .folder-path, .folder-list, .folders p { overflow-wrap: anywhere; }
   .folder-list li { margin: .4rem 0; }

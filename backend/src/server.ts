@@ -29,6 +29,11 @@ const { encryptionKey } = await registerAuth(app, config, database);
 registerAccessRoutes(app, database, encryptionKey);
 const organizationOperations = await OrganizationOperations.open(config.dataDir);
 app.addHook("onClose", async () => organizationOperations.close());
+const interruptedOrganization = organizationOperations.unresolved();
+if (interruptedOrganization?.kind === "creator" && interruptedOrganization.state === "running") {
+  organizationOperations.requireRecovery(interruptedOrganization.id);
+  app.log.warn({ operationId: interruptedOrganization.id }, "Interrupted Creator operation requires explicit recovery");
+}
 registerAlbumOrganizationRoutes(app, config, database, encryptionKey, organizationOperations);
 const immich = await registerImmichRoutes(app, config, database, encryptionKey);
 await registerTourRoutes(app, database, config);

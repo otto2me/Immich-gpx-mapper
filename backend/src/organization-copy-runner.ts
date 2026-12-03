@@ -1,6 +1,8 @@
 import type { DatabaseObservation } from "./organization-database-evidence.js";
 import type { OrganizationOperations, OrganizationFileIntent } from "./organization-operations.js";
 import type { OrganizationCopyIntent, OrganizationCopyGroup, OrganizationCopyEvent } from "./organization-copy-journal.js";
+import { assertOrganizationPermissionExecutionAvailable } from "./organization-permission-policy.js";
+import { assertOrganizationCopyExecutionLibrarySupported } from "./organization-recovery-evidence.js";
 
 type CopyEvidence = Extract<OrganizationCopyEvent, { kind: "target_verified" }>["evidence"];
 export type OrganizationCopyDriver = {
@@ -20,6 +22,8 @@ export async function runOrganizationCopyGroup(
 ): Promise<OrganizationCopyGroup> {
   const intent = structuredClone(input);
   signal?.throwIfAborted();
+  assertOrganizationCopyExecutionLibrarySupported(intent.files);
+  assertOrganizationPermissionExecutionAvailable(intent.permissionPolicy);
   await driver.verifyPrerequisites(structuredClone(intent), signal);
   signal?.throwIfAborted();
   let group = operations.recordCopyIntent(intent);

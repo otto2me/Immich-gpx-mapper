@@ -25,6 +25,7 @@ import type { ConflictDecision } from "./organization-conflicts.js";
 import { organizationPlanId, isOrganizationGlobalDecision, readOrganizationPlan, saveOrganizationPlan,
   deleteOrganizationPlan } from "./organization-plan-store.js";
 import { readOrganizationCreatorProfiles, saveOrganizationCreatorProfiles } from "./organization-creator-profiles.js";
+import { collectOrganizationCreatorPreview } from "./organization-creator-preview.js";
 
 const requiredReadPermissions = ["album.read", "asset.read", "library.read"];
 
@@ -75,8 +76,45 @@ export function registerAlbumOrganizationRoutes(
   collectFileEvidence = collectOrganizationAlbumFileEvidence,
   collectTargetPreflight = collectOrganizationAlbumTargetPreflight,
   collectPreview = collectOrganizationMovePreview,
-  collectEligibility = collectOrganizationAlbumEligibility
+  collectEligibility = collectOrganizationAlbumEligibility,
+  collectCreatorPreview = collectOrganizationCreatorPreview
 ) {
+  let creatorPreviewActive = false;
+  app.post("/api/admin/album-organization/creator-preview", {
+    bodyLimit: 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 2 ||
+        !("profileId" in body) || !isOrganizationUuid(body.profileId) ||
+        !("expectedRevision" in body) || typeof body.expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(body.expectedRevision)) {
+      return reply.code(400).send({ message: "Gespeichertes Creator-Profil mit aktueller Revision erforderlich" });
+    }
+    const user = getSession(request);
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    if (operations.unresolved()) return reply.code(423).send({ message: "Ungelöster Organisationsvorgang sperrt die Creator-Vorschau" });
+    const profiles = readOrganizationCreatorProfiles(database, encryptionKey, user.id);
+    if (profiles.revision !== body.expectedRevision) return reply.code(409).send({ message: "Creator-Profile wurden geändert; erneut laden" });
+    const profile = profiles.profiles.find((item) => item.id === body.profileId);
+    if (!profile) return reply.code(404).send({ message: "Persönliches Creator-Profil nicht gefunden" });
+    const apiKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    if (creatorPreviewActive) return reply.code(409).send({ message: "Eine Creator-Vorschau läuft bereits; später erneut versuchen" });
+    const expectedRevision = body.expectedRevision;
+    creatorPreviewActive = true;
+    try {
+      const result = await withOrganizationReadDeadline((signal) =>
+        collectCreatorPreview(config, apiKey, profile, expectedRevision, signal));
+      const denied = requireAdmin(database, request, reply);
+      if (denied) return denied;
+      if (operations.unresolved() || readOrganizationCreatorProfiles(database, encryptionKey, user.id).revision !== profiles.revision ||
+          getImmichApiKey(database, user.id, encryptionKey) !== apiKey || getSession(request)?.role !== "admin") {
+        return reply.code(409).send({ message: "Voraussetzungen der Creator-Vorschau wurden geändert; erneut prüfen" });
+      }
+      return result;
+    } finally { creatorPreviewActive = false; }
+  });
   app.get("/api/admin/album-organization/creator-profiles", {
     onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
     preHandler: async (request, reply) => requireAdmin(database, request, reply)

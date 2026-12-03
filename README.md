@@ -220,6 +220,9 @@ mit passendem Eigentümer kann diese Teilprüfung bestehen. Die erste Version
 unterstützt ausschließlich Verschieben innerhalb derselben externen Bibliothek.
 Bibliothekswechsel, Eigentümerwechsel und die Umwandlung interner Uploads
 bleiben gesperrt.
+Die gespeicherte Dateivorschau zeigt nun Quell- und, soweit eindeutig,
+Zielbibliothek je Asset. Ein Bibliothekswechsel bleibt auch in der Vorschau
+blockiert; ältere gespeicherte Vorschauen ohne Zielbibliothek bleiben lesbar.
 Die Ausschlussmuster folgen Immich 3.3.5 (`picomatch`, ohne Beachtung der
 Groß-/Kleinschreibung); fehlerhafte Klammermuster werden zusätzlich strikt
 abgewiesen. Änderungen an erneut gelesenen Album-, Asset-, Sidecar- oder
@@ -436,15 +439,57 @@ Profile lassen sich als validiertes JSON ohne Zugangsdaten übertragen; ein
 Import ist zunächst eine ungespeicherte Kopie. Gleichzeitige Änderungen werden
 über Profilrevisionen erkannt. Die Profile sind Bestandteil der bestehenden
 Mapper-ZIP-Sicherung. **Speichern ist keine Vorschau oder Ausführung:**
-Immich-Alben und Dateien bleiben unverändert. Erweiterte Filter, Regex,
-`.albumprops`, die separat berechnete CREATE-Vorschau und Live-Läufe fehlen
-noch.
+Immich-Alben und Dateien bleiben unverändert.
+
+Für ein gespeichertes, unverändertes Profil kann die **rein lesende
+CREATE-Vorschau** ausdrücklich berechnet werden. Sie zeigt neue und bestehende
+Albumziele, tatsächlich neue Zuordnungen, übersprungene Assets und blockierende
+Namenskonflikte. Persönlicher Key, Immich 3.3.5 und Leserechte werden geprüft;
+es läuft weder der Creator noch ein vermeintlicher CREATE-Dry-Run.
+`ALBUM_LEVELS`: `-1` ist der unterste Ordner, eine positive Zahl ist die Anzahl
+der ersten Ebenen, `Start,Ende` ein zusammenhängender positiver Bereich,
+keine frei wählbare Ebenenliste. Direkt im gewählten Quellordner liegende
+Dateien ergeben kein Album. Nicht indexierte Dateien werden nicht erfasst.
+Grenzen: insgesamt 1000 über die API sichtbare Timeline-/Archivassets
+(einschließlich Partnerassets, unabhängig von der Ordnerauswahl), 1000
+Zuordnungen in bestehenden Zielalben und 120 Sekunden; Überschreitung bricht
+vollständig ab. Partnerassets werden nie einem Album zugeordnet. Archivassets
+dienen nur zur Live-Photo-Videoerkennung.
+**Die Vorschau ist keine Ausführungsfreigabe.** Erweiterte Filter, Regex,
+`.albumprops` und Live-Läufe fehlen weiterhin.
+
+Der Creator-Bereich zeigt zusätzlich die globale Organisationssperre und,
+falls vorhanden, den dauerhaften CREATE-Journalstatus. Ungelöste Vorgänge
+oder Fehler beim Lesen des Status sperren neue Vorschauen. **Operationsstatus
+erneut prüfen** aktualisiert den Befund und verwirft alte Vorschauergebnisse.
+Bestätigte Zähler sind keine aktuelle Immich-Prüfung. Bei unklarem
+Schreibausgang keine automatische Wiederholung, Rücknahme oder Albumlöschung.
+Der interne journalisierte CREATE-Runner ist noch nicht öffentlich
+ausführbar; diese Anzeige schaltet keinen Live-Lauf frei.
+
+Für spätere Dateiverschiebungen ist eine bewusste Zielrechte-Regel
+vorgesehen: NAS-Gruppe `users` erhält Lesen, Schreiben und Löschen nur im
+Rahmen der übergeordneten Berechtigungen. Bestehende Zugriffssperren bleiben
+erhalten; nicht alle Gruppenmitglieder erhalten dadurch Zugriff. Immich
+muss zugreifen können. Alte Datei-ACLs müssen im Ziel nicht erhalten bleiben.
+Neue Move-Vorschauen speichern diese Regel versioniert. Alte Vorschauen
+und Journale, einschließlich der früheren uneingeschränkten `users`-Regel,
+werden nicht automatisch umgedeutet. Ausgeschlossene Identitäten müssen
+vor der Ausführung ausgewiesen werden. Ein Container mit
+`1026:100` allein beweist diese Rechte nicht. NAS-Treiber, wirksamer
+Zielzugriff und Wiederherstellung der Quellrechte sind noch nicht
+abgenommen; Ausführung bleibt gesperrt. Kein pauschales `chmod 777` und
+keine Änderung von Immich-Albumfreigaben.
 
 Nach der Anmeldung öffnet das Zahnrad oben die **Einstellungen**. Ohne
 Anmeldung sind Seite und Verwaltungs-API gesperrt.
 
 Administratoren finden im geöffneten Album neben Reisebericht und Touren die
-vorbereitete Ansicht **Ordnerorganisation**. Der Verbindungsstatus gilt
+vorbereitete Ansicht **Ordnerorganisation**. Die Ansicht führt zuerst zur
+Auswahl eines vorhandenen Zielordners und zur Dateivorschau; zusätzliche
+Album- und Datei-/Datenbankprüfungen sind aufklappbar. Verschieben zwischen
+verschiedenen externen Immich-Bibliotheken ist vorgesehen, bleibt aber bis
+zur sicheren Umsetzung gesperrt. Der Verbindungsstatus gilt
 instanzweit, nicht nur für das geöffnete Album. Für Immich 3.3.5 prüft der
 Mapper den persönlichen API-Key
 und zeigt fehlende grundlegende Leserechte (`album.read`, `asset.read`,

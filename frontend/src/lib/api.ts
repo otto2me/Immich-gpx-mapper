@@ -129,15 +129,20 @@ export type OrganizationAlbumTargetPreflight = {
   fileCount: number; plannedCollisionCount: number; occupiedTargetCount: number;
   libraryBlockers: Array<{ stepId: string; assetId: string; reasons: string[] }>;
 };
+export type OrganizationPermissionPolicy = "target-shared-users-immich-v1" | "target-parent-scoped-users-immich-v1";
+function isOrganizationPermissionPolicy(value: unknown): value is OrganizationPermissionPolicy {
+  return value === "target-shared-users-immich-v1" || value === "target-parent-scoped-users-immich-v1";
+}
 export type OrganizationMovePreview = {
   schemaVersion: 1; immichVersion: "3.3.5"; albumId: string;
   selection: { rootId: string; segments: string[] }; snapshotId: string; revision: string;
   observedAt: string; checksPassed: boolean; requiredBytes: string; availableBytes: string;
   capacitySufficient: boolean; activeFileCount: number; skippedAssetIds: string[];
+  permissionPolicy?: OrganizationPermissionPolicy;
   sourceExclusions?: { revision: string; assets: Array<{ assetId: string; livePhotoVideoId: string | null; reasons: string[] }> };
   filesystem?: { targetId: string; targetDeviceId?: string; capacityPoolId?: string; sources: Array<{ stepId: string; fileId: string; parentId: string }> };
   assets: Array<{
-    assetId: string; libraryId: string; livePhotoVideoId: string | null; skipped: boolean;
+    assetId: string; libraryId: string; targetLibraryId?: string | null; livePhotoVideoId: string | null; skipped: boolean;
     files: Array<{
       stepId: string; kind: "original" | "sidecar"; sidecarId: string | null; isEdited: boolean;
       sourcePath: string; targetPath: string; size: number; sha256: string; blockers: string[];
@@ -269,6 +274,7 @@ export function parseOrganizationPreviewComparison(
     seen.add(item.albumId);
     return preview;
   });
+  if (previews.some((preview) => preview.permissionPolicy !== previews[0].permissionPolicy)) throw invalid();
   const assets = new Map<string, Map<string, Set<string>>>();
   const exclusions = comparisonSourceExclusions(previews);
   const excludedIds = new Set(exclusions.map((source) => source.assetId));
@@ -556,10 +562,12 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
       !isSafeCount(preview.activeFileCount) || !Array.isArray(preview.skippedAssetIds) ||
       !preview.skippedAssetIds.every(uuid) || !Array.isArray(preview.assets) || preview.assets.length === 0 ||
       preview.assets.length > 1000) throw invalid();
+  if ("permissionPolicy" in preview && !isOrganizationPermissionPolicy(preview.permissionPolicy)) throw invalid();
   const ids = new Set<string>();
   const steps = new Set<string>();
   const assets = preview.assets.map((asset: unknown): OrganizationMovePreview["assets"][number] => {
     if (!isRecord(asset) || !uuid(asset.assetId) || ids.has(asset.assetId) || !uuid(asset.libraryId) ||
+        ("targetLibraryId" in asset && !(asset.targetLibraryId === null || uuid(asset.targetLibraryId))) ||
         !(asset.livePhotoVideoId === null || uuid(asset.livePhotoVideoId)) || typeof asset.skipped !== "boolean" ||
         !Array.isArray(asset.files) || asset.files.length === 0 || asset.files.length > 3) throw invalid();
     ids.add(asset.assetId);
@@ -579,8 +587,17 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
         sourcePath: file.sourcePath, targetPath: file.targetPath, size: file.size, sha256: file.sha256, blockers: [...file.blockers] };
     });
     if (files.filter((file) => file.kind === "original").length !== 1) throw invalid();
+    if ("targetLibraryId" in asset) {
+      const original = files.find((file) => file.kind === "original");
+      if (!original ||
+          (asset.targetLibraryId === null) !==
+            (original.blockers.includes("target_library_missing") || original.blockers.includes("target_library_ambiguous")) ||
+          (asset.targetLibraryId !== null && asset.targetLibraryId !== asset.libraryId) !==
+            original.blockers.includes("target_library_change")) throw invalid();
+    }
     return { assetId: asset.assetId, libraryId: asset.libraryId, livePhotoVideoId: asset.livePhotoVideoId,
-      skipped: asset.skipped, files };
+      skipped: asset.skipped, files,
+      ...(asset.targetLibraryId === null || uuid(asset.targetLibraryId) ? { targetLibraryId: asset.targetLibraryId } : {}) };
   });
   const skipped = assets.filter((asset) => asset.skipped).map((asset) => asset.assetId).sort();
   let sourceExclusions: OrganizationMovePreview["sourceExclusions"];
@@ -631,7 +648,8 @@ export function parseOrganizationMovePreview(value: unknown, albumId: string): O
     snapshotId: preview.snapshotId, revision: preview.revision, observedAt: preview.observedAt,
     checksPassed: preview.checksPassed, requiredBytes: preview.requiredBytes, availableBytes: preview.availableBytes,
     capacitySufficient: preview.capacitySufficient, activeFileCount: preview.activeFileCount,
-    skippedAssetIds: skipped, assets, ...(filesystem ? { filesystem } : {}), ...(sourceExclusions ? { sourceExclusions } : {})
+    skippedAssetIds: skipped, assets, ...(filesystem ? { filesystem } : {}), ...(sourceExclusions ? { sourceExclusions } : {}),
+    ...(isOrganizationPermissionPolicy(preview.permissionPolicy) ? { permissionPolicy: preview.permissionPolicy } : {})
   };
 }
 
@@ -925,6 +943,65 @@ export type OrganizationCreatorProfile = {
   albumLevels: number[]; albumSeparator: string; includeAssignedAssets: boolean;
 };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
+export type CreatorAlbumConflict = "multiple_source_folders" | "ambiguous_existing_album" | "foreign_album" | "normalized_name_collision";
+export type OrganizationCreatorPreview = {
+  schemaVersion: 1; mode: "CREATE"; executionAllowed: false;
+  profileId: string; profileRevision: string; previewId: string; immichVersion: string; checkedAt: string;
+  scannedAssetCount: number; selectedAssetCount: number;
+  skipped: { outsideSelection: number; directlyInRoot: number; livePhotoVideo: number; emptyName: number };
+  missingWritePermissions: string[];
+  albums: Array<{ name: string; action: "create" | "append" | "conflict"; assetCount: number; addCount: number | null;
+    existingAssetCount: number | null; conflicts: CreatorAlbumConflict[] }>;
+};
+export function parseOrganizationCreatorPreview(value: unknown, profileId: string, profileRevision: string): OrganizationCreatorPreview {
+  const invalid = (): never => { throw new Error("Ungültige Antwort der Creator-Vorschau"); };
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 1000;
+  const hash = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+  if (!isRecord(value) || value.schemaVersion !== 1 || value.mode !== "CREATE" || value.executionAllowed !== false ||
+      value.profileId !== profileId || value.profileRevision !== profileRevision || !hash(value.profileRevision) ||
+      !hash(value.previewId) || value.immichVersion !== "3.3.5" ||
+      typeof value.checkedAt !== "string" || !Number.isFinite(Date.parse(value.checkedAt)) ||
+      !count(value.scannedAssetCount) || !count(value.selectedAssetCount) || !isRecord(value.skipped) ||
+      Object.keys(value.skipped).length !== 4 || !count(value.skipped.outsideSelection) || !count(value.skipped.directlyInRoot) ||
+      !count(value.skipped.livePhotoVideo) || !count(value.skipped.emptyName) ||
+      !Array.isArray(value.missingWritePermissions) || value.missingWritePermissions.length > 2 ||
+      !value.missingWritePermissions.every((p: unknown) => p === "album.create" || p === "albumAsset.create") ||
+      new Set(value.missingWritePermissions).size !== value.missingWritePermissions.length ||
+      !Array.isArray(value.albums) || value.albums.length > 1000) return invalid();
+  const names = new Set<string>();
+  const albums = value.albums.map((album: unknown): OrganizationCreatorPreview["albums"][number] => {
+    if (!isRecord(album) || typeof album.name !== "string" || !album.name.trim() || album.name.length > 255 ||
+        /[\u0000-\u001f\u007f]/.test(album.name) || names.has(album.name.normalize("NFC")) ||
+        !count(album.assetCount) || !album.assetCount ||
+        !Array.isArray(album.conflicts) || album.conflicts.length > 4 ||
+        !album.conflicts.every((c: unknown): c is CreatorAlbumConflict => c === "multiple_source_folders" ||
+          c === "ambiguous_existing_album" || c === "foreign_album" || c === "normalized_name_collision") ||
+        new Set(album.conflicts).size !== album.conflicts.length ||
+        !(album.action === "create" || album.action === "append" || album.action === "conflict")) return invalid();
+    const addCount = album.addCount, existingAssetCount = album.existingAssetCount;
+    if (!(addCount === null || count(addCount)) || !(existingAssetCount === null || count(existingAssetCount))) return invalid();
+    if (album.action === "conflict") {
+      if (!album.conflicts.length || addCount !== null || existingAssetCount !== null) return invalid();
+    } else {
+      if (album.conflicts.length || addCount === null || existingAssetCount === null || addCount > album.assetCount ||
+          album.assetCount - addCount > existingAssetCount ||
+          album.action === "create" && (existingAssetCount !== 0 || addCount !== album.assetCount)) return invalid();
+    }
+    names.add(album.name.normalize("NFC"));
+    return { name: album.name, action: album.action, assetCount: album.assetCount,
+      addCount, existingAssetCount, conflicts: [...album.conflicts] };
+  });
+  if (albums.reduce((sum, album) => sum + album.assetCount, 0) !== value.selectedAssetCount ||
+      value.selectedAssetCount + value.skipped.outsideSelection + value.skipped.directlyInRoot + value.skipped.livePhotoVideo +
+        value.skipped.emptyName > value.scannedAssetCount ||
+      albums.reduce((sum, album) => sum + (album.existingAssetCount ?? 0), 0) > 1000) return invalid();
+  return { schemaVersion: 1, mode: "CREATE", executionAllowed: false, profileId, profileRevision,
+    previewId: value.previewId, immichVersion: value.immichVersion, checkedAt: value.checkedAt,
+    scannedAssetCount: value.scannedAssetCount, selectedAssetCount: value.selectedAssetCount,
+    skipped: { outsideSelection: value.skipped.outsideSelection, directlyInRoot: value.skipped.directlyInRoot,
+      livePhotoVideo: value.skipped.livePhotoVideo, emptyName: value.skipped.emptyName },
+    missingWritePermissions: [...value.missingWritePermissions], albums };
+}
 export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCreatorProfiles {
   const invalid = (): never => { throw new Error("Ungültige Antwort der Creator-Profile"); };
   if (!isRecord(value) || !(value.revision === null || typeof value.revision === "string" && /^[0-9a-f]{64}$/.test(value.revision)) ||
@@ -963,11 +1040,19 @@ export type OrganizationCopyProgress = {
   groupCount: number; fileCount: number; verifiedTargetCount: number; removedSourceCount: number; completeGroupCount: number;
   pendingPhase: "copying" | "database_intent" | "database_confirmed" | null;
   failureCode: string | null;
+  permissionPolicy?: OrganizationPermissionPolicy;
+};
+export type OrganizationCreatorProgress = {
+  albumCount: number; createdAlbumCount: number; verifiedAlbumCount: number; plannedAdditionCount: number;
+  verifiedAdditionCount: number; pendingPhase: "planned" | "create_intent" | "create_recorded" | "ready" | "add_intent" | "final_verification";
+  failureCode: "CREATOR_ABORTED" | "CREATOR_EXECUTION_FAILED" | null;
+  automaticRecoveryAllowed: false;
 };
 export function parseOrganizationOperationResponse(value: unknown): {
   operation: UnresolvedOrganizationOperation | null;
   backupAttempt: OrganizationBackupAttemptStatus | null;
   copyProgress?: OrganizationCopyProgress;
+  creatorProgress?: OrganizationCreatorProgress;
 } {
   if (!value || typeof value !== "object" || !("operation" in value) || !("backupAttempt" in value)) {
     throw new Error("Ungültige Antwort des Operationsregisters");
@@ -975,7 +1060,7 @@ export function parseOrganizationOperationResponse(value: unknown): {
   const operation = value.operation;
   const backupAttempt = value.backupAttempt;
   if (operation === null) {
-    if (backupAttempt !== null || "copyProgress" in value) throw new Error("Ungültige Antwort des Operationsregisters");
+    if (backupAttempt !== null || "copyProgress" in value || "creatorProgress" in value) throw new Error("Ungültige Antwort des Operationsregisters");
     return { operation: null, backupAttempt: null };
   }
   if (!operation || typeof operation !== "object" ||
@@ -1006,6 +1091,9 @@ export function parseOrganizationOperationResponse(value: unknown): {
     if (!isRecord(progress) || operation.kind !== "move" || parsedAttempt?.state !== "recorded") {
       throw new Error("Ungültiger Kopierjournal-Status");
     }
+    if ("permissionPolicy" in progress && !isOrganizationPermissionPolicy(progress.permissionPolicy)) {
+      throw new Error("Ungültige Zielrechtepolitik im Kopierjournal-Status");
+    }
     const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
     if (!count(progress.groupCount) || progress.groupCount < 1 || progress.groupCount > 1000 ||
         !count(progress.fileCount) || progress.fileCount < progress.groupCount || progress.fileCount > 3 * progress.groupCount ||
@@ -1025,12 +1113,40 @@ export function parseOrganizationOperationResponse(value: unknown): {
     }
     copyProgress = { groupCount: progress.groupCount, fileCount: progress.fileCount,
       verifiedTargetCount: progress.verifiedTargetCount, removedSourceCount: progress.removedSourceCount,
-      completeGroupCount: progress.completeGroupCount, pendingPhase: progress.pendingPhase, failureCode: progress.failureCode };
+      completeGroupCount: progress.completeGroupCount, pendingPhase: progress.pendingPhase, failureCode: progress.failureCode,
+      ...(isOrganizationPermissionPolicy(progress.permissionPolicy) ? { permissionPolicy: progress.permissionPolicy } : {}) };
+  }
+  let creatorProgress: OrganizationCreatorProgress | undefined;
+  if ("creatorProgress" in value) {
+    const progress = value.creatorProgress;
+    const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+    if (!isRecord(progress) || Object.keys(progress).length !== 8 || operation.kind !== "creator" || backupAttempt !== null ||
+        progress.automaticRecoveryAllowed !== false || !count(progress.albumCount) || progress.albumCount < 1 || progress.albumCount > 100 ||
+        !count(progress.createdAlbumCount) || progress.createdAlbumCount > progress.albumCount ||
+        !count(progress.verifiedAlbumCount) || progress.verifiedAlbumCount > progress.albumCount ||
+        progress.createdAlbumCount > progress.verifiedAlbumCount + 1 ||
+        (progress.pendingPhase === "planned" || progress.pendingPhase === "create_intent") &&
+          progress.createdAlbumCount > progress.verifiedAlbumCount ||
+        !count(progress.plannedAdditionCount) || progress.plannedAdditionCount > 1000 ||
+        !count(progress.verifiedAdditionCount) || progress.verifiedAdditionCount > progress.plannedAdditionCount ||
+        progress.verifiedAlbumCount === 0 && progress.verifiedAdditionCount !== 0 ||
+        progress.verifiedAlbumCount === progress.albumCount && progress.verifiedAdditionCount !== progress.plannedAdditionCount ||
+        !(progress.pendingPhase === "planned" || progress.pendingPhase === "create_intent" || progress.pendingPhase === "create_recorded" ||
+          progress.pendingPhase === "ready" || progress.pendingPhase === "add_intent" || progress.pendingPhase === "final_verification") ||
+        (progress.pendingPhase === "final_verification") !== (progress.verifiedAlbumCount === progress.albumCount) ||
+        !(progress.failureCode === null || operation.state === "recovery_required" &&
+          (progress.failureCode === "CREATOR_ABORTED" || progress.failureCode === "CREATOR_EXECUTION_FAILED"))) {
+      throw new Error("Ungültiger Creator-Journalstatus");
+    }
+    creatorProgress = { albumCount: progress.albumCount, createdAlbumCount: progress.createdAlbumCount,
+      verifiedAlbumCount: progress.verifiedAlbumCount, plannedAdditionCount: progress.plannedAdditionCount,
+      verifiedAdditionCount: progress.verifiedAdditionCount, pendingPhase: progress.pendingPhase,
+      failureCode: progress.failureCode, automaticRecoveryAllowed: false };
   }
   return { operation: {
     id: operation.id, kind: operation.kind, initiatorId: operation.initiatorId,
     state: operation.state, createdAt: operation.createdAt, updatedAt: operation.updatedAt
-  }, backupAttempt: parsedAttempt, ...(copyProgress ? { copyProgress } : {}) };
+  }, backupAttempt: parsedAttempt, ...(copyProgress ? { copyProgress } : {}), ...(creatorProgress ? { creatorProgress } : {}) };
 }
 export type BackupStatus = { directory: string; operation: "backup" | "restore" | null; dirty: boolean; lastBackupAt: string | null; lastBackupName: string | null; lastError: string | null };
 export type RestoreResult = { restored: boolean; safetyBackup: string; restartRequired: boolean; warning?: string };
@@ -1237,6 +1353,11 @@ export const api = {
   albumOrganizationOperation: async () => parseOrganizationOperationResponse(await request<unknown>("/api/admin/album-organization/operation")),
   organizationCreatorProfiles: async () => parseOrganizationCreatorProfiles(
     await request<unknown>("/api/admin/album-organization/creator-profiles")
+  ),
+  organizationCreatorPreview: async (profileId: string, expectedRevision: string) => parseOrganizationCreatorPreview(
+    await request<unknown>("/api/admin/album-organization/creator-preview", {
+      method: "POST", body: JSON.stringify({ profileId, expectedRevision })
+    }), profileId, expectedRevision
   ),
   saveOrganizationCreatorProfiles: async (value: OrganizationCreatorProfiles) => parseOrganizationCreatorProfiles(
     await request<unknown>("/api/admin/album-organization/creator-profiles", {

@@ -2119,7 +2119,8 @@ explizit geplante Wiederherstellung. Zum Stop denselben Compose-Aufruf mit
 `stop` statt `up ...` verwenden. Kein `down --volumes` und kein rekursives
 Löschen von Medien-/Zustandsverzeichnissen.
 
-Metadatenentscheidung des Betreibers: ausdrücklich `strict-preserve`.
+Historische Metadatenentscheidung des Betreibers: ausdrücklich `strict-preserve`
+(für Zielrechte durch die Entscheidung am Ende dieses Dokuments ersetzt).
 Eigentümer, Dateirechte einschließlich ACLs/erweiterter Attribute und
 erhaltenswerte Zeitstempel strikt erhalten. Nicht sicher erhaltbare oder
 unvollständig prüfbare Fälle müssen vor dem Lauf blockieren; keine stille
@@ -2205,9 +2206,9 @@ vorinstalliert; Owner, ACLs und Kommentare wurden nicht restauriert.
 Die neue DB läuft hier nur unter dem dedizierten isolierten App-Setup.
 Produktive Rollen-/Eigentümerzuordnung, authentisierte Archivprüfung,
 automatische Dateikompensation, Abschlussprüfung und Recovery-UI fehlen.
-Der separate Adminbereich „Ordner zu Alben“ ist inzwischen als reine
-Konfigurationsoberfläche vorhanden; die eigentliche Creator-Integration
-bleibt offen.
+Der separate Adminbereich „Ordner zu Alben“ ist inzwischen mit Konfiguration
+und separat berechneter read-only CREATE-Vorschau vorhanden; ausführende
+Creator-Integration und produktive Freigabe bleiben offen.
 
 ### Fortsetzung: eigenständiger Creator-Konfigurationsbereich
 
@@ -2233,9 +2234,9 @@ Lokal umgesetzt, nicht produktiv bereitgestellt:
   Speicherfehler und Revisionskonflikte erhalten die Eingaben.
 
 Diese Oberfläche führt weder Creator noch einen angeblichen CREATE-Dry-Run
-aus. Als nächster Creator-Baustein bleiben die separat berechnete read-only
-Vorschau mit verifizierter Upstream-Semantik und aktuellen API-Rechten,
-Quellpfad-/Libraryzuordnung und albumübergreifenden Konfliktregeln.
+aus. Die separat berechnete read-only Vorschau ist inzwischen ergänzt,
+mit geprüfter Teilmenge der Upstream-Namensregeln, aktuellen API-Rechten,
+Quellpfad-/Libraryzuordnung und expliziten Namenskonflikten.
 Erweiterte Filter, Regex, Darstellung und `.albumprops` sind nicht als
 bereits unterstützt auszuweisen. Unabhängig davon bleiben produktive Moves
 wegen fehlender vollständiger NAS-ACL-Evidenz gesperrt; keine stille
@@ -2263,3 +2264,436 @@ Validierung dieses Konfigurationsbausteins:
 Temporäre lokale UI-Server beendet, Browser-Testdaten entfernt und Testseite
 auf `about:blank` gestellt. Keine produktiven Alben-/Dateiänderungen, kein
 Deployment und keine Änderungen an NAS-Rechten.
+
+### Fortsetzung: rein lesende CREATE-Vorschau
+
+- Implementiert in `backend/src/organization-creator-preview.ts`, angebunden
+  über `POST /api/admin/album-organization/creator-preview`. Nur eine aktuelle
+  persönliche Profil-ID und Kollektionsrevision werden angenommen; keine
+  frei übergebenen Befehle/Secrets, kein Creator-Prozess. Alle Antworten
+  bleiben `executionAllowed: false`.
+- Der persönliche API-Key muss vier Leserechte besitzen: `asset.read`,
+  `album.read`, `library.read`, `user.read`. Nur Immich 3.3.5. Spätere
+  fehlende CREATE-/Album-Asset-Rechte werden zusätzlich angezeigt, nicht als
+  Laufprüfung oder Freigabe ausgegeben.
+- Vorhandene Root-/Immich-Pfadzuordnung wird in beide Richtungen geprüft,
+  segmentgenauer Präfix statt des Upstream-Substringvergleichs.
+  Symlink-/Mountgrenzen und geänderte/identische Quellverzeichnisidentitäten
+  blockieren. Vollständige NAS-Alias-/ACL-Abdeckung ist damit nicht bewiesen.
+- Eigene indexierte Timeline-Assets, eindeutig eigene externe Library;
+  Partnerassets werden nie zugeordnet. Vollständiger sichtbarer
+  Timeline-/Archivbestand wird zur Live-Photo-Videoerkennung mitgelesen.
+  Archivassets sind keine Albumkandidaten. Ohne `includeAssignedAssets` nur
+  Assets ohne bestehendes Album; Kandidaten müssen exakt zum gelesenen
+  Timeline-Bestand passen.
+- Bewusste erste Grenze: höchstens 1000 sichtbare Timeline-/Archivassets
+  insgesamt, unabhängig vom ausgewählten Unterordner, und 1000
+  Zuordnungen in bestehenden Zielalben. Größere Kontobestände werden explizit
+  abgewiesen, nicht abgeschnitten. Eine spätere skalierbare, auf Quellen
+  begrenzte Abfrage muss die vollständige Live-Photo-Gegenprüfung behalten.
+  Keine stillen Fallbacks bei Pagination, Versionswechsel oder API-Fehlern.
+- Neue/bestehende Albumziele und tatsächlich zusätzliche Mitgliedschaften,
+  nicht nur Kandidatenzählung. Mehrere Quellordner pro Name, NFC-Kollisionen,
+  mehrdeutige vorhandene Namen und fremde Eigentümer werden als blockierende
+  Konflikte angezeigt; Profile ändern statt willkürliches Ziel auswählen.
+- Wichtig: `ALBUM_LEVELS` der ersten Profiloberfläche war irrtümlich als
+  Ebenenliste beschrieben. Verifiziert am Commit
+  `1b606bbec55316f256ade04d2d759efcd1ec81b7`: positiver Einzelwert = Anzahl
+  erster Ebenen; zwei positive Werte = zusammenhängender inklusiver Bereich;
+  `-1` = unterster Ordner. UI erklärt dies ausdrücklich. Alte mehrgliedrige/
+  fallende Listen bleiben im Speicher lesbar, sind aber nicht vorschaufähig.
+  Keine bestehende Vorschau oder Ausführung konnte auf der alten Beschreibung
+  beruhen, da zuvor nur Konfiguration implementiert war.
+- Wiederholte Inventar-, Metadata-, Membership-, Library- und
+  Verzeichnisprüfungen, dazu Profil-/Key-/Rollen-/Operations-Recheck vor
+  Rückgabe. Maximal eine Creator-Vorschau pro Server gleichzeitig und
+  vorhandene 120-Sekunden-Read-Deadline. Das ist keine atomare Immich-
+  Momentaufnahme und kein Wartungslock.
+- Frontend prüft Bindung, Ausgabeform und Zählerinvarianten. Jede Änderung
+  oder fehlgeschlagene Neuberechnung entfernt die alte Vorschau. Speichern
+  ist weiter ein eigener Schritt, kein impliziter Vorschau-/Live-Lauf.
+  Der globale Backup-Hook behandelt diesen POST rein lesend; keine
+  Dirty-Markierung, kein Anlegen von Mapper-Albumdaten.
+
+Echte isolierte Integration zusätzlich zu automatisierten Tests:
+
+- Neue ausschließlich lesende Probe
+  `scripts/organization-e2e/creator-preview.mjs`, bewusst außerhalb der
+  normalen Testdiscovery. Vorhandene Projektmarker, restaurierte
+  Testdatenbank und synthetischer Asset werden geprüft. Alle HTTP-Methoden
+  außer GET und POST auf `search/metadata` sind im Probeprozess gesperrt.
+- Vorhandenen isolierten Stack nur mit seinem vorhandenen `runtime.env`
+  und `--pull never` gestartet, keine neuen Credentials/Volumes, kein Scan,
+  keine produktiven Mounts oder Ports. Der neue Collector lief mit
+  schreibgeschütztem Root-Dateisystem, RO-State-/Fixture-/Codemounts,
+  UID 1026/GID 100, ohne Capabilities und ohne Privilegiengewinn.
+- Immich 3.3.5 lieferte eine Vorschau für ein neues Album `source` mit
+  einem synthetischen Asset; eine direkte Auswahl dieses Quellordners
+  bestätigte die Regel „direkt enthaltene Dateien bilden kein Album“.
+  20 GETs und acht Metadatensuchen, unveränderte Albumliste, Assetmetadaten
+  und Originalbytes. `executionAllowed: false` in jedem Ergebnis.
+- Danach Teststack vollständig gestoppt; Produktionscontainer-IDs,
+  Startzeitpunkte und Images vorher/nachher identisch. Wiederherstellungs-
+  journal bleibt ungelöst; diese Leseprobe hebt keinen Recovery-Gate auf.
+  Code liegt isoliert unter `client/creator-preview-code-20261202-1606`.
+
+Abschlussvalidierung dieses Vorschau-Bausteins:
+
+- Gesamtbuild Frontend/Backend, eigenständiger strikter Frontend-API-
+  Typecheck, Syntaxcheck der isolierten Probe und IDE-Diagnostik erfolgreich.
+- 43 gekoppelte Linux-Tests, null Fehler/Skips. Enthalten sind die
+  Namensregel-Vektoren, exakte 1000-Asset-Grenze (erlaubt) und 1001 (gesperrt),
+  Live-Photo-/Archivfälle, Partner-/interne Assets, doppelte IDs,
+  Versions-/Rechte-/Libraryfehler, geänderte Kandidaten/Metadaten/
+  Zielmitgliedschaften, ersetzte Verzeichnisse, Abort, Symlinks,
+  Nichtadmin-/Revisions-/Operations-/Parallelitätsgates, Frontend-
+  Ausgabeinvarianten und bestehende Profile-/Backup-/Restoreregressionen.
+- Synthetische Browserprobe: gespeichertes Profil ausdrücklich auswählen,
+  keine automatische Vorschau, Create-Zähler und fehlende Rechte,
+  verständlicher Namenskonflikt, ungültiges `executionAllowed: true`
+  verworfen, alte Ergebnisse nach ungültiger/409-Antwort entfernt, geänderte
+  Formulare sperren die Vorschau und behalten Eingaben, 390 Pixel ohne
+  horizontalen Überlauf. Nichtadmin-Direktnavigation löst null Vorschauen aus.
+- Temporärer UI-Server beendet, Browser auf `about:blank`, nur eigene
+  synthetische LocalStorage-Schlüssel und benannte Transferarchive entfernt.
+  Keine Produktivbereitstellung und keine NAS-Konfigurationsänderung.
+
+Weiterhin nicht fertig und nicht produktiv freigegeben:
+Creator-Schreibjournal/Restart-/Kompensationspfad, reproduzierbar vollständig
+gesperrte Upstream-Runtime, Filter/Regex/`.albumprops`, neue CREATE-/Recovery-
+Ausführungsrouten und Gesamtfreigabe. Die NAS-Mover-Grenze bleibt separat
+bestehen; sie ist kein Grund, Creator-Live ohne Journal zu erlauben.
+
+### Aktueller externer Blocker: direkter NAS-Lesenachweis
+
+Der Betreiber hat inzwischen eine ausschließlich lesende direkte NAS-SSH-
+Diagnose über bereits vorhandenen Zugang freigegeben. Keine Installation,
+SSH-Aktivierung oder Rechteänderung. Der NFS-Server wurde lesend über den
+vorhandenen Dockerhost-Mount ermittelt. Auf Entwicklungsrechner und
+Dockerhost ist jedoch kein vertrauenswürdig hinterlegter ED25519-Hostkey für
+dieses NAS vorhanden. Beide Versuche mit `BatchMode=yes` und
+`StrictHostKeyChecking=yes` wurden deshalb vor der Anmeldung abgewiesen.
+Es wurden weder Hostkeys ungeprüft akzeptiert noch SSH-Konfiguration,
+Schlüsseldateien oder NAS-Rechte geändert.
+
+Der Betreiber hat den ED25519-SHA256-Fingerabdruck anschließend direkt auf
+dem NAS ermittelt und bereitgestellt. Beide Clients haben den angebotenen
+Hostkey erfolgreich gegen diesen unabhängigen Nachweis geprüft. Jeweils
+separate temporäre Known-Hosts-Datei mit strikter Prüfung verwendet und danach
+entfernt; keine bestehende SSH-Konfiguration geändert. Die Anmeldung über
+vorhandene Schlüssel wurde jedoch auf beiden Clients mit
+`Permission denied (publickey,password)` verweigert. Deshalb wurde kein
+NAS-Diagnosebefehl ausgeführt.
+
+Für die Fortsetzung können die rein lesenden Diagnosebefehle in der bereits
+geöffneten NAS-Sitzung des Betreibers ausgeführt werden. Keine Passwörter oder
+privaten Schlüssel im Chat anfordern; weder neue Schlüssel installieren noch
+Authentifizierungs-/NAS-Rechte ohne gesonderte Freigabe ändern.
+
+Manueller NAS-Lesenachweis: `synoacltool -get` meldet für die synthetischen
+Verzeichnisse `source`, `target` und das wiederhergestellte synthetische
+Original jeweils `It's Linux mode`. Das spricht für Linux-Berechtigungsmodus
+dieser drei konkreten Objekte, nicht für einen vollständig bestandenen
+Synology-/NFS-ACL-Nachweis aller Produktivquellen. Die Befehlsausgabe enthält
+keine Exitcodes. `command -v getfacl` blieb ohne sichtbaren Pfad;
+`getfattr` ist wegen abgeschnittener Eingabe/Ausgabe nicht abschließend
+geprüft. Keine Softwareinstallation oder ACL-Konvertierung daraus ableiten.
+Für weitere Evidenz sind gezielte Lesebefehle mit Exitcodes und numerischen
+Metadaten sowie ein gesonderter Blick auf die konkrete produktive Root nötig.
+Die bestehende strict-preserve-Sperre bleibt unverändert.
+
+Der nachfolgende manuelle NAS-Lesenachweis für die tatsächliche Bilder-Root
+bestätigt dagegen `ACL version: 1` und
+`Archive: is_inherit,is_support_ACL`. Die Ausgabe enthält geerbte
+Allow- und Deny-Einträge für Dateien und Verzeichnisse (`fd--`, `level:1`).
+Kontonamen und die vollständige personenbezogene ACL-Liste werden hier
+bewusst nicht übernommen. Die produktive Root verwendet somit nachweislich
+Synology-ACLs und unterscheidet sich von den drei synthetischen Linux-Modus-
+Testobjekten. Dies belegt die ACL der Root, nicht identische ACLs aller
+darunterliegenden Dateien oder eine verlustfreie Übertragung über NFS.
+
+Folgerung: Die bestandenen synthetischen Kopier-/Restoretests bleiben gültig
+für ihren Testkontext, sind aber kein Nachweis des vollständigen
+Rechteerhalts produktiver Bilder. POSIX-Modusbits oder eine leere
+NFS-xattr-Ausgabe dürfen die tatsächlich vorhandenen Synology-ACLs nicht
+ersetzen. Keine ACL-Konvertierung, Rechte-Normalisierung oder produktive
+Move-Freigabe. Weitere gleichartige Root-Ausgaben allein lösen den Blocker
+nicht: Benötigt wird ein belastbarer Metadaten-Lese-/Erhaltungsnachweis des
+späteren Treibers einschließlich Vererbungs- und Deny-Semantik.
+
+### Fortsetzung: dauerhaftes internes CREATE-Schreibjournal
+
+Der nächste Implementierungsbaustein liegt lokal vor:
+`organization-creator-journal.ts` und `organization-creator-runner.ts`.
+Keine öffentliche Laufroute, kein produktiver Schreibtreiber, keine
+Dateiänderungen und keine Produktivbereitstellung daraus ableiten.
+
+- Unveränderlicher privater Plan mit Operation, Vorschauhash, Profilrevision,
+  Eigentümer, Albumzielen, Vorhermitgliedschaften und Zusatz-Assetkennungen.
+  Validierung vor Journaleintrag: UUIDs, eindeutige NFC-Namen und Ziel-IDs,
+  keine doppelten/widersprüchlichen Zusätze, keine unbekannten Felder.
+  Höchstens 100 Albumziele, insgesamt 1000 Vorher- und 1000 Zusatzzuordnungen,
+  höchstens 1000 Mitglieder je Ziel, 256 KiB pro Eintrag, 502 Ereignisse.
+- Neue Tabellen `creator_runs`/`creator_events` in der bestehenden separaten
+  Operationsdatenbank, `synchronous=FULL`, gemeinsame SQLite-Transaktionen,
+  validiertes Ereignis-Replay und CAS-Revisionen. Kein neuer Zustand im
+  Mapper-Restorearchiv. Ohne laufende Creator-Operation keine neue Absicht.
+- Pro neuem Album: `create_intent` vor dem API-Aufruf, `create_recorded`
+  mit zurückgegebener UUID danach, anschließend exakte Nachprüfung.
+  Eine bekannte ID allein beweist weder richtigen Eigentümer noch Inhalt.
+- Bestehendes oder neu angelegtes Ziel: exakter Ausgangsbestand,
+  `add_intent` vor der Zuordnung, exakter Nachherbestand als `add_verified`.
+  Abweichende Eigentümer, Namen, IDs oder zusätzliche/fehlende Mitglieder
+  verhindern weitere Schritte; kein Entfernen fremder Änderungen.
+- Nach allen Einzelalben erneute Gesamtprüfung. `final_verified` und
+  `completed` werden in einer Transaktion gespeichert. Auch vollständig
+  bestätigte Einzelzähler ohne diese Gesamtprüfung entsperren nichts.
+- Fehler führen zu `recovery_required`; Journalfehler bleiben sichtbar,
+  bei fehlgeschlagener Fehleraufzeichnung separate Recovery-Markierung
+  mit explizitem Mehrfachfehler. Bereits begonnene Läufe werden nicht erneut
+  ausgeführt. Beim Serverstart werden laufende Creator-Operationen als
+  unterbrochen markiert, nicht durch API-Aufrufe fortgesetzt.
+- Bei unklarer Albumanlage kein Name-als-Identität-Heuristik, kein zweiter
+  CREATE und kein automatisches Löschen. Auch Zuordnungen werden nicht
+  blind wiederholt oder entfernt. Manuelle Recovery ist ausdrücklich noch
+  nicht implementiert; derzeit existiert deshalb kein öffentlicher Start.
+- Bestehende Admin-Leseroute um sanitisierte Creator-Zähler erweitert.
+  Strikter Frontendparser verwirft widersprüchliche Zähler, fremde
+  Operationsarten, unbekannte Phasen und automatische Recoveryfreigaben.
+  Gemeinsamer Status in Creator-Bereich, Albumorganisation und Einstellungen.
+  Creator-Statusfehler oder offene Operation sperren die Lesevorschau;
+  erneute Statusprüfung verwirft alte Vorschauergebnisse.
+
+Validierung dieses Bausteins:
+
+- Gesamtbuild Frontend/Backend und strikter Frontend-API-Typecheck.
+- Abschließender gemeinsamer Linux-Regressionslauf: 75 Tests, null
+  Fehler/Skips (Creator-Runner/-Vorschau/-Profile, Albumorganisation,
+  Schreibsperren, Mapper-Backups, Kopierjournal/-Runner und Operationsjournal).
+  IDE-Diagnostik der geänderten TypeScript-/Svelte-Dateien ohne Fehler.
+- Fehler vor und nach jedem asynchronen Treiberschritt sowie vor jedem
+  Journalereignis, einschließlich unklarer CREATE-/ADD-Ausgänge. Kein
+  doppelter Schreibaufruf nach Fehler oder Neustart.
+- Abrupter separater Prozessabbruch nach jeder dauerhaft gespeicherten
+  Phase; Wiederöffnen erhält Ereignisfolge und Sperre. Nur bereits atomar
+  abgeschlossener Gesamtbefund bleibt abgeschlossen.
+- Echte SQLite-Triggerfehler prüfen Rollback von Ereignis und
+  Operationsstatus, insbesondere beim Gesamtabschluss.
+- Konkurrierende Aufrufe, CAS, beschädigte gespeicherte Ereignisse,
+  Eigentümer-/Namens-/Mitgliedschaftsabweichungen, Abort, Grenzen
+  exakt 100/1000 und Überschreitung, Admin-Lesestatus und Redaction.
+- Synthetische Browserprobe: Recoveryhinweis und gesperrte Vorschau,
+  erneute Prüfung mit freiem Register, ungültige Recoveryfreigabe und
+  Statusfehler jeweils fail-closed, 390-Pixel-Ansicht ohne Überlauf.
+  Dabei keine Creator-Vorschau oder schreibende Immich-Route aufgerufen.
+
+Nächster sinnvoller Implementierungsschritt:
+Den Collector um einen privaten, vollständig gebundenen Ausführungsplan
+ergänzen, ohne IDs/Pfade in die öffentliche Vorschau zu geben. Danach
+einen tatsächlichen API-Treiber mit persönlichen Laufrechten, erneuter
+Auswahlevidenz, vollständiger Prüfung einzelner API-Zuordnungsergebnisse
+und expliziter Wartungs-/Fremdschreibkoordination anschließen. Erst nach
+isolierter realer CREATE-/Fehler-/Recoveryabnahme Start-/Recoveryrouten
+und dazugehörige Bestätigungs-UI freigeben. Upstream-Runtime, Filter/
+Regex/`.albumprops` bleiben separat offen. Keine weiteren gleichartigen
+NAS-Rootausgaben anfordern; sie ersetzen den fehlenden ACL-Erhaltungstreiber
+nicht. Die Erweiterung insgesamt ist noch nicht fertig oder freigegeben.
+
+### Geänderte Anforderung: einheitliche Zielrechte statt ACL-Erhalt im Ziel
+
+Am 02.12.2026 hat der Betreiber ausdrücklich entschieden:
+
+- Kein gemeinsamer Mount; getrennte Mounts bleiben Voraussetzung.
+- Bisherige Datei-ACLs müssen im Ziel nicht erhalten bleiben.
+- Alle NAS-Benutzer der Gruppe `users` sowie Immich sollen im Ziel lesen,
+  schreiben und löschen können, nicht nur der Eigentümer/Administratoren.
+- Eine Prozessidentität `1026:100` ist dafür allein kein Nachweis; die
+  beobachtete NFS-Abbildung auf einen anderen NAS-Eigentümer bleibt relevant.
+- Keine automatische Einrichtung eines privilegierten Zugangs und keine
+  pauschale Rechteänderung produktiver Verzeichnisbäume.
+
+Diese Entscheidung ersetzt den früheren Anspruch unveränderter Ziel-ACLs,
+nicht Inhalts-/DB-Konsistenz oder sichere Wiederherstellung.
+Vor der Quellentfernung sind die tatsächlich wirksamen Zielrechte und
+Dateiinhalte nachzuweisen. Quellrechte müssen für den Rückweg erfasst und
+wiederherstellbar sein; fehlende Recoveryfähigkeit bleibt ein Blocker.
+Andere Metadaten dürfen nicht stillschweigend verloren gehen.
+
+Nächste Umsetzung: explizite Zielrechtepolitik in Plan, Journal und
+Bestätigungs-UI aufnehmen; tatsächliche NFS-Identität und bestehende
+Zielvererbung lesend ermitteln, danach im freigegebenen synthetischen
+Testbereich Lesen/Schreiben/Löschen und Rückweg mit den relevanten
+Identitäten testen. `chmod 777`, Container-Root oder ein behaupteter
+Adminzugriff sind kein Ersatz für diese Abnahme.
+Aktuell umgesetzt:
+
+- Neue Move-Vorschauen binden die versionierte Politik
+  `target-shared-users-immich-v1` in die Revision ein. Speicherung,
+  Frontendparser und Gesamtentwürfe erhalten sie. Alte Stände ohne Feld
+  bleiben unverändert lesbar; Entfernen der Politik ohne neue Revision
+  besteht die serverseitige Validierung nicht. Unbekannte Werte werden
+  abgewiesen. Alte/neue Politiken dürfen nicht gemeinsam verglichen werden.
+- Kopierabsichten persistieren die Politik optional und unveränderlich.
+  Neue und alte Politiken dürfen nicht in einer Operation vermischt werden.
+  Runner lehnt die noch nicht unterstützte neue Ausführung vor jedem
+  Treiberaufruf und vor neuer Kopierabsicht ab. Journal lehnt auch direkt
+  angeforderte Dateiphasen mit `TARGET_PERMISSION_ADAPTER_REQUIRED` ab;
+  Fehleraufzeichnung und Recovery-Sperre bleiben möglich.
+- Gemeinsame Hinweise in Albumorganisation, Dateivorschau,
+  Mehralbumvergleich und Kopierstatus erklären neue Zielrechte,
+  fehlende NAS-Abnahme und historische Stände. Keine Behauptung,
+  `checksPassed` oder UID/GID würden effektive Rechte beweisen.
+- Gesamtbuild Frontend/Backend, strikter API-Typecheck, IDE-Diagnostik und
+  62 gezielte Linux-Tests erfolgreich, null Fehler/Skips. Enthalten:
+  Zielpolitik-/Legacy-/Revisionsfälle, unbekannte Werte, direkte
+  Journalumgehungsversuche, Persistenz/Reopen, keine Treiberaufrufe und
+  keine Dateiänderungen bei fehlendem Adapter sowie bestehende
+  Vorschau-/Gesamtplan-/Kopierregressionen.
+
+Noch offen ist der tatsächliche NAS-seitige Zielrechte-/Recoverytreiber.
+Kein produktiver Zugriff oder Rechtewechsel aus dieser Codeänderung,
+kein neuer SSH-Zugang, kein Deployment und keine abgeschaltete Sperre.
+Für die reale Abnahme wird ein freigegebener NAS-Zugangsweg benötigt:
+vorhandene Schlüsselanmeldung wurde auf beiden bisherigen Clients
+verweigert. Bereits vorhandene NAS-Sitzung des Betreibers für einzeln
+erklärte Befehle ist möglich; automatisierter neuer Zugriff und
+Schreibtests brauchen ausdrückliche Freigabe mit festem Testverzeichnis.
+
+### Fortschreibung: begrenzter NAS-Rechtetest statt Home-Änderung
+
+Die eingeschränkte neue SSH-Anmeldung wurde noch nicht akzeptiert.
+Eine separat vorbereitete Home-Absicherung scheiterte bereits an der
+nativen ACL-Sicherungsprüfung: Kopien in einen anderen Elternkontext
+verloren bzw. ersetzten geerbte Allow-/Deny-Einträge. `apply` wurde nicht
+ausgeführt. Die ungeklärte unterschiedliche Modusdarstellung ist kein
+Nachweis einer sicheren Wiederherstellung. Unvollständige
+Metadatensicherung erhalten; keine weiteren Home-/SSH-Konfigurationsänderungen.
+
+Der Betreiber hat stattdessen einen einmaligen, bei Bedarf mit `sudo`
+gestarteten Test ausschließlich unter dem **neu anzulegenden**
+`/volume1/Daten/Bilder/.mapper-permission-test-6ad52af7` erlaubt.
+Keine echten Bilder, Parent-ACLs, Freigaben oder produktiven Moves ändern.
+
+- [nas-permission-test.sh](../scripts/organization-e2e/nas-permission-test.sh)
+  erwartet keine Argumente. Existierende Pfade, Symlinks, nicht eindeutig
+  auflösbare Identitäten und nicht ausführbare Identitätswechsel sperren
+  den Test. Kein `getent` erforderlich: lokale Konten aus `/etc/passwd`,
+  GID-Prüfung aus `/etc/group`, effektive Mitgliedschaften über `id`.
+  Der erste DSM-Versuch mit `su` wurde vor jeder Verzeichnisanlage wegen
+  eines abgelaufenen Kontos abgebrochen. Keine Konten aktivieren:
+  Ein numerischer `sudo`-Identitätsprozess wurde separat lesend geprüft.
+  Aktuell verwendet das Skript für seine festen Prüfprozesse ausschließlich
+  `sudo -n -u '#UID'`, ohne Login, interaktive Passwortabfrage oder
+  Änderung der Kontokonfiguration.
+- Nach lesender Vorprüfung werden ausschließlich der feste Testordner und
+  synthetische Dateien erstellt. Zielowner/-gruppe ist `1026:100`,
+  die native zusätzliche Allow-Regel gilt für `users`. Kein `chmod 777`,
+  kein Entfernen übergeordneter Deny-Regeln, keine rekursive Rechteänderung.
+- Jeder für den Zielbereich zugelassene lokale `users`-Angehörige muss nach einem echten
+  unprivilegierten Identitätswechsel Dateien anlegen, lesen, ändern und
+  löschen können. Zusätzlich lesen/ändern alle die Dateien der anderen;
+  die Löschung rotiert zwischen den Identitäten. Parent-Durchquerung
+  wird dadurch tatsächlich benötigt. Bei nur einer Identität wird der
+  fehlende Mehrbenutzernachweis ausdrücklich ausgewiesen.
+- Native ACL-/Archive-/Owner-/Modus-/Inode-Prüfung des Bilder-Elternordners
+  vor und nach dem Test; keine Änderung dieser Metadaten durch das Skript.
+  Keine privilegierten Dateisystemänderungen nach Freigabe des Testordners
+  an die gemeinsamen Identitäten. Während des manuellen Tests darf kein
+  anderer Prozess den Testpfad manipulieren; dies ist kein gegen
+  konkurrierende bösartige Umbenennungen abgesicherter Produktionsadapter.
+- Testordner bleibt bestehen; Wiederholung verweigert Übernahme.
+  Fehlgeschlagene Testdateien bleiben zur Prüfung erhalten, kein blindes
+  Root-Aufräumen. Ausgabe enthält Zahlen und Ergebnisstatus statt
+  Kontonamen oder roher ACL-Daten.
+- Linux-Tests in isoliertem tmpfs prüfen echte UID-Wechsel und
+  POSIX-Dateizugriffe; der native ACL-Treiber ist ausdrücklich simuliert.
+  Das beweist keine Synology-Semantik. Auslieferung des echten Skripts
+  nur mit unabhängig geprüftem SHA-256 vor der manuellen Ausführung.
+
+**Ergebnis des echten DSM-Laufs:** Die numerische Variante erreichte die
+Dateizugriffe, brach jedoch bei einem lokalen `users`-Mitglied ab.
+Separat unter dieser unprivilegierten Identität geprüft: Durchquerung des
+Bilder-Elternordners verweigert. Ein Allow nur am neuen Ziel kann diese
+Zugriffssperre im Vorfahren nicht aufheben. Synthetischen Zwischenstand
+erhalten, nicht blind erneut starten. Keine Parent-ACL- oder
+Produktionsänderung vorgenommen. SHA-geprüfte Downloads abgeschlossen,
+beide temporären Server beendet und öffentliche Stagingdateien entfernt.
+Acht isolierte Tests der numerischen Variante erfolgreich, aber keine
+bestandene reale NAS-Abnahme.
+
+**Ausdrückliche Folgeentscheidung:** `preserve-exclusions`.
+Bestehende übergeordnete Sperren respektieren, gemeinsame Zielrechte nur
+innerhalb dieser Grenzen. Fehlender Immich-Zugang blockiert immer.
+Neue Vorschauen binden deshalb `target-parent-scoped-users-immich-v1`.
+Die frühere `target-shared-users-immich-v1`-Regel bleibt unverändert
+lesbar und ausführungsseitig gesperrt; keine Umdeutung ihrer Revisionen
+oder Journale. Frontendparser, gemeinsame Hinweise und Statusanzeigen
+unterscheiden beide Politiken; gemischte Vergleiche bleiben verboten.
+Alte Planungen müssen bewusst neu berechnet werden.
+
+Der aktuelle lokale NAS-Test verwendet den neuen festen Unterordner
+`parent-policy-v1` **innerhalb** des bereits freigegebenen synthetischen
+Bereichs. Er übernimmt nur dessen geprüften alten Root-Marker, verändert
+keine vorhandenen Testdateien und verweigert ein existierendes neues Ziel.
+Vor jeder Anlage werden effektive Eltern-Lese-/Durchquerungsrechte jeder
+lokalen `users`-Identität geprüft. Verweigerte Identitäten werden als
+ausgeschlossen ausgewiesen; für die zugelassenen bleiben echte
+gegenseitige R/W/Delete-Tests erforderlich. Fehlender Immich-Elternzugang
+und unbekannte Prüfausgänge bleiben Fehler. Ausgeschlossene Zugänge
+werden am Ende erneut geprüft; Elternmetadaten bleiben unverändert.
+Der eingegrenzte echte DSM-Test war erfolgreich: **14 lokale Identitäten**
+bestanden gegenseitiges R/W/Delete; **drei bestehende Ausschlüsse**
+wurden erkannt und blieben erhalten. Der neue Zielordner und der alte
+synthetische Zwischenstand bleiben bestehen. Alle drei temporären
+Downloadserver sind beendet und öffentliche Stagingdateien entfernt.
+
+#### Zusätzlicher tatsächlicher Container-/NFS-Zielzugriff
+
+[nfs-target-access.mjs](../scripts/organization-e2e/nfs-target-access.mjs)
+prüft ausschließlich den bestehenden synthetischen Zielordner unter dem
+festen Container-Mount `/synthetic-target`. Voraussetzungen:
+`MAPPER_NFS_TARGET_ACCESS=approved-synthetic-v1`, UID/GID `1026:100`,
+keine anderen Gruppen, Zielowner `1026:100`, vorhandener regulärer
+Root-Testmarker ohne Hardlinks, keine beliebigen Pfadargumente.
+Einziger Dateiname: `.mapper-nfs-access-6ad52af7-v1`, exklusiv und ohne
+Symlink-Follow geöffnet. Inhalte werden über denselben Handle geschrieben,
+gelesen, synchronisiert und vor dem Löschen gegen die aktuelle
+Verzeichnisidentität geprüft. Keine Überschreibung und kein Aufräumen
+unbekannter Dateien bei Fehlern.
+
+Zwei isolierte tmpfs-Tests prüfen tatsächliche UID-Wechsel, Dateioperationen,
+Scope-/Owner-/Marker-Gates und Kollisionsschutz. Danach auf dem echten
+Dockerhost ausgeführt: unveränderliches bereits vorhandenes Immich-Image,
+separater `--rm`-Container, `--network none`, read-only Container-Root,
+UID/GID wie Immich ohne zusätzliche Gruppen, alle Capabilities entfernt,
+`no-new-privileges`; einziger beschreibbarer Bindmount der genehmigte
+synthetische Zielordner. Der laufende Immich-Server wurde nicht verändert.
+
+**Reales Ergebnis:** Create/Read/Write/Delete sowie Datei- und
+Verzeichnissync erfolgreich. Zielordner weiterhin `1026:100`, neue Datei
+dagegen durch NFS als `1024:100` angelegt. Eine vorherige Testannahme
+`nlink=0` unmittelbar nach Unlink bei offenem Handle traf auf NFS nicht zu
+(mögliche `.nfs`-Sicherungsumbenennung). Der korrekte Test schließt zuerst
+den Handle, synchronisiert anschließend das Verzeichnis und prüft
+`ENOENT` am Originalnamen. Reale Wiederholung erfolgreich; keine
+Testdatei, `.nfs`-Zwischenreste oder Helpercontainer zurückgeblieben.
+
+Dies ist **nur Zielzugriff**, keine Übertragungs-, Journal-, DB- oder
+Quellrechte-Recoveryabnahme. Insgesamt 62 gezielte Vorschau-/Plan-/
+Kopierjournaltests und zwölf isolierte NAS-/Home-/NFS-Zugriffstests
+erfolgreich, Gesamtbuild, strikter API-Typecheck und IDE-Diagnostik sauber.
+
+**Weiter offen:** Der Mapper hat weiterhin keinen nutzbaren freigegebenen
+automatisierten nativen NAS-Schreib-/Recoveryzugang. Aufgrund der
+NFS-Ownerabbildung kann dieser nicht durch die Container-UID ersetzt
+werden. Ein solcher Helfer benötigt getrennte Freigabe und muss zunächst
+auf den synthetischen Bereich begrenzt bleiben. Keine Home-/SSH-
+Konfigurationsänderung, neue Dienstidentität oder privilegierte
+Dauerinstallation als stiller Nebeneffekt dieses Tests.
+
+Auch ein späteres positives lokales Ergebnis
+ist nur ein lokaler Mitgliedschafts-Snapshot, kein Beleg für weitere
+Verzeichnisdienstkonten, identische Container-Zusatzgruppen, die reale
+NFS-Übertragung oder Quellrechte-Recovery. Diese verbleibenden Prüfungen
+und der produktive Treiber sind weiterhin offen; keine Produktionssperre
+aufgrund dieses Einzeltests entfernen.

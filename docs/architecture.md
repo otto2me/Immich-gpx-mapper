@@ -557,8 +557,101 @@ ungespeicherte Kopie, keine Aktualisierung anhand fremder IDs. Rootauswahl
 prüft konfigurierte IDs und logische Überschneidungen innerhalb einer Root,
 noch keine physische Identität über mehrere Roots. Speichern greift weder
 auf Immich noch auf Quelldateien zu und ist ausdrücklich kein Nachweis der
-späteren Ausführbarkeit. Filter/Regex/`.albumprops`, separate CREATE-Vorschau,
+späteren Ausführbarkeit. Filter/Regex/`.albumprops`, vollständige
 Laufrechteprüfung und Creator-Ausführung sind noch nicht integriert.
+
+Für den späteren CREATE-Schreibpfad besteht zusätzlich ein interner,
+injizierbarer Runner mit eigenem Journal in derselben separaten
+`organization-operations.sqlite` (`creator_runs`, `creator_events`).
+Er ist nicht an eine öffentliche Ausführungsroute oder einen produktiven
+Immich-Treiber angeschlossen. Die Vorschau bleibt strikt lesend.
+Der interne Plan bindet Operation, Vorschauhash, Profil-ID/-Revision,
+Immich-Eigentümer, eindeutige Albumziele und vollständige Vorher-/Zusatz-
+Assetlisten; öffentliche Vorschauzähler sind kein ausführbarer Plan.
+Zunächst höchstens 100 Albumziele, insgesamt 1000 bestehende und 1000
+zusätzliche Mitgliedschaften, 256 KiB pro Eintrag und 502 Ereignisse.
+
+Vor jeder Albumanlage wird `create_intent` dauerhaft geschrieben, danach
+die zurückgegebene UUID als `create_recorded`. Erst eine erneute exakte
+Eigentümer-/Namens-/Mitgliedschaftsprüfung bestätigt das Album.
+Zuordnungen haben eigene `add_intent`-/`add_verified`-Phasen mit exaktem
+Vorher-/Nachherbestand. Abschließend werden alle Zielalben erneut gelesen;
+`final_verified` und Operationsabschluss werden atomar gespeichert.
+CAS-Revisionen verhindern konkurrierende Journalfortschreibung.
+Der generische Abschluss-/Rollbackpfad darf Creator-Journale nicht umgehen.
+
+Unklare Schreibausgänge bleiben ungelöst: weder erneute Anlage aufgrund
+eines Timeouts noch Suche nach dem ersten gleichnamigen Album, automatische
+Assetentfernung oder Albumlöschung. Fehler setzen die globale
+Operationssperre auf Recovery; schlägt die Fehlerjournalisierung fehl,
+wird die Recovery-Markierung separat versucht und der Mehrfachfehler
+explizit weitergegeben. Der Server markiert unterbrochene laufende
+Creator-Operationen beim Start als `recovery_required`, ohne API-Schreibaufruf.
+Mapper-Restore überschreibt das separate Journal nicht und bleibt bei
+offener Operation gesperrt.
+
+Die bestehende Admin-Statusroute liefert ausschließlich begrenzte Creator-
+Zähler, die offene Phase, feste Fehlercodes und
+`automaticRecoveryAllowed: false`, keine Album-/Assetkennungen oder
+Profilinhalte. Gemeinsame Anzeige in „Ordner zu Alben“, Albumorganisation
+und Einstellungen; eine fehlgeschlagene oder ungültige Statusprüfung
+sperrt die neue Vorschau im Creator-Bereich. Ein vollständiger Zähler ist
+keine aktuelle Immich-Prüfung oder Recoveryfreigabe.
+Noch erforderlich sind ein aus der echten Vorschau abgeleiteter privater
+Ausführungsplan, der produktive API-Treiber mit vollständigen
+Laufrechten-/Wartungs-/Schreibkoordinationsgates und eine explizite,
+evidenzbasierte Recovery-/Kompensationsfreigabe. Der interne Runner ersetzt
+diese Anforderungen nicht; insbesondere sind seine Tests kein Nachweis
+atomarer Immich-API-Änderungen unter konkurrierenden Fremdschreibzugriffen.
+
+`POST /api/admin/album-organization/creator-preview` berechnet ausdrücklich
+nur lesend eine CREATE-Momentaufnahme. Die Anfrage enthält ausschließlich
+Profil-ID und erwartete Kollektionsrevision; Profil und persönlicher Key
+werden serverseitig aus dem angemeldeten Konto gelesen. Kein freies
+Profilpayload, kein Shellaufruf und keine Python-Ausführung. Die Antwort
+enthält `executionAllowed: false` auch bei konfliktfreiem Ergebnis. Der
+globale Backup-Hook behandelt diesen POST als Lesezugriff, nicht als
+Mapper-Änderung; Restore sperrt weiterhin alle API-Zugriffe. Eine gleichzeitig
+laufende Creator-Vorschau wird abgewiesen. Profilrevision, persönliche
+Zugangsdaten, Adminrolle und Operationsstatus werden nach den asynchronen
+Prüfungen erneut kontrolliert.
+
+Der Collector akzeptiert ausschließlich Immich 3.3.5 und prüft `asset.read`,
+`album.read`, `library.read` und `user.read` mit dem persönlichen Key.
+Fehlende spätere Rechte `album.create`/`albumAsset.create` werden ausgewiesen,
+vollständige Rechte schalten aber nichts frei. Quellpräfixe verwenden die
+vorhandene bijektive Root-/Immich-Pfadzuordnung; nur segmentgenaue Präfixe,
+keine Upstream-Substringsuche. Die ausgewählten Verzeichnisse werden ohne
+Symlink-/Mountüberschreitung geöffnet und vor/nach der Prüfung anhand
+Gerät/Inode/Mount-ID verglichen; identische Quellidentitäten blockieren.
+Dies beweist weder beliebige übergreifende NAS-Aliase noch Dateiinhalte/ACLs.
+
+Asset-Suche liest Timeline und Archiv für die Live-Photo-Verknüpfungen;
+Albumzuordnungen entstehen ausschließlich für eigene Timeline-Assets in
+einer eindeutigen eigenen externen Library. Partnerassets und nicht
+indexierte Dateien werden nicht zugeordnet. Ohne `includeAssignedAssets`
+werden nur Assets ohne bestehendes Album berücksichtigt; referenzierte
+Live-Photo-Videos, Dateien direkt im Quellordner und leere Namen werden
+gezählt ausgelassen. Ganze sichtbare Timeline-/Archivbestände über 1000
+Assets, Zielalben über zusammen 1000 Zuordnungen und Zeitüberschreitungen
+liefern keine Teilvorschau. Auswahl-, Asset-, Album-, Membership- und
+Library-Antworten werden erneut gelesen und verglichen. Das ist dennoch
+kein atomarer Immich-Snapshot oder Wartungslock.
+
+Die Namensberechnung folgt der geprüften Teilmenge des
+[Creator-2.0.3-Quellstands](https://github.com/Salvoxia/immich-folder-album-creator/blob/1b606bbec55316f256ade04d2d759efcd1ec81b7/immich_auto_album.py):
+`-1` letzter Ordner; positive Einzelzahl erste N Ebenen; zwei aufsteigende
+positive Werte zusammenhängender inklusiver Bereich. Mehrgliedrige
+Altprofil-Ebenenlisten werden vor Vorschau abgewiesen, nicht still in
+Upstream-Parameter umgewandelt. Gleichnamige eigene Einzelalben werden mit
+ihren aktuellen Mitgliedschaften verglichen. Mehrere Quellordner pro Name,
+verschiedene Unicode-Schreibweisen mit gleichem NFC-Namen, mehrere bestehende
+Namensziele und fremde Eigentümer werden als Konflikte angezeigt, nie
+automatisch zusammengeführt. Korrektur erfolgt durch ausdrückliche
+Profil-/Benennungsänderung. Antwort und UI enthalten keine absoluten
+Quellpfade, Asset-IDs oder Zugangsdaten; der Hash bindet die geprüften internen
+Bestände, ist aber keine Ausführungsberechtigung. Formularänderungen,
+Profilwechsel, erneute Prüfung und Fehler verwerfen alte Ergebnisse.
 
 Nur angemeldete Mapper-Administratoren dürfen diese instanzweit wirksamen
 Funktionen ausführen. Die Berechtigung wird für jede API-Anfrage erneut
@@ -1079,7 +1172,9 @@ UID 1025 scheiterte mit `EPERM`. Das ist keine allgemein gültige NFS-
 Mappingregel. Produktiver Umgang mit abweichenden Eigentümern/Rechten
 muss vor einem Executor nachgewiesen werden; keine stillschweigende Anpassung
 oder automatische Rechteausweitung. Der Betreiber hat anschließend
-ausdrücklich `strict-preserve` gewählt: Dateisystem-Eigentümer, Rechte
+ausdrücklich `strict-preserve` gewählt (historische Entscheidung, durch
+die nachfolgende Zielrechte-Entscheidung vom 02.12.2026 ersetzt):
+Dateisystem-Eigentümer, Rechte
 einschließlich ACLs/erweiterter Attribute und erhaltenswerte Zeitstempel
 sind zu erhalten; nicht sicher erhaltbare oder unvollständig prüfbare Fälle
 blockieren vor dem Lauf. Keine Normalisierung auf Zielstandards und kein
@@ -1100,6 +1195,69 @@ Die NAS-seitige vollständige ACL-/Attributsichtbarkeit ist vor einer
 produktiven Freigabe zu klären. Keine automatischen NAS-Konfigurations-,
 Rechte- oder Root-Änderungen. Pakete wurden ausschließlich im getrennten
 Testimage installiert; Host und produktives Mapperimage bleiben unverändert.
+
+#### Aktuelle Zielrechte-Entscheidung vom 02.12.2026
+
+**Verbindliche Präzisierung nach dem NAS-Test:** Bestehende übergeordnete
+Zugriffssperren bleiben erhalten. Die Gruppe `users` erhält Zielrechte
+nur im Rahmen dieser Elternberechtigungen; nicht alle Gruppenmitglieder
+erhalten dadurch Zugriff. Für die Zugriffsprüfung werden bereits fehlende
+Lese-/Durchquerungsrechte in den Vorfahren als ausdrücklicher Ausschluss
+ausgewiesen, nicht als bestandener Vollzugriff. Ein fehlender Zugang
+der tatsächlichen Immich-Dateisystemidentität blockiert immer.
+Keine Änderung übergeordneter ACLs und kein Aktivieren gesperrter Konten.
+Die uneingeschränkte Regel im folgenden historischen Absatz wurde
+ausdrücklich durch diese engere Zielregel ersetzt.
+
+Der Betreiber hat die Erhaltung bisheriger Datei-ACLs im Ziel ausdrücklich
+durch einheitliche Zielrechte ersetzt. Die NAS-Gruppe `users` sowie die
+tatsächliche Immich-Dateisystemidentität sollen im Ziel lesen, schreiben
+und löschen dürfen. Ein gemeinsamer Mount kommt nicht infrage.
+Das ist eine bewusste Änderung der Dateisystemberechtigungen, keine
+Änderung von Immich-Eigentümern, Albumfreigaben oder Library-Grenzen.
+Bestehende Datei-ACLs müssen im Ziel nicht unverändert erhalten bleiben.
+Eine weitergehende Freigabe für sonstige Metadatenverluste folgt daraus nicht.
+
+`1026:100` bezeichnet die Container-Prozessidentität, nicht zwingend den
+NAS-Eigentümer oder eine wirksame Gruppenberechtigung. NFS-Benutzerzuordnung,
+Datei- und Verzeichnisrechte sowie Synology-Deny-/Vererbungsregeln müssen
+berücksichtigt werden. Lesbarkeit allein genügt der gewählten Regel nicht:
+Schreiben, Anlegen, Durchqueren und Löschen einschließlich der Wirkung
+von Verzeichnisrechten müssen mit synthetischen Testobjekten geprüft werden.
+Keine pauschale `chmod 777`-Lösung oder rekursive Änderung bestehender
+Produktivordner. Privilegierter Zugriff wird nicht automatisch eingerichtet.
+
+Die bisherige ACL-Erhaltungssperre wird dadurch nicht einfach abgeschaltet.
+Vor einem produktiven Lauf sind Zielrechtepolitik, tatsächliche
+NFS-Identitätsabbildung, Prüfung vor Quellentfernung und sichere Recovery
+zu implementieren und abzunehmen. Alte Quellrechte müssen für den Rückweg
+erfasst und wiederherstellbar sein; andernfalls bleibt die fehlende
+Rücksetzbarkeit ein expliziter Blocker. Inhaltserhalt, Journal, DB-Sicherung,
+Immich-Pfadkonsistenz und Schreibkoordination gelten unverändert.
+Neu berechnete Move-Vorschauen tragen jetzt
+`permissionPolicy: target-parent-scoped-users-immich-v1`. Der Wert ist Teil ihrer
+Revisionsbindung, wird verschlüsselt mitgespeichert und bleibt in
+Gesamtentwürfen erhalten. Historische Vorschauen ohne Feld bleiben ohne
+stille Umdeutung lesbar. Das gilt auch für die frühere uneingeschränkte
+`target-shared-users-immich-v1`-Regel; deren vorhandene Revisionen und
+Journale behalten exakt ihre alte Bedeutung. Gemischte Politiken müssen vor einer
+gemeinsamen Planung neu berechnet werden. Bestehende `checksPassed`-Zähler
+betreffen weiterhin Datei-/Ziel-/Kapazitätsevidenz, nicht Rechte oder
+Ausführbarkeit.
+
+Kopierabsichten können dieselbe Politik unveränderlich persistieren;
+Revisions-CAS, Replay und sanitisierter Status berücksichtigen sie.
+Einheiten mit unterschiedlichen Politiken dürfen nicht vermischt werden.
+Für die neue Politik verweigern Runner und Journal derzeit jede Dateiphase
+mit `TARGET_PERMISSION_ADAPTER_REQUIRED`; Fehler können weiterhin
+journalisiert werden. Der Runner prüft dies vor jedem Treiberaufruf und
+vor einer neuen Kopierabsicht. Damit sind weder eine erfolgreiche Kopie
+noch UID/GID ein Ersatznachweis. Alte Journale bleiben unverändert lesbar;
+der bisherige interne Testtreiber ist dadurch kein produktiver Executor.
+Gemeinsame UI-Hinweise zeigen neue Rechteanforderung, fehlende
+NAS-Abnahme und gesondert alte Vorschau-/Journalstände an.
+Ein produktiver Zielrechte-Treiber oder eine Ausführung ist weiterhin
+nicht implementiert oder freigegeben.
 
 Der Betreiber hat entschieden, Immich-Backup und den ausdrücklich bestätigten
 Restore in den Mapper zu integrieren. Backup- und Restore-Identitäten bleiben

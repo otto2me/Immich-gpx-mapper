@@ -9,6 +9,7 @@ import { normalizeOrganizationSidecarReferences } from "./organization-sidecar-r
 import { findPlannedFileTargetCollisions } from "./organization-conflicts.js";
 import type { OrganizationTargetLibraryBlocker } from "./organization-target-libraries.js";
 import type { OrganizationSourceExclusions } from "./organization-source-exclusions.js";
+import { organizationTargetPermissionPolicy, type OrganizationPermissionPolicy } from "./organization-permission-policy.js";
 
 export type OrganizationMovePreviewBlocker = OrganizationTargetLibraryBlocker | "target_occupied" | "target_name_collision";
 
@@ -23,6 +24,7 @@ export type OrganizationMovePreview = {
   requiredBytes: string; availableBytes: string; capacitySufficient: boolean;
   activeFileCount: number; skippedAssetIds: string[];
   sourceExclusions?: OrganizationSourceExclusions;
+  permissionPolicy?: OrganizationPermissionPolicy;
   filesystem?: {
     targetId: string;
     targetDeviceId?: string;
@@ -30,7 +32,7 @@ export type OrganizationMovePreview = {
     sources: Array<OrganizationSourceFileIdentity & { stepId: string }>;
   };
   assets: Array<{
-    assetId: string; libraryId: string; livePhotoVideoId: string | null;
+    assetId: string; libraryId: string; targetLibraryId?: string | null; livePhotoVideoId: string | null;
     skipped: boolean; files: OrganizationMovePreviewFile[];
   }>;
 };
@@ -87,8 +89,11 @@ export function buildOrganizationMovePreview(
     if (!asset.isExternal || asset.libraryId === null) {
       throw Object.assign(new Error("Vorschau unterstützt nur externe Assets mit Bibliothek"), { statusCode: 409 });
     }
+    const originalLibrary = libraryFiles.get(`original:${asset.id}`);
+    if (!originalLibrary || originalLibrary.assetId !== asset.id) throw new Error("Zielbibliothek für das Original fehlt");
     return {
-      assetId: asset.id, libraryId: asset.libraryId, livePhotoVideoId: asset.livePhotoVideoId,
+      assetId: asset.id, libraryId: asset.libraryId, targetLibraryId: originalLibrary.libraryId,
+      livePhotoVideoId: asset.livePhotoVideoId,
       skipped: skipped.has(asset.id),
       files: files.filter((file) => file.assetId === asset.id).sort((a, b) => a.stepId < b.stepId ? -1 : 1).map((file) => {
         const fingerprint = fingerprints.get(file.stepId);
@@ -134,9 +139,11 @@ export function buildOrganizationMovePreview(
     identity: folder.identity, ...(filesystem ? { filesystem } : {}), ...(sourceExclusions ? { sourceExclusions } : {})
   });
   const sortedSkipped = [...skipped].sort();
+  const permissionPolicy = organizationTargetPermissionPolicy;
   return {
     schemaVersion: 1, immichVersion: "3.3.5", albumId, selection: structuredClone(selection),
-    snapshotId, revision: digest({ snapshotId, skippedAssetIds: sortedSkipped }), observedAt: new Date().toISOString(),
+    snapshotId, revision: digest({ snapshotId, skippedAssetIds: sortedSkipped, permissionPolicy }), observedAt: new Date().toISOString(),
+    permissionPolicy,
     checksPassed: !sourceExclusions && activeFiles.length > 0 && capacitySufficient && activeFiles.every((file) => file.blockers.length === 0),
     requiredBytes: requiredBytes.toString(), availableBytes: folder.availableBytes, capacitySufficient,
     activeFileCount: activeFiles.length, skippedAssetIds: sortedSkipped, assets, ...(filesystem ? { filesystem } : {}),
@@ -174,6 +181,6 @@ export async function collectOrganizationMovePreview(
   const preview = buildOrganizationMovePreview(inspection, after, stable.skippedAssetIds);
   preview.snapshotId = digest({ evidence: preview.snapshotId, roots: stable.roots, mappings: stable.mappings, maxBytes,
     immichApiUrl: config.immichApiUrl, postgres });
-  preview.revision = digest({ snapshotId: preview.snapshotId, skippedAssetIds: preview.skippedAssetIds });
+  preview.revision = digest({ snapshotId: preview.snapshotId, skippedAssetIds: preview.skippedAssetIds, permissionPolicy: preview.permissionPolicy });
   return preview;
 }
