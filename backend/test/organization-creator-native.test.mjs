@@ -223,17 +223,19 @@ test("single-folder mode batches large albums and verifies every membership page
 
 test("single-folder frontend binds preview scope and rejects inconsistent counts", async (t) => {
   const native = { previewId: albumId, albums: ["Trip"], missingWritePermissions: [] };
+  let response = native, expectedScope;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(JSON.parse(init.body).includeSubfolders, expectedScope);
+    return Response.json(response);
+  });
   for (const includeSubfolders of [false, true, undefined]) {
     const result = includeSubfolders === undefined ? native : { ...native, assetCount: 1, includeSubfolders };
-    t.mock.method(globalThis, "fetch", async (_url, init) => {
-      assert.equal(JSON.parse(init.body).includeSubfolders, includeSubfolders);
-      return Response.json(result);
-    });
+    response = result; expectedScope = includeSubfolders;
     assert.deepEqual(await api.nativeCreatorPreview(profileId, "a".repeat(64), includeSubfolders), result);
   }
-  t.mock.method(globalThis, "fetch", async () => Response.json(native));
+  response = native; expectedScope = false;
   await assert.rejects(api.nativeCreatorPreview(profileId, "a".repeat(64), false), /Ordnerumfang/);
-  t.mock.method(globalThis, "fetch", async () => Response.json({ ...native, assetCount: 1, includeSubfolders: true }));
+  response = { ...native, assetCount: 1, includeSubfolders: true };
   await assert.rejects(api.nativeCreatorPreview(profileId, "a".repeat(64), false), /Ordnerumfang/);
   for (const value of [
     { ...native, assetCount: 1 }, { ...native, includeSubfolders: false },
