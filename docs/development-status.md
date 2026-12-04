@@ -53,6 +53,14 @@ für eine lesende Vorschau und nach ausdrücklicher Bestätigung für CREATE.
 Der Live-Aufruf wurde isoliert gegen eine synthetische Immich-API getestet,
 nicht gegen einen produktiven Immich-Bestand.
 
+Die Oberfläche bietet zusätzlich standardmäßig „Gewählten Ordner als ein
+privates Album erstellen“: direkt enthaltene Fotos/Videos, optional alle
+Unterordner zusammen in demselben Album. Dieser einfache Modus verwendet die
+Immich-API, eine Asset-ID-gebundene Vorschau und journalisierte, nachgeprüfte
+Zuordnungen. Er erzeugt keine öffentlichen Freigaben. Der Original-Creator
+bleibt als erweiterter Modus verfügbar. Die Unterordneroption gilt für die
+aktuelle Vorschau und Ausführung, nicht als gespeicherte Profileinstellung.
+
 Für die Integration ist das Originalverhalten des Creators
 mit seiner eigenen Vorschau und anschließender Bestätigung gewünscht; eine
 exakte Übereinstimmung mit den Asset-IDs der bisherigen Mapper-Vorschau ist

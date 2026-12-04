@@ -15,10 +15,12 @@ import { runNativeCreator, type NativeCreatorPreview, type NativeCreatorRoot } f
 import type { OrganizationOperations } from "./organization-operations.js";
 import type { BackupManager } from "./backups.js";
 import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
+import { collectFolderAlbumPlan, runFolderAlbum, type FolderAlbumPlan } from "./organization-folder-album.js";
 
 type CachedPreview = {
   id: string; userId: string; profileId: string; revision: string; keyHash: string;
   roots: NativeCreatorRoot[]; preview: NativeCreatorPreview; expires: number;
+  folderAlbum?: FolderAlbumPlan;
 };
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -26,7 +28,9 @@ const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 function fail(message: string, statusCode = 409): never {
   throw Object.assign(new Error(message), { statusCode });
 }
-async function checkImmich(config: AppConfig, key: string, signal: AbortSignal): Promise<string[]> {
+async function checkCreatorImmich(
+  config: AppConfig, key: string, signal: AbortSignal, singleAlbum = false
+): Promise<string[]> {
   const [versionResponse, keyResponse] = await Promise.all([
     immichFetch(config, "server/version", key, { signal }),
     immichFetch(config, "api-keys/me", key, { signal })
@@ -44,14 +48,13 @@ async function checkImmich(config: AppConfig, key: string, signal: AbortSignal):
   if (missing(["asset.read", "album.read", "library.read", "user.read"]).length) {
     fail("Immich-API-Key benötigt asset.read, album.read, library.read und user.read", 403);
   }
-  return missing(["album.create", "album.update", "albumAsset.create"]);
+  return missing(singleAlbum ? ["album.create", "albumAsset.create"] : ["album.create", "album.update", "albumAsset.create"]);
 }
-async function resolveRoots(
-  config: AppConfig, key: string, profile: OrganizationCreatorProfile, signal: AbortSignal
+async function resolveCreatorRoots(
+  config: AppConfig, key: string, selections: OrganizationCreatorProfile["roots"], signal: AbortSignal
 ): Promise<NativeCreatorRoot[]> {
-  organizationCreatorAlbumName([], profile.albumLevels, profile.albumSeparator);
   const libraries = await collectCreatorLibraryRoots(config, key, signal);
-  return profile.roots.map((root) => {
+  return selections.map((root) => {
     const library = libraries.find((item) => item.id === root.rootId);
     if (library) return { path: [library.path, ...root.segments].join("/"), libraryId: library.libraryId, ownerId: library.ownerId };
     if (!config.organizationRoots.some((item) => item.id === root.rootId)) fail("Immich-Quellordner ist nicht mehr verfügbar");
@@ -88,7 +91,8 @@ export function registerNativeCreatorRoutes(
   }, async (request, reply) => {
     const body = request.body, user = getSession(request);
     if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
-    if (!record(body) || Object.keys(body).length !== 2 || !isOrganizationUuid(body.profileId) ||
+    if (!record(body) || !(Object.keys(body).length === 2 ||
+        Object.keys(body).length === 3 && typeof body.includeSubfolders === "boolean") || !isOrganizationUuid(body.profileId) ||
         typeof body.expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(body.expectedRevision)) {
       return reply.code(400).send({ message: "Gespeichertes Creator-Profil mit aktueller Revision erforderlich" });
     }
@@ -98,22 +102,30 @@ export function registerNativeCreatorRoutes(
     if (!key) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
     const profileId = body.profileId, revision = body.expectedRevision;
     const profile = current(request, user.id, profileId, revision, key);
+    const includeSubfolders = typeof body.includeSubfolders === "boolean" ? body.includeSubfolders : undefined;
+    if (includeSubfolders !== undefined && profile.roots.length !== 1) fail("Für ein einzelnes Album genau einen Ordner auswählen", 400);
+    if (includeSubfolders === undefined) organizationCreatorAlbumName([], profile.albumLevels, profile.albumSeparator);
     previews.delete(user.id);
     previewActive = true;
     try {
-      const { roots, preview, missing } = await withOrganizationReadDeadline(async (signal) => {
+      const { roots, preview, missing, folderAlbum } = await withOrganizationReadDeadline(async (signal) => {
         const [roots, missing] = await Promise.all([
-          resolveRoots(config, key, profile, signal), checkImmich(config, key, signal)
+          resolveCreatorRoots(config, key, profile.roots, signal), checkCreatorImmich(config, key, signal, includeSubfolders !== undefined)
         ]);
-        const preview = await runNativeCreator(config, key, profile, roots, signal);
-        return { roots, preview, missing };
+        const folderAlbum = includeSubfolders === undefined ? undefined :
+          await collectFolderAlbumPlan(config, key, roots[0], includeSubfolders, signal);
+        const preview = folderAlbum
+          ? { albums: folderAlbum.assetIds.length ? [folderAlbum.name] : [], literal: "" }
+          : await runNativeCreator(config, key, profile, roots, signal);
+        return { roots, preview, missing, folderAlbum };
       });
       current(request, user.id, profileId, revision, key);
       if (operations.unresolved()) fail("Ein Organisationsvorgang wurde gestartet");
       const id = randomUUID();
       previews.set(user.id, { id, userId: user.id, profileId, revision, keyHash: digest(key),
-        roots, preview, expires: Date.now() + 10 * 60 * 1000 });
-      return { previewId: id, albums: preview.albums, missingWritePermissions: missing };
+        roots, preview, folderAlbum, expires: Date.now() + 10 * 60 * 1000 });
+      return { previewId: id, albums: preview.albums, missingWritePermissions: missing,
+        ...(folderAlbum ? { assetCount: folderAlbum.assetIds.length, includeSubfolders: folderAlbum.includeSubfolders } : {}) };
     } finally { previewActive = false; }
   });
   app.post("/api/admin/album-organization/creator-native-run", {
@@ -140,10 +152,14 @@ export function registerNativeCreatorRoutes(
     const profile = current(request, user.id, profileId, revision, key);
     await withOrganizationReadDeadline(async (signal) => {
       const [roots, missing] = await Promise.all([
-        resolveRoots(config, key, profile, signal), checkImmich(config, key, signal)
+        resolveCreatorRoots(config, key, profile.roots, signal), checkCreatorImmich(config, key, signal, !!cached.folderAlbum)
       ]);
       if (missing.length) fail(`Immich-Schreibberechtigungen fehlen: ${missing.join(", ")}`, 403);
       if (JSON.stringify(roots) !== JSON.stringify(cached.roots)) fail("Immich-Quellordner wurden geändert; erneut prüfen");
+      if (cached.folderAlbum) {
+        const fresh = await collectFolderAlbumPlan(config, key, roots[0], cached.folderAlbum.includeSubfolders, signal);
+        if (JSON.stringify(fresh) !== JSON.stringify(cached.folderAlbum)) fail("Ordnerinhalt wurde geändert; erneut prüfen");
+      }
     });
     current(request, user.id, profileId, revision, key);
     if (operations.unresolved() || previews.get(user.id) !== cached) fail("Voraussetzungen wurden geändert; erneut prüfen");
@@ -151,13 +167,17 @@ export function registerNativeCreatorRoutes(
     previews.delete(user.id);
     try {
       operations.beginNativeCreator(operation.id, profileId, revision, cached.roots.map((root) => root.path), cached.preview.albums);
-      await runNativeCreator(config, key, profile, cached.roots, AbortSignal.timeout(600000), {
-        operationId: operation.id, operations, preview: cached.preview,
-        verify: () => {
-          current(request, user.id, profileId, revision, key);
-          if (operations.get(operation.id)?.state !== "running") fail("Creator-Operation ist nicht mehr aktiv");
-        }
-      });
+      const verify = () => {
+        current(request, user.id, profileId, revision, key);
+        if (operations.get(operation.id)?.state !== "running") fail("Creator-Operation ist nicht mehr aktiv");
+      };
+      if (cached.folderAlbum) {
+        await runFolderAlbum(config, key, cached.roots[0], cached.folderAlbum, operation.id, operations, verify, AbortSignal.timeout(600000));
+      } else {
+        await runNativeCreator(config, key, profile, cached.roots, AbortSignal.timeout(600000), {
+          operationId: operation.id, operations, preview: cached.preview, verify
+        });
+      }
       operations.finishNativeCreator(operation.id);
       return { operationId: operation.id, albumCount: cached.preview.albums.length };
     } catch (cause) {

@@ -571,6 +571,23 @@ erneut geprüft. Die Vorschau ist zehn Minuten gültig und bindet keine exakten
 Asset-IDs. Bei Fehler oder Neustart bleibt die Sperre zur manuellen Prüfung
 bestehen; automatische Recovery oder Sperrfreigabe sind nicht implementiert.
 
+Daneben bietet die UI standardmäßig einen einfachen Einzelordner-Modus über
+dieselben Vorschau-/Run-Routen: Das zusätzliche boolesche `includeSubfolders`
+in der Vorschauanfrage wählt diesen Modus aus. Die UI setzt es standardmäßig
+auf `false`; `true` fasst Unterordner in einem einzigen privaten Album zusammen.
+Die Auswahl muss genau einen gespeicherten Quellordner enthalten. Die
+Immich-Suche begrenzt Bibliothek, Pfadpräfix und bei direkter Auswahl auch die
+Verzeichnistiefe serverseitig. Albumname ist der Ordnername; vorhandene
+namensgleiche Alben blockieren statt automatisch ergänzt zu werden.
+Dieser Pfad verwendet die Immich-API ohne Python-Aufruf. Die kurzlebige
+Vorschau bindet Umfang und Asset-IDs. Vor Reservierung wird die Auswahl erneut
+verglichen, vor jeder Zuordnung werden Assetpfade, Eigentümer, Library und
+privater Albumstatus erneut geprüft. Schreibabsichten und bestätigte Antworten
+verwenden das bestehende `creator_native_*`-Journal; abschließend werden sämtliche
+Mitgliedschaftsseiten und der private Albumstatus erneut gelesen.
+Ein öffentlicher Freigabelink wird nicht angelegt. Der erweiterte Originalmodus
+bleibt bei Anfragen ohne `includeSubfolders` unverändert.
+
 Für den späteren CREATE-Schreibpfad besteht zusätzlich ein interner,
 injizierbarer Runner mit eigenem Journal in derselben separaten
 `organization-operations.sqlite` (`creator_runs`, `creator_events`).

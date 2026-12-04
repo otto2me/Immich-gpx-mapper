@@ -46,20 +46,21 @@ export async function collectCreatorLibraryRoots(config: AppConfig, key: string,
   return roots.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-export async function listCreatorLibraryFolders(
-  config: AppConfig, key: string, root: CreatorLibraryRoot, input: unknown, signal: AbortSignal
-): Promise<{ rootId: string; segments: string[]; entries: Array<{ name: string; available: true; reason: null }> }> {
-  if (!Array.isArray(input) || input.length > 64 || !input.every(segment)) fail("Ungültige Ordnerauswahl", 400);
-  const segments: string[] = [...input], directory = [root.path, ...segments].join("/");
-  const entries = new Set<string>(), ids = new Set<string>();
-  let directoryFound = segments.length === 0;
+export async function* searchCreatorFolderAssets(
+  config: AppConfig, key: string, root: { path: string; libraryId: string; ownerId: string }, signal: AbortSignal,
+  includeSubfolders = true
+): AsyncGenerator<Record<string, unknown> & { id: string; originalPath: string }> {
+  const directory = root.path, ids = new Set<string>();
+  const escapedDirectory = directory.replace(/[\\%_]/g, "\\$&");
   for (const visibility of ["timeline", "archive"]) {
     let cursor: string | undefined;
     const cursors = new Set<string>();
     for (let page = 1; page <= 101; page++) {
       const data = await read(config, key, "search/metadata", signal, {
         size: 1000, withExif: false,
-        filter: { libraryId: { eq: root.libraryId }, originalPath: { startsWith: `${directory}/` }, visibility: { eq: visibility } },
+        filter: { libraryId: { eq: root.libraryId },
+          originalPath: { startsWith: `${directory}/`, ...(!includeSubfolders ? { notLike: `${escapedDirectory}/%/%` } : {}) },
+          visibility: { eq: visibility } },
         ...(cursor === undefined ? {} : { cursor })
       });
       if (!record(data) || !record(data.assets) || !Array.isArray(data.assets.items) ||
@@ -81,15 +82,29 @@ export async function listCreatorLibraryFolders(
         if (!asset.originalPath.startsWith(`${directory}/`)) continue;
         const relative = asset.originalPath.slice(directory.length + 1).split("/");
         if (!relative.every(segment)) fail("Immich-Assetpfad enthält ungültige Verzeichnisnamen", 422);
-        directoryFound = true;
-        if (relative.length > 1) entries.add(relative[0]);
-        if (entries.size > 1000) fail("Verzeichnis enthält mehr als 1000 indexierte Unterordner", 422);
+        if (!includeSubfolders && relative.length > 1) continue;
+        yield { ...asset, id: asset.id, originalPath: asset.originalPath };
       }
       if (data.assets.nextCursor === null) break;
       if (page === 101 || data.assets.items.length !== 1000) fail("Unvollständige Immich-Assetsuche für Creator-Ordner");
       cursor = data.assets.nextCursor;
       cursors.add(cursor);
     }
+  }
+}
+
+export async function listCreatorLibraryFolders(
+  config: AppConfig, key: string, root: CreatorLibraryRoot, input: unknown, signal: AbortSignal
+): Promise<{ rootId: string; segments: string[]; entries: Array<{ name: string; available: true; reason: null }> }> {
+  if (!Array.isArray(input) || input.length > 64 || !input.every(segment)) fail("Ungültige Ordnerauswahl", 400);
+  const segments: string[] = [...input], directory = [root.path, ...segments].join("/");
+  const entries = new Set<string>();
+  let directoryFound = segments.length === 0;
+  for await (const asset of searchCreatorFolderAssets(config, key, { ...root, path: directory }, signal)) {
+    const relative = asset.originalPath.slice(directory.length + 1).split("/");
+    directoryFound = true;
+    if (relative.length > 1) entries.add(relative[0]);
+    if (entries.size > 1000) fail("Verzeichnis enthält mehr als 1000 indexierte Unterordner", 422);
   }
   if (!directoryFound) fail("Indexierter Immich-Ordner nicht gefunden", 404);
   return { rootId: root.id, segments, entries: [...entries].sort().map((name) => ({ name, available: true, reason: null })) };

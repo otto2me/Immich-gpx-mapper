@@ -25,6 +25,8 @@
   let levels = $state("-1");
   let separator = $state(" ");
   let includeAssigned = $state(false);
+  let singleAlbum = $state(true);
+  let includeSubfolders = $state(false);
   let transfer = $state("");
   let preview = $state<NativeCreatorPreview | null>(null);
   let previewRevision = 0;
@@ -33,6 +35,7 @@
   const unavailable = $derived(selected.some((selection) => !roots.some((root) => root.id === selection.rootId)));
   const edited = () => { dirty = true; notice = ""; preview = null; ++previewRevision; };
   const message = (reason: unknown) => reason instanceof Error ? reason.message : "Creator-Konfiguration konnte nicht verarbeitet werden";
+  function invalidatePreview() { preview = null; ++previewRevision; error = ""; notice = ""; }
   function discard(): boolean { return !dirty || confirm("Ungespeicherte Creator-Konfiguration verwerfen?"); }
   function edit(profile?: OrganizationCreatorProfile) {
     if (!discard()) return false;
@@ -83,6 +86,12 @@
   function addFolder() {
     if (!listing) return;
     const candidate = { rootId: listing.rootId, segments: [...listing.segments] };
+    if (singleAlbum) {
+      selected = [candidate];
+      if (!name.trim()) name = candidate.segments.at(-1) ?? roots.find((root) => root.id === candidate.rootId)?.label.split("/").filter(Boolean).at(-1) ?? "";
+      edited(); folderError = "";
+      return;
+    }
     if (selected.length >= 10 || selected.some((root) => root.rootId === candidate.rootId &&
       (root.segments.every((part, i) => candidate.segments[i] === part) ||
        candidate.segments.every((part, i) => root.segments[i] === part)))) {
@@ -162,7 +171,8 @@
     const revision = ++previewRevision;
     preview = null; error = ""; notice = ""; busy = true;
     try {
-      const result = await api.nativeCreatorPreview(editingId, saved.revision);
+      if (singleAlbum && selected.length !== 1) throw new Error("Für ein Album genau einen Ordner auswählen.");
+      const result = await api.nativeCreatorPreview(editingId, saved.revision, singleAlbum ? includeSubfolders : undefined);
       if (revision === previewRevision) preview = result;
     } catch (reason) { if (revision === previewRevision) error = message(reason); }
     finally { if (revision === previewRevision) busy = false; }
@@ -170,13 +180,16 @@
   async function runCreator() {
     if (busy || dirty || !saved.revision || !editingId || !preview || !preview.albums.length ||
         preview.missingWritePermissions.length || operationLoading || operationError || operation) return;
-    if (!confirm(`Der Original-Creator legt bis zu ${preview.albums.length} Alben an oder ergänzt sie. Dateien werden nicht verschoben. Jetzt starten?`)) return;
+    if (!confirm(singleAlbum
+      ? `Privates Album „${preview.albums[0]}“ mit ${preview.assetCount} Fotos/Videos erstellen? ${includeSubfolders ? "Unterordner sind einbezogen." : "Nur der gewählte Ordner wird verwendet."} Dateien werden nicht verschoben.`
+      : `Der Original-Creator legt bis zu ${preview.albums.length} Alben an oder ergänzt sie. Dateien werden nicht verschoben. Jetzt starten?`)) return;
     const accepted = preview;
     busy = true; error = ""; notice = "";
     try {
       const result = await api.nativeCreatorRun(editingId, saved.revision, accepted.previewId);
       preview = null; ++previewRevision;
-      notice = `Creator-Lauf abgeschlossen: ${result.albumCount} Albumziele geprüft.`;
+      notice = singleAlbum ? "Privates Album erstellt und Bildzuordnungen geprüft."
+        : `Creator-Lauf abgeschlossen: ${result.albumCount} Albumziele geprüft.`;
     } catch (reason) {
       error = message(reason);
       await checkOperation();
@@ -189,8 +202,19 @@
 <section class="creator" aria-labelledby="folder-albums-title">
   <p class="eyebrow">Adminbereich</p>
   <h1 id="folder-albums-title">Folder Album Creator</h1>
-  <p>Wähle vorhandene Ordner und lege fest, wie daraus Immich-Alben benannt werden sollen.
-    Speichere die Einstellungen als Profil und prüfe anschließend die Vorschau.</p>
+  <p>Wähle einen Ordner deiner externen Bibliothek und erstelle daraus ein privates Immich-Album.
+    Dateien bleiben unverändert an ihrem bisherigen Ort.</p>
+  <label>Modus
+    <select bind:value={singleAlbum} disabled={busy} onchange={invalidatePreview}>
+      <option value={true}>Gewählten Ordner als ein privates Album erstellen</option>
+      <option value={false}>Erweitert: Original-Creator für Unterordner</option>
+    </select>
+  </label>
+  {#if singleAlbum}
+    <p>Der Albumname entspricht dem Ordnernamen. Standardmäßig werden nur Fotos und Videos direkt
+      in diesem Ordner verwendet, auch wenn sie bereits in anderen Alben sind.
+      Ein gleichnamiges Album wird nicht automatisch ergänzt. Dieser einfache Modus verwendet die Immich-API.</p>
+  {:else}
   <details class="technical">
     <summary>Hinweise zur Ausführung</summary>
     <p>Das Mapper-Docker-Image enthält die Laufzeit für Creator 2.0.3 mit immichpy 9.2.4.
@@ -199,6 +223,7 @@
     <p>Vor einem Lauf werden persönliche Immich-Rechte, kompatible Version, Quellordner und Operationssperre erneut geprüft.
       Ein Profil enthält keine API-Keys, Passwörter oder ausführbaren Befehle.</p>
   </details>
+  {/if}
   <section aria-label="Organisationssperre">
     {#if operationLoading}<p role="status">Operationsregister wird geprüft ...</p>
     {:else if operationError}<p class="error" role="alert">{operationError} Die Vorschau bleibt bis zur erfolgreichen Prüfung gesperrt.</p>
@@ -246,7 +271,7 @@
           <p>Geöffnet: {roots.find((root) => root.id === listing?.rootId)?.label ?? listing.rootId} / {listing.segments.join(" / ")}</p>
           <div class="actions">
             {#if listing.segments.length}<button type="button" onclick={() => { if (listing) void browse(listing.rootId, listing.segments.slice(0, -1)); }}>Eine Ebene höher</button>{/if}
-            <button type="button" onclick={addFolder}>Diesen Quellordner hinzufügen</button>
+            <button type="button" onclick={addFolder}>{singleAlbum ? "Diesen Ordner als Album auswählen" : "Diesen Quellordner hinzufügen"}</button>
           </div>
           <ul>{#each listing.entries as entry (entry.name)}
             <li><button type="button" disabled={!entry.available} onclick={() => { if (listing) void browse(listing.rootId, [...listing.segments, entry.name]); }}>{entry.name}</button>
@@ -260,12 +285,20 @@
           {/each}
         </ul>
         {#if unavailable}<p class="error" role="alert">Mindestens eine Root ist nicht mehr freigegeben. Vor dem Speichern entfernen oder neu auswählen.</p>{/if}
-        <h2>3. Albumbenennung und Auswahl</h2>
+        {#if singleAlbum}
+          <h2>3. Albumumfang</h2>
+          <label class="toggle"><input type="checkbox" bind:checked={includeSubfolders} onchange={invalidatePreview} />
+            Unterordner einbeziehen – alle Bilder zusammen in einem Album</label>
+          {#if selected.length > 1}<p class="error" role="alert">Bitte im Ordnerbrowser genau einen Ordner neu auswählen.</p>{/if}
+          <p>Privates Album, ohne öffentlichen Freigabelink. Die Auswahl für Unterordner gilt für diese Vorschau und diesen Lauf.</p>
+        {:else}
+          <h2>3. Albumbenennung und Auswahl</h2>
         <label>Albumebenen<input required bind:value={levels} oninput={edited} aria-describedby="creator-level-help" /></label>
         <p id="creator-level-help">ALBUM_LEVELS gemäß Creator 2.0.3: -1 für den untersten Ordnernamen; eine positive Zahl ist die Anzahl der ersten Ebenen; zwei Zahlen sind Start,Ende eines zusammenhängenden Bereichs (1 bis 64). Beispiel für Jahr / Reise / Tag: 2 → Jahr Reise, 2,3 → Reise Tag. Keine frei wählbare Ebenenliste. Dateien direkt im ausgewählten Quellordner bilden kein Album.</p>
         <label>Trennzeichen<input required maxlength="16" bind:value={separator} oninput={edited} /></label>
         <label class="toggle"><input type="checkbox" bind:checked={includeAssigned} onchange={edited} /> Auch bereits Alben zugeordnete Assets berücksichtigen (FIND_ASSETS_IN_ALBUMS)</label>
         <p>Weitere Filter, Regex-Regeln, Albumdarstellung und lokale .albumprops-Dateien sind noch nicht integriert; keine ungeprüften CLI-Parameter möglich.</p>
+        {/if}
         <div class="actions">
           <button type="submit" disabled={!selected.length || unavailable || !name.trim() || !dirty}>{busy ? "Wird gespeichert ..." : "Profil speichern"}</button>
           <button type="button" disabled={!editingId} onclick={remove}>Gespeichertes Profil löschen</button>
@@ -274,6 +307,9 @@
     </form>
     <section aria-labelledby="creator-preview-title">
       <h2 id="creator-preview-title">4. Vorschau prüfen</h2>
+      {#if singleAlbum}
+        <p>Die Vorschau zeigt Albumname und Anzahl der Fotos/Videos. Erst nach Bestätigung wird ein privates Album erstellt.</p>
+      {:else}
       <p>Der Original-Creator zeigt die erkannten Albumnamen. Die Vorschau verändert keine Alben;
         einzelne Bildzuordnungen werden nicht angezeigt.</p>
       <details class="technical">
@@ -281,10 +317,14 @@
           <p>Nur gespeicherte, unveränderte Profile und bereits in Immich indexierte Assets. Die Auswahl ist auf die eigenen externen Bibliotheksordner begrenzt. Die Vorschau ist zehn Minuten gültig und kein atomarer Immich-Snapshot.</p>
           <p>Der Creator kann bestehende eigene Alben mit gleichem Namen ergänzen. Dateien werden nicht verschoben. Bei Fehlern wird der Vorgang gesperrt und muss geprüft werden; es erfolgt keine automatische Wiederholung.</p>
       </details>
-        <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable || operationLoading || !!operationError || !!operation} onclick={previewProfile}>{busy ? "Creator läuft ..." : "Original-Creator-Vorschau anzeigen"}</button>
+      {/if}
+        <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable ||
+          singleAlbum && selected.length !== 1 || operationLoading || !!operationError || !!operation}
+          onclick={previewProfile}>{busy ? "Creator läuft ..." : singleAlbum ? "Albumvorschau anzeigen" : "Original-Creator-Vorschau anzeigen"}</button>
       {#if dirty}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
       {#if preview}
-        <div role="status">Original-Creator-Vorschau: {preview.albums.length} Albumziele. Es wurden noch keine Alben geändert.</div>
+        <div role="status">{singleAlbum ? `Albumvorschau: ${preview.assetCount} Fotos/Videos, ${preview.includeSubfolders ? "einschließlich Unterordner" : "nur im gewählten Ordner"}.` :
+          `Original-Creator-Vorschau: ${preview.albums.length} Albumziele.`} Es wurden noch keine Alben geändert.</div>
         {#if preview.missingWritePermissions.length}<p class="warning">Zum Start fehlen: {preview.missingWritePermissions.join(", ")}.</p>{/if}
         {#if !preview.albums.length}<p>Keine Albumzuordnungen für diese Auswahl gefunden. Das ist keine Aussage über noch nicht indexierte Dateien.</p>{/if}
         <ul class="preview-albums">
@@ -293,7 +333,7 @@
           {/each}
         </ul>
         <button type="button" disabled={busy || dirty || !preview.albums.length || !!preview.missingWritePermissions.length ||
-          operationLoading || !!operationError || !!operation} onclick={runCreator}>Creator starten</button>
+          operationLoading || !!operationError || !!operation} onclick={runCreator}>{singleAlbum ? "Privates Album erstellen" : "Creator starten"}</button>
       {/if}
     </section>
     <details class="technical">

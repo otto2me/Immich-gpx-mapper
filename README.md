@@ -451,6 +451,22 @@ gewählten Ordners sowie 1.000 Unterordner pro Verzeichnis;
 bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
 Mapper-Roots bleiben für bestehende Profile verfügbar.
 
+Standardmäßig ist **Gewählten Ordner als ein privates Album erstellen** aktiv:
+Ordner durchblättern, **Diesen Ordner als Album auswählen**, Profil speichern,
+**Albumvorschau anzeigen** und **Privates Album erstellen** bestätigen.
+Der Albumname entspricht dem Ordnernamen. Ohne weitere Auswahl werden nur
+direkt darin liegende Fotos/Videos verwendet; **Unterordner einbeziehen**
+fasst optional auch alle Unterordner in demselben Album zusammen. Diese Option
+gilt für die aktuelle Vorschau und den Lauf, nicht als gespeicherte Profileinstellung.
+Bereits anderen Alben zugeordnete Assets bleiben enthalten; Live-Photo-
+Begleitvideos werden nicht separat zugeordnet. Gleichnamige vorhandene Alben
+werden nicht automatisch ergänzt. Dieser einfache Modus verwendet direkt
+die Immich-API, erzeugt keinen öffentlichen Freigabelink und verschiebt keine Dateien.
+Die Vorschau bindet die genauen Asset-IDs; vor dem Start wird die Auswahl erneut
+geprüft, Zuordnungen erfolgen journalisiert und werden abschließend nachgelesen.
+
+Über **Erweitert: Original-Creator für Unterordner** bleibt der bisherige
+Original-Creator-Modus verfügbar:
 Für ein gespeichertes, unverändertes Profil zeigt die **Original-Creator-Vorschau**
 die erkannten Albennamen, ohne Alben zu ändern. Nach ausdrücklicher Bestätigung
 kann der Original-Creator Alben anlegen oder bestehende eigene Alben ergänzen.

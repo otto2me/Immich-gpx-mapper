@@ -945,7 +945,8 @@ export type OrganizationCreatorProfile = {
   albumLevels: number[]; albumSeparator: string; includeAssignedAssets: boolean;
 };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
-export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[] };
+export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[];
+  assetCount?: number; includeSubfolders?: boolean };
 export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview {
   if (!isRecord(value) || !isUuid(value.previewId) || !Array.isArray(value.albums) || value.albums.length > 10000 ||
       !value.albums.every((name: unknown) => typeof name === "string" && name.length > 0 && name.length <= 255 &&
@@ -953,10 +954,16 @@ export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview 
       !Array.isArray(value.missingWritePermissions) || value.missingWritePermissions.length > 3 ||
       !value.missingWritePermissions.every((permission: unknown) => permission === "album.create" ||
         permission === "album.update" || permission === "albumAsset.create") ||
-      new Set(value.missingWritePermissions).size !== value.missingWritePermissions.length) {
+      new Set(value.missingWritePermissions).size !== value.missingWritePermissions.length ||
+      ("assetCount" in value || "includeSubfolders" in value) &&
+        (typeof value.assetCount !== "number" || !Number.isSafeInteger(value.assetCount) || value.assetCount < 0 ||
+          value.assetCount > 100000 || typeof value.includeSubfolders !== "boolean" ||
+          value.albums.length !== (value.assetCount ? 1 : 0))) {
     throw new Error("Ungültige Original-Creator-Vorschau");
   }
-  return { previewId: value.previewId, albums: value.albums, missingWritePermissions: value.missingWritePermissions };
+  return { previewId: value.previewId, albums: value.albums, missingWritePermissions: value.missingWritePermissions,
+    ...(typeof value.assetCount === "number" && typeof value.includeSubfolders === "boolean"
+      ? { assetCount: value.assetCount, includeSubfolders: value.includeSubfolders } : {}) };
 }
 export type CreatorAlbumConflict = "multiple_source_folders" | "ambiguous_existing_album" | "foreign_album" | "normalized_name_collision";
 export type OrganizationCreatorPreview = {
@@ -1374,11 +1381,18 @@ export const api = {
       method: "POST", body: JSON.stringify({ profileId, expectedRevision })
     }), profileId, expectedRevision
   ),
-  nativeCreatorPreview: async (profileId: string, expectedRevision: string) => parseNativeCreatorPreview(
-    await request<unknown>("/api/admin/album-organization/creator-native-preview", {
-      method: "POST", body: JSON.stringify({ profileId, expectedRevision })
-    })
-  ),
+  nativeCreatorPreview: async (profileId: string, expectedRevision: string, includeSubfolders?: boolean) => {
+    const preview = parseNativeCreatorPreview(
+      await request<unknown>("/api/admin/album-organization/creator-native-preview", {
+        method: "POST", body: JSON.stringify({ profileId, expectedRevision,
+          ...(includeSubfolders === undefined ? {} : { includeSubfolders }) })
+      })
+    );
+    if (preview.includeSubfolders !== includeSubfolders) {
+      throw new Error("Albumvorschau entspricht nicht dem angeforderten Ordnerumfang");
+    }
+    return preview;
+  },
   nativeCreatorRun: async (profileId: string, expectedRevision: string, previewId: string) => {
     const result = await request<unknown>("/api/admin/album-organization/creator-native-run", {
       method: "POST", body: JSON.stringify({ profileId, expectedRevision, previewId })
