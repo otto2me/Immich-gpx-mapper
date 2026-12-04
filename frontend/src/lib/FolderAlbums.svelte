@@ -3,7 +3,7 @@
   import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
   import type { OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
   import { api, parseOrganizationCreatorProfiles, type OrganizationCreatorProfile, type OrganizationCreatorProfiles,
-    type FolderRoot, type FolderListing, type OrganizationCreatorPreview, type CreatorAlbumConflict } from "./api.js";
+    type FolderRoot, type FolderListing, type NativeCreatorPreview } from "./api.js";
   let { busy = $bindable(false), dirty = $bindable(false) }: { busy?: boolean; dirty?: boolean } = $props();
   let saved = $state<OrganizationCreatorProfiles>({ revision: null, profiles: [] });
   let roots = $state<FolderRoot[]>([]);
@@ -26,7 +26,7 @@
   let separator = $state(" ");
   let includeAssigned = $state(false);
   let transfer = $state("");
-  let preview = $state<OrganizationCreatorPreview | null>(null);
+  let preview = $state<NativeCreatorPreview | null>(null);
   let previewRevision = 0;
   let browseRevision = 0;
   let loadRevision = 0;
@@ -162,17 +162,26 @@
     const revision = ++previewRevision;
     preview = null; error = ""; notice = ""; busy = true;
     try {
-      const result = await api.organizationCreatorPreview(editingId, saved.revision);
+      const result = await api.nativeCreatorPreview(editingId, saved.revision);
       if (revision === previewRevision) preview = result;
     } catch (reason) { if (revision === previewRevision) error = message(reason); }
     finally { if (revision === previewRevision) busy = false; }
   }
-  const conflictLabel: Record<CreatorAlbumConflict, string> = {
-    multiple_source_folders: "Mehrere Quellordner ergeben denselben Albumnamen; Profil enger auswählen oder Benennung ändern.",
-    ambiguous_existing_album: "Mehrere bestehende Alben haben denselben normalisierten Namen; keine automatische Auswahl.",
-    foreign_album: "Namensgleiches Album gehört nicht dem persönlichen Immich-Konto.",
-    normalized_name_collision: "Unterschiedliche Schreibweisen ergeben denselben Unicode-normalisierten Namen."
-  };
+  async function runCreator() {
+    if (busy || dirty || !saved.revision || !editingId || !preview || !preview.albums.length ||
+        preview.missingWritePermissions.length || operationLoading || operationError || operation) return;
+    if (!confirm(`Der Original-Creator legt bis zu ${preview.albums.length} Alben an oder ergänzt sie. Dateien werden nicht verschoben. Jetzt starten?`)) return;
+    const accepted = preview;
+    busy = true; error = ""; notice = "";
+    try {
+      const result = await api.nativeCreatorRun(editingId, saved.revision, accepted.previewId);
+      preview = null; ++previewRevision;
+      notice = `Creator-Lauf abgeschlossen: ${result.albumCount} Albumziele geprüft.`;
+    } catch (reason) {
+      error = message(reason);
+      await checkOperation();
+    } finally { busy = false; }
+  }
   onMount(() => { void load(); void checkOperation(); return () => { browseRevision++; loadRevision++; previewRevision++; operationRevision++; }; });
 </script>
 
@@ -182,17 +191,12 @@
   <h1 id="folder-albums-title">Folder Album Creator</h1>
   <p>Wähle vorhandene Ordner und lege fest, wie daraus Immich-Alben benannt werden sollen.
     Speichere die Einstellungen als Profil und prüfe anschließend die Vorschau.</p>
-  <div class="warning" role="note">
-    <strong>Aktuell nur Konfiguration und Vorschau</strong>
-    <p>Es werden noch keine Immich-Alben angelegt oder geändert und keine Dateien verschoben.</p>
-  </div>
   <details class="technical">
-    <summary>Hinweise zur geplanten Ausführung</summary>
+    <summary>Hinweise zur Ausführung</summary>
     <p>Das Mapper-Docker-Image enthält die Laufzeit für Creator 2.0.3 mit immichpy 9.2.4.
-      Ein Aufruf ist noch nicht angebunden. Dessen Dry-Run schützt CREATE nicht.
-      Die Vorschau wird deshalb separat im Mapper berechnet, ohne das Skript auszuführen.
+      Die Vorschau führt den Original-Creator ohne Schreibmodus aus und zeigt dessen Albumnamen.
       Profil speichern ist weder Vorschau noch Freigabe. CLEANUP, DELETE_ALL und synchronisierendes Entfernen sind nicht verfügbar.</p>
-    <p>Vor einem Lauf müssen persönliche Immich-Rechte, kompatible Version, Quellzuordnung, Auswahlkonflikte und Operationssperre erneut geprüft werden.
+    <p>Vor einem Lauf werden persönliche Immich-Rechte, kompatible Version, Quellordner und Operationssperre erneut geprüft.
       Ein Profil enthält keine API-Keys, Passwörter oder ausführbaren Befehle.</p>
   </details>
   <section aria-label="Organisationssperre">
@@ -202,6 +206,10 @@
       <p role="alert">Ein {operation.kind === "creator" ? "Creator-" : "Move-"}Vorgang ist noch
         {operation.state === "recovery_required" ? "ungeklärt und benötigt Recovery" : "aktiv"}.
         Neue Vorschauen bleiben gesperrt.</p>
+      {#if operation.kind === "creator" && operation.state === "recovery_required" && !creatorProgress}
+        <p>Vorgang <code>{operation.id}</code>: Immich-Alben und Zuordnungen prüfen.
+          Keine automatische Wiederholung oder Freigabe der Sperre verfügbar.</p>
+      {/if}
       {#if creatorProgress}<OrganizationCreatorStatus progress={creatorProgress} />{/if}
     {:else}<p>Kein ungelöster Organisationsvorgang registriert. Dies ist keine Ausführungsfreigabe.</p>{/if}
     <button type="button" disabled={busy || operationLoading} onclick={checkOperation}>Operationsstatus erneut prüfen</button>
@@ -266,29 +274,26 @@
     </form>
     <section aria-labelledby="creator-preview-title">
       <h2 id="creator-preview-title">4. Vorschau prüfen</h2>
-      <p>Die Vorschau zeigt geplante Albumzuordnungen und Konflikte für eigene, bereits in Immich
-        indexierte Dateien. Sie verändert keine Alben.</p>
+      <p>Der Original-Creator zeigt die erkannten Albumnamen. Die Vorschau verändert keine Alben;
+        einzelne Bildzuordnungen werden nicht angezeigt.</p>
       <details class="technical">
         <summary>Umfang und Grenzen der Vorschau</summary>
-        <p>Nur gespeichertes, unverändertes Profil. Für Albumzuordnungen werden ausschließlich eigene, bereits indexierte Timeline-Assets berücksichtigt. Die API kann auch Partnerassets liefern; diese werden nicht zugeordnet. Archivassets dienen ausschließlich der Erkennung von Live-Photo-Videos. Nicht indexierte Dateien, Filter/Regex und .albumprops werden nicht ausgewertet. Höchstens 1000 sichtbare Timeline-/Archivassets im gesamten API-Bestand (nicht nur im ausgewählten Ordner), 1000 bestehende Zielalbum-Zuordnungen und 120 Sekunden; bei Überschreitung kein Teilergebnis.</p>
-        <p>Diese Momentaufnahme ist keine Lauf-Freigabe und kein atomarer Immich-Snapshot. Dateiinhalte, vollständige NAS-ACLs und physische Überschneidungen verschiedener Rootpfade werden nicht nachgewiesen. Es gibt keine automatische Zusammenführung mehrdeutiger Albumzuordnungen.</p>
+          <p>Nur gespeicherte, unveränderte Profile und bereits in Immich indexierte Assets. Die Auswahl ist auf die eigenen externen Bibliotheksordner begrenzt. Die Vorschau ist zehn Minuten gültig und kein atomarer Immich-Snapshot.</p>
+          <p>Der Creator kann bestehende eigene Alben mit gleichem Namen ergänzen. Dateien werden nicht verschoben. Bei Fehlern wird der Vorgang gesperrt und muss geprüft werden; es erfolgt keine automatische Wiederholung.</p>
       </details>
-      <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable || operationLoading || !!operationError || !!operation} onclick={previewProfile}>{busy ? "Prüfung läuft ..." : "Rein lesende Vorschau berechnen"}</button>
+        <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable || operationLoading || !!operationError || !!operation} onclick={previewProfile}>{busy ? "Creator läuft ..." : "Original-Creator-Vorschau anzeigen"}</button>
       {#if dirty}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
       {#if preview}
-        <div role="status">Vorschau berechnet: {preview.albums.length} Albumziele, {preview.selectedAssetCount} zugeordnete Assets aus {preview.scannedAssetCount} gelesenen Timeline-/Archivassets. Es wurde nichts ausgeführt.</div>
-        <p>Ausgelassen: außerhalb der Auswahl {preview.skipped.outsideSelection}, direkt im Quellordner {preview.skipped.directlyInRoot}, Live-Photo-Videos {preview.skipped.livePhotoVideo}, ohne Albumname {preview.skipped.emptyName}.</p>
-        {#if preview.missingWritePermissions.length}<p class="warning">Für einen späteren Lauf fehlen mindestens: {preview.missingWritePermissions.join(", ")}. Auch vollständige Rechte entsperren keine Ausführung.</p>{/if}
+        <div role="status">Original-Creator-Vorschau: {preview.albums.length} Albumziele. Es wurden noch keine Alben geändert.</div>
+        {#if preview.missingWritePermissions.length}<p class="warning">Zum Start fehlen: {preview.missingWritePermissions.join(", ")}.</p>{/if}
         {#if !preview.albums.length}<p>Keine Albumzuordnungen für diese Auswahl gefunden. Das ist keine Aussage über noch nicht indexierte Dateien.</p>{/if}
         <ul class="preview-albums">
-          {#each preview.albums as album (album.name)}
-            <li><strong>{album.name}</strong> — {album.action === "create" ? "Neues Album vorgesehen" : album.action === "append" ? "Bestehendes eigenes Album ergänzen" : "Konflikt – gesperrt"}
-              <p>{album.assetCount} ausgewählte Assets{album.addCount !== null ? `, davon ${album.addCount} neu zuzuordnen; ${album.existingAssetCount} bereits im Zielalbum` : "; keine eindeutige Zielzuordnung"}.</p>
-              {#each album.conflicts as conflict}<p class="error">{conflictLabel[conflict]}</p>{/each}
-            </li>
+          {#each preview.albums as album (album)}
+            <li>{album}</li>
           {/each}
         </ul>
-        <p>Vorschau-ID: <code>{preview.previewId}</code>. Bei Profil-, Bestands- oder Rechteänderungen erneut prüfen. Live-Ausführung bleibt gesperrt.</p>
+        <button type="button" disabled={busy || dirty || !preview.albums.length || !!preview.missingWritePermissions.length ||
+          operationLoading || !!operationError || !!operation} onclick={runCreator}>Creator starten</button>
       {/if}
     </section>
     <details class="technical">
@@ -307,7 +312,6 @@
   .creator { max-width: 950px; margin: 1.5rem auto 2rem; overflow-wrap: anywhere; }
   .eyebrow { color: #64856b; font-size: .8rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
   .warning { background: #fff7e6; border: 1px solid #d6aa54; border-radius: 12px; padding: 1rem; margin: 1rem 0; }
-  .warning p { margin-bottom: 0; }
   .technical { margin: 1rem 0; }
   summary { cursor: pointer; font-weight: 600; }
   .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }

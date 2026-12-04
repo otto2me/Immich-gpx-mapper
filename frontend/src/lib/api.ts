@@ -945,6 +945,19 @@ export type OrganizationCreatorProfile = {
   albumLevels: number[]; albumSeparator: string; includeAssignedAssets: boolean;
 };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
+export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[] };
+export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview {
+  if (!isRecord(value) || !isUuid(value.previewId) || !Array.isArray(value.albums) || value.albums.length > 10000 ||
+      !value.albums.every((name: unknown) => typeof name === "string" && name.length > 0 && name.length <= 255 &&
+        !/[\u0000-\u001f\u007f]/.test(name)) || new Set(value.albums).size !== value.albums.length ||
+      !Array.isArray(value.missingWritePermissions) || value.missingWritePermissions.length > 3 ||
+      !value.missingWritePermissions.every((permission: unknown) => permission === "album.create" ||
+        permission === "album.update" || permission === "albumAsset.create") ||
+      new Set(value.missingWritePermissions).size !== value.missingWritePermissions.length) {
+    throw new Error("Ungültige Original-Creator-Vorschau");
+  }
+  return { previewId: value.previewId, albums: value.albums, missingWritePermissions: value.missingWritePermissions };
+}
 export type CreatorAlbumConflict = "multiple_source_folders" | "ambiguous_existing_album" | "foreign_album" | "normalized_name_collision";
 export type OrganizationCreatorPreview = {
   schemaVersion: 1; mode: "CREATE"; executionAllowed: false;
@@ -1361,6 +1374,21 @@ export const api = {
       method: "POST", body: JSON.stringify({ profileId, expectedRevision })
     }), profileId, expectedRevision
   ),
+  nativeCreatorPreview: async (profileId: string, expectedRevision: string) => parseNativeCreatorPreview(
+    await request<unknown>("/api/admin/album-organization/creator-native-preview", {
+      method: "POST", body: JSON.stringify({ profileId, expectedRevision })
+    })
+  ),
+  nativeCreatorRun: async (profileId: string, expectedRevision: string, previewId: string) => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-native-run", {
+      method: "POST", body: JSON.stringify({ profileId, expectedRevision, previewId })
+    });
+    if (!isRecord(result) || !isUuid(result.operationId) || typeof result.albumCount !== "number" ||
+        !Number.isSafeInteger(result.albumCount) || result.albumCount < 1 || result.albumCount > 10000) {
+      throw new Error("Ungültige Antwort des Creator-Laufs");
+    }
+    return { operationId: result.operationId, albumCount: result.albumCount };
+  },
   organizationCreatorRoots: async () => parseFolderRoots(
     await request<unknown>("/api/admin/album-organization/creator-roots")
   ),

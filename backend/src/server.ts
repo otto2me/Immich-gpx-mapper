@@ -14,6 +14,7 @@ import { readSettings } from "./settings.js";
 import { recoverInterruptedRestore } from "./backups.js";
 import { registerAccessRoutes } from "./access.js";
 import { registerAlbumOrganizationRoutes } from "./album-organization.js";
+import { registerNativeCreatorRoutes } from "./organization-creator-native-routes.js";
 import { OrganizationOperations } from "./organization-operations.js";
 
 const config = loadConfig();
@@ -39,7 +40,8 @@ const immich = await registerImmichRoutes(app, config, database, encryptionKey);
 await registerTourRoutes(app, database, config);
 await registerKomootRoutes(app);
 await registerReportRoutes(app, database, immich.albumContainsAssets);
-await registerAdminRoutes(app, database, config, organizationOperations);
+const backups = await registerAdminRoutes(app, database, config, organizationOperations);
+registerNativeCreatorRoutes(app, config, database, encryptionKey, organizationOperations, backups);
 
 app.get("/api/config", async () => ({
   immichWebUrl: config.immichWebUrl,

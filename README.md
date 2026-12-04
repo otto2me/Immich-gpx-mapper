@@ -450,29 +450,25 @@ höchstens 100.000 sichtbare Assets und 1.000 Unterordner pro Verzeichnis;
 bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
 Mapper-Roots bleiben für bestehende Profile verfügbar.
 
-Für ein gespeichertes, unverändertes Profil kann die **rein lesende
-CREATE-Vorschau** ausdrücklich berechnet werden. Sie zeigt neue und bestehende
-Albumziele, tatsächlich neue Zuordnungen, übersprungene Assets und blockierende
-Namenskonflikte. Persönlicher Key, Immich 3.3.5 und Leserechte werden geprüft;
-es läuft weder der Creator noch ein vermeintlicher CREATE-Dry-Run.
+Für ein gespeichertes, unverändertes Profil zeigt die **Original-Creator-Vorschau**
+die erkannten Albennamen, ohne Alben zu ändern. Nach ausdrücklicher Bestätigung
+kann der Original-Creator Alben anlegen oder bestehende eigene Alben ergänzen.
+Die Vorschau bindet die Albennamen, nicht einzelne Asset-IDs; Änderungen im
+Immich-Bestand zwischen Vorschau und Ausführung sind möglich.
+Persönlicher Key, Immich 3.3.5 und benötigte Rechte werden geprüft.
 `ALBUM_LEVELS`: `-1` ist der unterste Ordner, eine positive Zahl ist die Anzahl
 der ersten Ebenen, `Start,Ende` ein zusammenhängender positiver Bereich,
 keine frei wählbare Ebenenliste. Direkt im gewählten Quellordner liegende
 Dateien ergeben kein Album. Nicht indexierte Dateien werden nicht erfasst.
-Grenzen: insgesamt 1000 über die API sichtbare Timeline-/Archivassets
-(einschließlich Partnerassets, unabhängig von der Ordnerauswahl), 1000
-Zuordnungen in bestehenden Zielalben und 120 Sekunden; Überschreitung bricht
-vollständig ab. Partnerassets werden nie einem Album zugeordnet. Archivassets
-dienen nur zur Live-Photo-Videoerkennung.
-**Die Vorschau ist keine Ausführungsfreigabe.** Erweiterte Filter, Regex,
-`.albumprops` und Live-Läufe fehlen weiterhin.
+Die Vorschau ist zehn Minuten gültig. Erweiterte Filter, Regex und
+`.albumprops` sind in der Oberfläche nicht verfügbar.
 
 Das Mapper-Docker-Image enthält bereits den originalen Creator 2.0.3 und
 seine Python-Laufzeit aus einem unveränderlich gepinnten Upstream-Image.
-Der Creator ist noch nicht an die Anwendung angeschlossen und wird durch
-Vorschau oder Profilspeicherung nicht gestartet. Seine Dateiauswahl weicht
-von der Mapper-Vorschau ab; vor einer Live-Freigabe müssen Auswahl,
-Ausführungsgrenzen und Wiederherstellung geprüft und verbunden werden.
+Die Vorschau startet das Originalskript im nicht schreibenden Bestätigungsmodus;
+erst der bestätigte Lauf aktiviert CREATE. Ausgewählte Ordner werden anhand
+der Immich-Pfade und Bibliothekszugehörigkeit abgesichert. Es werden keine
+Dateien verschoben und keine zusätzlichen Foto-Mounts benötigt.
 
 Der Creator-Bereich zeigt zusätzlich die globale Organisationssperre und,
 falls vorhanden, den dauerhaften CREATE-Journalstatus. Ungelöste Vorgänge
@@ -480,8 +476,9 @@ oder Fehler beim Lesen des Status sperren neue Vorschauen. **Operationsstatus
 erneut prüfen** aktualisiert den Befund und verwirft alte Vorschauergebnisse.
 Bestätigte Zähler sind keine aktuelle Immich-Prüfung. Bei unklarem
 Schreibausgang keine automatische Wiederholung, Rücknahme oder Albumlöschung.
-Der interne journalisierte CREATE-Runner ist noch nicht öffentlich
-ausführbar; diese Anzeige schaltet keinen Live-Lauf frei.
+Bei einem Fehler bleibt die Operationssperre bestehen und der Immich-Bestand
+muss überprüft werden. Eine automatische Recovery oder Freigabe der Sperre
+ist derzeit nicht verfügbar.
 
 Für spätere Dateiverschiebungen ist vorgesehen, die Rechte des jeweiligen
 Zielverzeichnisses zu übernehmen. Individuelle Datei-ACLs werden weder am Ziel

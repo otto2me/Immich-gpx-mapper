@@ -557,8 +557,19 @@ ungespeicherte Kopie, keine Aktualisierung anhand fremder IDs. Rootauswahl
 prüft konfigurierte IDs und logische Überschneidungen innerhalb einer Root,
 noch keine physische Identität über mehrere Roots. Speichern greift weder
 auf Immich noch auf Quelldateien zu und ist ausdrücklich kein Nachweis der
-späteren Ausführbarkeit. Filter/Regex/`.albumprops`, vollständige
-Laufrechteprüfung und Creator-Ausführung sind noch nicht integriert.
+späteren Ausführbarkeit. Filter/Regex/`.albumprops` sind nicht als
+Profilparameter integriert.
+
+Die UI verwendet die separate native Vorschau und den bestätigten CREATE-Lauf.
+Der Originalprozess kommuniziert ausschließlich über einen lokalen Proxy mit
+kurzlebigem Schlüssel; der persönliche Immich-Key bleibt beim Mapper. Der Proxy
+prüft Eigentümer, Library und segmentgenaue Pfadgrenzen, vergleicht vor
+Schreibaufrufen die ursprüngliche Albumliste und journalisiert Schreibabsichten
+und Ergebnisse in `creator_native_runs` und `creator_native_steps`. Vor jedem
+Schreibaufruf werden Session, Adminrolle, Profilrevision, Key und Operationsstatus
+erneut geprüft. Die Vorschau ist zehn Minuten gültig und bindet keine exakten
+Asset-IDs. Bei Fehler oder Neustart bleibt die Sperre zur manuellen Prüfung
+bestehen; automatische Recovery oder Sperrfreigabe sind nicht implementiert.
 
 Für den späteren CREATE-Schreibpfad besteht zusätzlich ein interner,
 injizierbarer Runner mit eigenem Journal in derselben separaten
@@ -597,12 +608,10 @@ Profilinhalte. Gemeinsame Anzeige in „Ordner zu Alben“, Albumorganisation
 und Einstellungen; eine fehlgeschlagene oder ungültige Statusprüfung
 sperrt die neue Vorschau im Creator-Bereich. Ein vollständiger Zähler ist
 keine aktuelle Immich-Prüfung oder Recoveryfreigabe.
-Noch erforderlich sind ein aus der echten Vorschau abgeleiteter privater
-Ausführungsplan, der produktive API-Treiber mit vollständigen
-Laufrechten-/Wartungs-/Schreibkoordinationsgates und eine explizite,
-evidenzbasierte Recovery-/Kompensationsfreigabe. Der interne Runner ersetzt
-diese Anforderungen nicht; insbesondere sind seine Tests kein Nachweis
-atomarer Immich-API-Änderungen unter konkurrierenden Fremdschreibzugriffen.
+Eine explizite, evidenzbasierte Recovery-/Kompensationsfreigabe fehlt weiterhin.
+Der interne Runner und der native Creator-Lauf sind verschiedene Pfade;
+ihre Tests beweisen keine atomaren Immich-API-Änderungen unter konkurrierenden
+Fremdschreibzugriffen.
 
 `POST /api/admin/album-organization/creator-preview` berechnet ausdrücklich
 nur lesend eine CREATE-Momentaufnahme. Die Anfrage enthält ausschließlich
@@ -618,8 +627,8 @@ Prüfungen erneut kontrolliert.
 
 Der Collector akzeptiert ausschließlich Immich 3.3.5 und prüft `asset.read`,
 `album.read`, `library.read` und `user.read` mit dem persönlichen Key.
-Fehlende spätere Rechte `album.create`/`albumAsset.create` werden ausgewiesen,
-vollständige Rechte schalten aber nichts frei. Quellpräfixe können aus den
+fehlende spätere Rechte werden ausgewiesen; diese Mapper-Vorschau selbst
+schaltet keinen Lauf frei. Quellpräfixe können aus den
 eigenen externen Immich-Bibliotheken stammen, ohne lokale Foto-Mounts oder
 Quellpfadzuordnungen. Der Creator-Ordnerbrowser ermittelt Unterordner aus
 indexierten Timeline- und Archivassets; leere und nicht indexierte Ordner
@@ -1285,14 +1294,10 @@ unterstützte Version wird zusammen mit der Immich-Kompatibilität dokumentiert;
 ein ungeprüftes „latest“ ist nicht zulässig. CLI-Argumente werden strukturiert
 gebildet, nicht über eine Shell zusammengesetzt.
 
-Vor der Implementierung ist für genau diese Upstream-Version zu verifizieren,
-ob ein echter, nicht schreibender Vorschau-/Dry-Run-Modus existiert und welche
-Seiteneffekte er ausschließt. Nur dieser verifizierte Modus darf als
-Dry-Run angeboten werden. Gibt es keinen verlässlichen Modus, berechnet der
-Mapper die Vorschau separat anhand der gewählten Ordner, Filter und
-Albumparameter; dabei wird das Upstream-Skript nicht ausgeführt. Die UI
-bezeichnet Vorschau und Live-Lauf eindeutig. `--unattended` oder ein
-fehlender Bestätigungsdialog gelten nicht als Dry-Run.
+Für Version 2.0.3 läuft die native Vorschau ohne `--unattended` im
+Docker-Bestätigungsmodus und der Proxy lässt dabei keine Schreibaufrufe zu.
+`--delete-confirm` ist kein CREATE-Dry-Run. Der bestätigte CREATE-Lauf
+verwendet `--unattended`; destruktive Modi sind nicht verfügbar.
 
 Destruktive Creator-Modi benötigen dieselbe Vorprüfung und ein erfolgreiches
 Pre-Flight-Backup. Die UI zeigt betroffene Alben und Assets, verlangt eine

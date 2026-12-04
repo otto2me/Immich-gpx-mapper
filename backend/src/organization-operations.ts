@@ -366,6 +366,23 @@ export class OrganizationOperations {
                 (file_step_id IS NULL AND database_step_id IS NOT NULL))
         );
         CREATE INDEX IF NOT EXISTS step_timeline_operation ON step_timeline(operation_id, sequence);
+        CREATE TABLE IF NOT EXISTS creator_native_runs (
+          operation_id TEXT PRIMARY KEY REFERENCES operations(id),
+          profile_id TEXT NOT NULL,
+          profile_revision TEXT NOT NULL,
+          roots_json TEXT NOT NULL,
+          albums_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS creator_native_steps (
+          id TEXT PRIMARY KEY,
+          operation_id TEXT NOT NULL REFERENCES creator_native_runs(operation_id),
+          method TEXT NOT NULL,
+          path TEXT NOT NULL,
+          body_json TEXT NOT NULL,
+          result_json TEXT,
+          created_at TEXT NOT NULL,
+          confirmed_at TEXT
+        );
       `);
       initializeOrganizationCopyJournal(database);
       initializeOrganizationCreatorJournal(database);
@@ -390,6 +407,61 @@ export class OrganizationOperations {
 
   recordCreatorEvent(operationId: string, expectedRevision: string, event: OrganizationCreatorEvent): OrganizationCreatorJournal {
     return recordOrganizationCreatorEvent(this.database, operationId, expectedRevision, event);
+  }
+
+  beginNativeCreator(operationId: string, profileId: string, profileRevision: string, roots: string[], albums: string[]): void {
+    const operation = this.get(operationId);
+    if (!operation || operation.kind !== "creator" || operation.state !== "running" ||
+        !/^[0-9a-f]{64}$/.test(profileRevision) || !roots.length || !albums.length) {
+      throw new Error("Ungültige Creator-Operation");
+    }
+    this.database.prepare("INSERT INTO creator_native_runs VALUES(?,?,?,?,?)")
+      .run(operationId, profileId, profileRevision, JSON.stringify(roots), JSON.stringify(albums));
+  }
+
+  beginNativeCreatorStep(operationId: string, method: string, path: string, body: unknown): string {
+    const operation = this.get(operationId);
+    if (!operation || operation.kind !== "creator" || operation.state !== "running") throw new Error("Creator-Operation nicht aktiv");
+    const id = randomUUID(), json = JSON.stringify(body);
+    if (!json || Buffer.byteLength(json) > 1024 * 1024) throw new Error("Ungültige Creator-Schreibabsicht");
+    const row = this.database.prepare(`INSERT INTO creator_native_steps(id, operation_id, method, path, body_json, created_at)
+      SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
+        SELECT 1 FROM creator_native_steps WHERE operation_id=? AND confirmed_at IS NULL
+      ) RETURNING id`).get(id, operationId, method, path, json, new Date().toISOString(), operationId);
+    if (!row) throw new Error("Ein Creator-Schreibschritt ist noch ungeklärt");
+    return id;
+  }
+
+  confirmNativeCreatorStep(operationId: string, id: string, result: unknown): void {
+    const json = JSON.stringify(result);
+    if (!json || Buffer.byteLength(json) > 1024 * 1024) throw new Error("Ungültiges Creator-Schreibergebnis");
+    const row = this.database.prepare(`UPDATE creator_native_steps SET result_json=?, confirmed_at=?
+      WHERE operation_id=? AND id=? AND confirmed_at IS NULL RETURNING id`)
+      .get(json, new Date().toISOString(), operationId, id);
+    if (!row) throw new Error("Creator-Schreibabsicht nicht gefunden");
+  }
+
+  finishNativeCreator(operationId: string): OrganizationOperation {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.database.prepare(`UPDATE operations SET state='completed', updated_at=?
+        WHERE id=? AND kind='creator' AND state='running'
+          AND EXISTS (SELECT 1 FROM creator_native_runs WHERE operation_id=operations.id)
+          AND NOT EXISTS (SELECT 1 FROM creator_native_steps WHERE operation_id=operations.id AND confirmed_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM creator_runs WHERE operation_id=operations.id)
+          AND NOT EXISTS (SELECT 1 FROM file_steps WHERE operation_id=operations.id)
+          AND NOT EXISTS (SELECT 1 FROM database_steps WHERE operation_id=operations.id)
+          AND NOT EXISTS (SELECT 1 FROM step_timeline WHERE operation_id=operations.id)
+          AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id=operations.id)
+          AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id=operations.id)
+        RETURNING *`).get(new Date().toISOString(), operationId) as OperationRow | undefined;
+      if (!row) throw new Error("Creator-Abschluss nicht möglich");
+      this.database.exec("COMMIT");
+      return operation(row);
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   copyGroup(operationId: string, groupId: string): OrganizationCopyGroup | null {
@@ -667,6 +739,7 @@ export class OrganizationOperations {
           AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM creator_runs WHERE operation_id = operations.id)
+          AND NOT EXISTS (SELECT 1 FROM creator_native_runs WHERE operation_id = operations.id)
         RETURNING *
       `).get(outcome, new Date().toISOString(), id) as OperationRow | undefined;
       const result = row ?? this.database.prepare(`
@@ -677,6 +750,7 @@ export class OrganizationOperations {
           AND NOT EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM copy_groups WHERE operation_id = operations.id)
           AND NOT EXISTS (SELECT 1 FROM creator_runs WHERE operation_id = operations.id)
+          AND NOT EXISTS (SELECT 1 FROM creator_native_runs WHERE operation_id = operations.id)
       `).get(id, outcome) as OperationRow | undefined;
       if (!result) throw new Error("Operation nicht gefunden, Zustandswechsel nicht zulässig oder Abschlussprüfung für Journal-Schritte fehlt");
       this.database.exec("COMMIT");

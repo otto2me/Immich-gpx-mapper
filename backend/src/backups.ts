@@ -228,6 +228,11 @@ export class BackupManager {
     if (this.operations.unresolved()) failure("Ein Organisationsvorgang ist noch ungelöst", 409);
     return this.operations.reserve(kind, initiatorId);
   }
+  reserveOrganizationForCurrentWrite(kind: OrganizationOperationKind, initiatorId: string) {
+    if (this.operation || this.activeWrites !== 1) failure("Andere Schreibvorgänge laufen; bitte erneut versuchen", 409);
+    if (this.operations.unresolved()) failure("Ein Organisationsvorgang ist noch ungelöst", 409);
+    return this.operations.reserve(kind, initiatorId);
+  }
   beginWrite() {
     if (this.operation) failure("Sicherung oder Wiederherstellung läuft; bitte erneut versuchen", 503);
     if (this.operations.unresolved()) failure("Mapper-Schreibvorgang gesperrt: Ein Organisationsvorgang ist noch ungelöst", 503);
