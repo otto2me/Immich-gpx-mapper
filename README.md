@@ -446,7 +446,8 @@ Immich-Bibliotheken verwendet werden. Unterordner werden aus den in Immich
 indexierten Timeline- und Archiv-Assets ermittelt; dafür braucht der Mapper
 keinen zusätzlichen Foto-Mount und keine Quellpfadzuordnung. Leere und noch
 nicht indexierte Ordner sind dort nicht sichtbar. Der Ordnerbrowser prüft
-höchstens 100.000 sichtbare Assets und 1.000 Unterordner pro Verzeichnis;
+höchstens 100.000 Assets innerhalb der ausgewählten Bibliothek und des
+gewählten Ordners sowie 1.000 Unterordner pro Verzeichnis;
 bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
 Mapper-Roots bleiben für bestehende Profile verfügbar.
 

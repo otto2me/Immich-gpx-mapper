@@ -632,7 +632,10 @@ schaltet keinen Lauf frei. Quellpräfixe können aus den
 eigenen externen Immich-Bibliotheken stammen, ohne lokale Foto-Mounts oder
 Quellpfadzuordnungen. Der Creator-Ordnerbrowser ermittelt Unterordner aus
 indexierten Timeline- und Archivassets; leere und nicht indexierte Ordner
-sind nicht sichtbar. Er liest höchstens 100.000 sichtbare Assets und zeigt
+sind nicht sichtbar. Die strukturierte Immich-Suche begrenzt Bibliothek,
+segmentgenaues Ordnerpräfix und Sichtbarkeit bereits serverseitig; weitere
+Seiten werden per Cursor gelesen. Er liest höchstens 100.000 Assets in
+dieser Auswahl und zeigt
 höchstens 1.000 Unterordner ohne Teilergebnis an. Für bereits konfigurierte
 Mapper-Roots bleibt die bijektive Root-/Immich-Pfadzuordnung verfügbar;
 diese Verzeichnisse werden ohne Symlink-/Mountüberschreitung geöffnet und

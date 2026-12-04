@@ -54,12 +54,20 @@ export async function listCreatorLibraryFolders(
   const entries = new Set<string>(), ids = new Set<string>();
   let directoryFound = segments.length === 0;
   for (const visibility of ["timeline", "archive"]) {
+    let cursor: string | undefined;
+    const cursors = new Set<string>();
     for (let page = 1; page <= 101; page++) {
-      const data = await read(config, key, "search/metadata", signal, { page, size: 1000, visibility, withExif: false });
+      const data = await read(config, key, "search/metadata", signal, {
+        size: 1000, withExif: false,
+        filter: { libraryId: { eq: root.libraryId }, originalPath: { startsWith: `${directory}/` }, visibility: { eq: visibility } },
+        ...(cursor === undefined ? {} : { cursor })
+      });
       if (!record(data) || !record(data.assets) || !Array.isArray(data.assets.items) ||
           data.assets.items.length > 1000 || data.assets.count !== data.assets.items.length ||
           data.assets.total !== data.assets.items.length ||
-          !(data.assets.nextPage === null || data.assets.nextPage === String(page + 1))) {
+          data.assets.nextPage !== null ||
+          !(data.assets.nextCursor === null || typeof data.assets.nextCursor === "string" &&
+            data.assets.nextCursor.length > 0 && data.assets.nextCursor.length <= 4096 && !cursors.has(data.assets.nextCursor))) {
         fail("Unvollständige Immich-Assetsuche für Creator-Ordner");
       }
       for (const asset of data.assets.items) {
@@ -67,7 +75,7 @@ export async function listCreatorLibraryFolders(
             !isOrganizationUuid(asset.ownerId) || typeof asset.originalPath !== "string" ||
             !(asset.libraryId === null || isOrganizationUuid(asset.libraryId))) fail("Ungültige Immich-Assetdaten");
         ids.add(asset.id);
-        if (ids.size > 100_000) fail("Creator-Ordnerbrowser überschreitet 100000 sichtbare Assets", 422);
+        if (ids.size > 100_000) fail("Creator-Ordnerbrowser überschreitet 100000 Assets im ausgewählten Ordner", 422);
         if (asset.ownerId !== root.ownerId || asset.libraryId !== root.libraryId) continue;
         if (!isCanonicalOrganizationAbsolutePath(asset.originalPath)) fail("Ungültiger externer Immich-Assetpfad");
         if (!asset.originalPath.startsWith(`${directory}/`)) continue;
@@ -77,8 +85,10 @@ export async function listCreatorLibraryFolders(
         if (relative.length > 1) entries.add(relative[0]);
         if (entries.size > 1000) fail("Verzeichnis enthält mehr als 1000 indexierte Unterordner", 422);
       }
-      if (data.assets.nextPage === null) break;
+      if (data.assets.nextCursor === null) break;
       if (page === 101 || data.assets.items.length !== 1000) fail("Unvollständige Immich-Assetsuche für Creator-Ordner");
+      cursor = data.assets.nextCursor;
+      cursors.add(cursor);
     }
   }
   if (!directoryFound) fail("Indexierter Immich-Ordner nicht gefunden", 404);
