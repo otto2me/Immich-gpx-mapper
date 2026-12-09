@@ -6,7 +6,6 @@
   import ReportEditor from "../lib/ReportEditor.svelte";
   import SharedReport from "../lib/SharedReport.svelte";
   import SettingsPage from "../lib/SettingsPage.svelte";
-  import AccountSettings from "../lib/AccountSettings.svelte";
   import AlbumAccess from "../lib/AlbumAccess.svelte";
   import AlbumOrganization from "../lib/AlbumOrganization.svelte";
   import FolderAlbums from "../lib/FolderAlbums.svelte";
@@ -629,6 +628,20 @@
       busy = false;
     }
   }
+
+  async function forgetAlbum(album: Album) {
+    if (!album.isOwner || album.available !== false || busy || settingsBusy || reportSaving) return;
+    if (!confirm(`Den nicht mehr verfügbaren Album-Eintrag „${album.albumName}“ aus dem Mapper entfernen?\n\nAlle zugehörigen Touren, Kommentare, Reiseberichte, Mapper-Freigaben und lokalen Uploads werden gelöscht. Immich-Alben, Fotos und vorhandene ZIP-Sicherungen bleiben unverändert.`)) return;
+    busy = true; error = ""; notice = "";
+    try {
+      const result = await api.deleteAlbumData(album.id, true);
+      albums = albums.filter((item) => item.id !== album.id);
+      komootLinkedAlbumIds = komootLinkedAlbumIds.filter((id) => id !== album.id);
+      albumsPage = Math.min(albumsPage, Math.max(1, Math.ceil(filteredAlbums.length / albumsPerPage)));
+      notice = result.warning ?? "Nicht verfügbaren Album-Eintrag und zugehörige Mapper-Daten entfernt. Immich und ZIP-Sicherungen bleiben unverändert.";
+    } catch (reason) { error = message(reason); }
+    finally { busy = false; }
+  }
 </script>
 
 <svelte:head>
@@ -701,10 +714,8 @@
     {/if}
   {:else if settingsView}
     {#if authenticated && user}
-      <AccountSettings user={user} onImmichKeySaved={() => { void loadAlbums(); }} />
-      {#if user.role === "admin"}
-        <SettingsPage onSaved={settingsSaved} onRestored={backupRestored} bind:busy={settingsBusy} />
-      {/if}
+      <SettingsPage {user} onImmichKeySaved={() => { void loadAlbums(); }}
+        onSaved={settingsSaved} onRestored={backupRestored} bind:busy={settingsBusy} />
     {:else}<h1>Einstellungen</h1><p>Bitte zuerst anmelden.</p>{/if}
   {:else if selectedAlbum}
     <section class="album-heading">
@@ -1226,6 +1237,8 @@
           <h2>Alben <span class="count">{filteredAlbums.length}</span></h2>
         </div>
         <div class="library-controls">
+          <button class="secondary-button" type="button" disabled={loading || busy || settingsBusy}
+            onclick={loadAlbums}>Alben aktualisieren</button>
           <button
             class="komoot-filter"
             type="button"
@@ -1255,6 +1268,21 @@
       {:else if filteredAlbums.length}
         <div class="album-grid">
           {#each pagedAlbums as album (album.id)}
+            {#if album.available === false}
+              <article class="album-card unavailable-album" aria-label={album.albumName}>
+                <div class="album-cover"><span class="cover-placeholder">⌖</span></div>
+                <div class="album-card-info">
+                  <strong>{album.albumName}</strong>
+                  <span>In Immich nicht mehr verfügbar</span>
+                  <p>Vorhandene Touren und Berichte bleiben bis zum Entfernen erhalten.</p>
+                  {#if album.isOwner}
+                    <button class="secondary-button" type="button" disabled={busy || settingsBusy}
+                      aria-label={`Mapper-Einträge zu ${album.albumName} entfernen`}
+                      onclick={() => forgetAlbum(album)}>Mapper-Einträge entfernen</button>
+                  {/if}
+                </div>
+              </article>
+            {:else}
             <button class="album-card" onclick={() => openAlbum(album)}>
               <div class="album-cover">
                 {#if album.albumThumbnailAssetId}
@@ -1273,6 +1301,7 @@
               {/if}
               <span class="card-arrow" aria-hidden="true">↗</span>
             </button>
+            {/if}
           {/each}
         </div>
         {#if albumPagesTotal > 1}
@@ -1386,7 +1415,7 @@
   h2 { margin: 0; font-size: 1.45rem; letter-spacing: -.03em; }
   .count { display: inline-grid; min-width: 1.55rem; height: 1.55rem; place-items: center; margin-left: .35rem; padding: 0 .35rem; border-radius: 2rem; background: #e9eee7; color: #718071; font-size: .72rem; vertical-align: .15rem; }
   .search-wrap { display: flex; align-items: center; gap: .5rem; width: min(100%, 16rem); color: #819082; }
-  .library-controls { display: flex; align-items: center; gap: .5rem; }
+  .library-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
   .komoot-filter { display: inline-grid; flex: 0 0 auto; width: 2.55rem; height: 2.55rem; place-items: center; padding: 0; border: 1px solid #dfe7dd; border-radius: .65rem; background: #fbfcfa; color: #718071; font-size: 1rem; }
   .komoot-filter[aria-pressed="true"] { border-color: #b7cfb9; background: #e9f2ea; color: #456f4e; }
   .komoot-filter:hover { background: #edf3eb; }
@@ -1403,6 +1432,9 @@
   .komoot-linked { position: absolute; right: 2.5rem; bottom: 1.04rem; display: grid; width: 1.55rem; height: 1.55rem; place-items: center; border-radius: 50%; background: #e9f2ea; color: #456f4e; font-size: .78rem; line-height: 1; }
   .album-card-info strong { overflow: hidden; font-size: .98rem; text-overflow: ellipsis; white-space: nowrap; }
   .album-card-info span { overflow: hidden; color: #849084; font-size: .77rem; text-overflow: ellipsis; white-space: nowrap; }
+  .unavailable-album .album-card-info { padding-right: 1rem; }
+  .unavailable-album .album-card-info span { color: #9c573a; white-space: normal; }
+  .unavailable-album p { margin: .2rem 0 .6rem; color: #738073; font-size: .8rem; }
   .card-arrow { position: absolute; right: 1rem; bottom: 1.15rem; color: #809080; }
   .empty-state { display: grid; min-height: 220px; place-content: center; justify-items: center; gap: .4rem; margin-top: 1.4rem; border: 1px dashed #d8e0d6; border-radius: 1rem; color: #738073; text-align: center; }
   .empty-state p { margin: 0; font-size: .85rem; }
@@ -1524,6 +1556,7 @@
     .album-cover { height: 190px; }
     .library-heading { align-items: start; flex-direction: column; }
     .library-controls, .search-wrap { width: 100%; }
+    .library-controls > .secondary-button { flex-basis: 100%; }
     .search-wrap { flex: 1; }
     .album-heading { align-items: start; flex-direction: column; }
     .form-row, .form-row:has(select) { grid-template-columns: 1fr; }

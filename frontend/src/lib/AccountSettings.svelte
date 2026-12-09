@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import { api, type Account, type AdminAlbum, type AuthUser } from "./api.js";
 
-  let { user, onImmichKeySaved }: { user: AuthUser; onImmichKeySaved: () => void } = $props();
+  let { user, onImmichKeySaved, section = "account" }: {
+    user: AuthUser; onImmichKeySaved: () => void; section?: "account" | "accounts" | "ownership" | null
+  } = $props();
   let keyConfigured = $state(false);
   let apiKey = $state("");
   let currentPassword = $state("");
@@ -173,13 +175,14 @@
   }
 </script>
 
-<section class="account-settings" aria-label="Kontoeinstellungen">
-  <h1>Konto</h1>
-  <p>Angemeldet als <strong>{user.username}</strong> ({user.role === "admin" ? "Administrator" : "Benutzer"})</p>
+<section class="account-settings" aria-label="Kontoeinstellungen" hidden={section === null}>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if loading}<p role="status">Kontoeinstellungen werden geladen ...</p>{/if}
 
+  <div class="personal-settings" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account" hidden={section !== "account"}>
+  <h2>Mein Konto</h2>
+  <p>Angemeldet als <strong>{user.username}</strong> ({user.role === "admin" ? "Administrator" : "Benutzer"})</p>
   <form onsubmit={saveKey}>
     <h2>Immich-Verbindung</h2>
     <div class="key-status" class:configured={keyConfigured} role="status" aria-live="polite">
@@ -198,9 +201,10 @@
     <label>Neues Passwort (mindestens 12 Zeichen)<input type="password" autocomplete="new-password" bind:value={newPassword} minlength="12" maxlength="1024" required disabled={busy} /></label>
     <button type="submit" disabled={busy || !currentPassword || newPassword.length < 12}>Passwort ändern</button>
   </form>
+  </div>
 
   {#if user.role === "admin"}
-    <section class="accounts">
+    <div class="accounts" id="settings-panel-accounts" role="tabpanel" aria-labelledby="settings-tab-accounts" hidden={section !== "accounts"}>
       <h2>Lokale Konten</h2>
       <form class="create-account" onsubmit={createAccount}>
         <label>Benutzername<input bind:value={username} pattern="[A-Za-z0-9._-]{1,50}" maxlength="50" required disabled={busy} /></label>
@@ -219,8 +223,8 @@
           </li>
         {/each}
       </ul>
-    </section>
-    <section class="accounts album-ownership">
+    </div>
+    <div class="accounts album-ownership" id="settings-panel-ownership" role="tabpanel" aria-labelledby="settings-tab-ownership" hidden={section !== "ownership"}>
       <h2>Album-Eigentum übertragen</h2>
       <p class="muted">Nur Konten mit hinterlegtem Immich-Key können Eigentümer werden. Die Sichtbarkeit und vorhandenen Lesefreigaben bleiben erhalten.</p>
       {#if albums.length}
@@ -242,13 +246,14 @@
       {:else}
         <p>Es sind noch keine Mapper-Alben registriert.</p>
       {/if}
-    </section>
+    </div>
   {/if}
 </section>
 
 <style>
   .account-settings { max-width: 860px; margin: 0 auto; display: grid; gap: 24px; }
-  h1 { margin: 0; font-size: 30px; }
+  .account-settings[hidden], .account-settings [hidden] { display: none; }
+  .personal-settings { display: grid; gap: 24px; }
   .key-status { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid #d5a548; border-radius: 6px; color: #704b0b; background: #fff8df; }
   .key-status.configured { border-color: #9ac9a7; color: #205a32; background: #edf8ef; }
   .key-status span { font-size: 14px; }

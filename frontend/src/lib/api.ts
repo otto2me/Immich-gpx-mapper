@@ -8,6 +8,7 @@ export type Album = {
   ownerId?: string;
   visibility?: "private" | "shared" | "public";
   isOwner?: boolean;
+  available?: boolean;
 };
 export type AuthUser = { id: string; username: string; role: "admin" | "user" };
 export type Account = AuthUser & { createdAt: string; immichApiKeyConfigured: boolean };
@@ -1643,9 +1644,14 @@ export const api = {
   komootLinkedAlbums: () => request<string[]>("/api/tours/komoot-linked-albums"),
   album: (id: string) =>
     request<Album>(`/api/albums/${encodeURIComponent(id)}`),
-  deleteAlbumData: (id: string) => request<{ deleted: boolean; tours: number; reports: number; files: number; warning?: string }>(
-    `/api/albums/${encodeURIComponent(id)}/mapper-data`, { method: "DELETE", body: JSON.stringify({ confirm: true }) }
-  ),
+  deleteAlbumData: async (id: string, forgetAlbum = false) => {
+    const result = await request<{ deleted: boolean; tours: number; reports: number; files: number; warning?: string; forgotten?: boolean }>(
+      `/api/albums/${encodeURIComponent(id)}/mapper-data`,
+      { method: "DELETE", body: JSON.stringify({ confirm: true, ...(forgetAlbum ? { forgetAlbum: true } : {}) }) }
+    );
+    if (forgetAlbum && result.forgotten !== true) throw new Error("Entfernen des Mapper-Album-Eintrags wurde nicht bestätigt");
+    return result;
+  },
   albumMapMarkers: (id: string, tourId?: string | null) =>
     request<MapMarker[]>(`/api/albums/${encodeURIComponent(id)}/map-markers${tourId ? `?${new URLSearchParams({ tourId })}` : ""}`),
   albumAssets: (id: string, page: number, tourId?: string | null) =>

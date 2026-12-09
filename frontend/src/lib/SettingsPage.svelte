@@ -5,12 +5,37 @@
   import OrganizationBackupStatus from "./OrganizationBackupStatus.svelte";
   import OrganizationCopyStatus from "./OrganizationCopyStatus.svelte";
   import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
+  import AccountSettings from "./AccountSettings.svelte";
+  import type { AuthUser } from "./api.js";
   import type { OrganizationCreatorProgress } from "./api.js";
   import type { OrganizationCopyProgress } from "./api.js";
 
-  let { onSaved, onRestored, busy = $bindable(false) }: {
+  let { user, onImmichKeySaved, onSaved, onRestored, busy = $bindable(false) }: {
+    user: AuthUser; onImmichKeySaved: () => void;
     onSaved: (settings: AppSettings) => void; onRestored: (result: RestoreResult) => void; busy?: boolean
   } = $props();
+  const tabs = $derived([
+    { id: "account", label: "Mein Konto" },
+    ...(user.role === "admin" ? [
+      { id: "accounts", label: "Konten" },
+      { id: "ownership", label: "Album-Eigentum" },
+      { id: "general", label: "Allgemein" },
+      { id: "backups", label: "Sicherungen" },
+      { id: "restore", label: "Import" }
+    ] : []),
+    { id: "projects", label: "Projekte" }
+  ]);
+  let activeTab = $state("account");
+  const accountSection = $derived(activeTab === "account" || activeTab === "accounts" || activeTab === "ownership" ? activeTab : null);
+
+  function onTabKeydown(event: KeyboardEvent, index: number) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) || busy) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+      (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    activeTab = tabs[next].id;
+    document.getElementById(`settings-tab-${activeTab}`)?.focus();
+  }
   let settings = $state<AppSettings>({
     sharingEnabled: true, komootDefault: "embed", backupMode: "off",
     backupIntervalDays: 3, backupKeep: 10, organizationPreviewMaxGb: 50
@@ -78,6 +103,7 @@
   }
 
   onMount(() => {
+    if (user.role !== "admin") { loading = false; return; }
     void load();
     void checkOrganizationOperation();
     const timer = setInterval(() => { if (!busy) void refreshBackups(); }, 15000);
@@ -119,10 +145,21 @@
 
 <section class="settings-page" aria-label="Einstellungen">
   <h1>Einstellungen</h1>
+  <div class="settings-tabs" role="tablist" aria-label="Einstellungsbereiche">
+    {#each tabs as tab, index (tab.id)}
+      <button id={`settings-tab-${tab.id}`} type="button" role="tab"
+        aria-selected={activeTab === tab.id} aria-controls={`settings-panel-${tab.id}`}
+        tabindex={activeTab === tab.id ? 0 : -1} disabled={busy}
+        onclick={() => { activeTab = tab.id; }}
+        onkeydown={(event) => onTabKeydown(event, index)}>{tab.label}</button>
+    {/each}
+  </div>
+  <AccountSettings {user} {onImmichKeySaved} section={accountSection} />
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   {#if loading}<p role="status">Einstellungen werden geladen ...</p>{/if}
   {#if loaded}
+    <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden={activeTab !== "general"}>
     <form onsubmit={save}>
       <fieldset disabled={busy || !!status?.operation}>
         <legend>Allgemein</legend>
@@ -147,8 +184,9 @@
       </fieldset>
       <button class="primary" type="submit" disabled={busy || !!status?.operation || !settings.backupKeep || !settings.backupIntervalDays || settings.organizationPreviewMaxGb < 1 || settings.organizationPreviewMaxGb > 200}><Save size={17} />Einstellungen speichern</button>
     </form>
+    </div>
 
-    <section class="backup-section" aria-label="Datensicherungen">
+    <div id="settings-panel-backups" role="tabpanel" aria-labelledby="settings-tab-backups" hidden={activeTab !== "backups"}>
       <header><h2>Datensicherungen</h2><div class="actions"><button class="icon-button" type="button" title="Sicherungen aktualisieren" aria-label="Sicherungen aktualisieren" disabled={busy} onclick={refreshBackups}><RefreshCw size={18} /></button><button type="button" disabled={busy || !!status?.operation || operationCheck !== "ready" || !!unresolvedOperation} onclick={createBackup}><Archive size={17} />{busy ? "Bitte warten ..." : "Jetzt sichern"}</button></div></header>
       {#if operationCheck === "loading"}
         <p role="status">Operationsregister wird geprüft ...</p>
@@ -166,9 +204,9 @@
       {#if items.length}
         <ul class="backup-list">{#each items as item (item.name)}<li><div><strong>{item.kind === "safety" ? "Sicherheitskopie vor Import" : "Mapper-Sicherung"}</strong><span>{date(item.createdAt)} · {size(item.size)}</span><small>{item.name}</small></div><a href={`/api/backups/${encodeURIComponent(item.name)}`} title="ZIP herunterladen" aria-label={`Sicherung ${date(item.createdAt)} herunterladen`}><Download size={18} /></a></li>{/each}</ul>
       {:else}<p class="muted">Noch keine ZIP-Sicherungen vorhanden.</p>{/if}
-    </section>
+    </div>
 
-    <section class="restore-section" aria-label="Sicherung importieren">
+    <div id="settings-panel-restore" role="tabpanel" aria-labelledby="settings-tab-restore" hidden={activeTab !== "restore"} class="restore-section">
       <h2>Sicherung importieren</h2>
       <p>Solange ein Organisationsvorgang ungelöst ist, werden neue Mapper-Sicherungen, der Import und weitere Mapper-Schreibvorgänge serverseitig gesperrt.</p>
       {#if operationCheck === "loading"}
@@ -190,12 +228,23 @@
       <label>Backup-Passphrase<input type="password" autocomplete="current-password" bind:value={restorePassphrase} disabled={busy || !!status?.operation} /></label>
       <label>Zur Bestätigung WIEDERHERSTELLEN eingeben<input autocomplete="off" bind:value={restoreConfirmation} disabled={busy || !!status?.operation} /></label>
       <button class="restore-button" type="button" disabled={busy || !!status?.operation || operationCheck !== "ready" || !!unresolvedOperation || !restoreFile || restoreFile.size > 1024 * 1024 * 1024 || restoreConfirmation !== "WIEDERHERSTELLEN" || !restorePassphrase} onclick={restore}><Upload size={17} />Sicherung wiederherstellen</button>
-    </section>
+    </div>
   {/if}
+  <div id="settings-panel-projects" role="tabpanel" aria-labelledby="settings-tab-projects" hidden={activeTab !== "projects"} class="project-section">
+    <h2>Open-Source-Projekte</h2>
+    <p class="muted">Die zugehörigen GitHub-Repositories:</p>
+    <ul>
+      <li><a href="https://github.com/immich-app/immich" target="_blank" rel="noopener noreferrer">Immich</a> – Foto- und Videoverwaltung</li>
+      <li><a href="https://github.com/Salvoxia/immich-folder-album-creator" target="_blank" rel="noopener noreferrer">Immich Folder Album Creator</a> – Original-Creator von Salvoxia für ordnerbasierte Alben</li>
+    </ul>
+  </div>
 </section>
 
 <style>
   .settings-page { max-width: 860px; margin: 0 auto; }
+  .settings-page [hidden] { display: none; }
+  .settings-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 24px; border-bottom: 1px solid #dce3db; padding-bottom: 10px; }
+  .settings-tabs button[aria-selected="true"] { border-color: #378a5d; background: #edf5ef; font-weight: 700; }
   h1 { font-size: 30px; letter-spacing: 0; margin: 0 0 28px; }
   h2 { font-size: 21px; letter-spacing: 0; margin: 0; }
   form, fieldset { display: grid; gap: 18px; }
@@ -210,7 +259,8 @@
   button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #378a5d; outline-offset: 3px; }
   .primary { justify-self: start; background: #378a5d; border-color: #378a5d; color: #fff; }
   .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-  .backup-section, .restore-section { border-top: 1px solid #dce3db; padding-top: 26px; margin-top: 32px; }
+  .project-section ul { padding-left: 1.25rem; line-height: 1.7; overflow-wrap: anywhere; }
+  .project-section a { color: #27563a; }
   header, .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   header { justify-content: space-between; }
   .icon-button { width: 42px; padding: 8px; }

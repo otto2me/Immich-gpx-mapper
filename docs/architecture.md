@@ -444,10 +444,10 @@ regulären Screenshot-Endpunkt erfolgreich aufgenommen und gespeichert.
 
 | Methode | Pfad | Zweck |
 |---|---|---|
-| `GET` | `/api/albums` | Immich-Alben abrufen |
+| `GET` | `/api/albums` | Immich-Alben mit lokalem Katalog verbinden; `available` nur für eigene Einträge bei erfolgreich validiertem persönlichem Live-Katalog setzen |
 | `GET` | `/api/albums/:albumId` | Album inklusive Assets abrufen |
 | `GET` | `/api/albums/:albumId/tours` | Touren des Albums auflisten |
-| `DELETE` | `/api/albums/:albumId/mapper-data` | Lokale Album-Zusatzdaten mit Anmeldung und `confirm: true` löschen |
+| `DELETE` | `/api/albums/:albumId/mapper-data` | Lokale Album-Zusatzdaten als Eigentümer mit `confirm: true` löschen; optional mit `forgetAlbum: true` auch lokale Albumregistrierung und Mapper-Freigaben transaktional entfernen, ohne Immich-Aufruf |
 | `POST` | `/api/albums/:albumId/tours` | Tour mit Datum und Zeitzone anlegen |
 | `GET` | `/api/albums/:albumId/report` | Gespeicherten Bericht mit Album-/Berichtsrechten lesen |
 | `PUT` | `/api/albums/:albumId/report` | Validierten Bericht mit Versionsprüfung speichern |

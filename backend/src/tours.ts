@@ -111,11 +111,14 @@ export async function registerTourRoutes(
     limits: { fileSize: maxUploadBytes, files: 1, fields: 0 }
   });
 
-  app.delete<{ Params: { albumId: string }; Body: { confirm?: unknown } }>(
+  app.delete<{ Params: { albumId: string }; Body: { confirm?: unknown; forgetAlbum?: unknown } }>(
     "/api/albums/:albumId/mapper-data",
     async (request, reply) => {
       requireAlbumOwner(database, request, request.params.albumId);
       if (request.body?.confirm !== true) return reply.code(400).send({ message: "Löschen der Mapper-Einträge muss ausdrücklich bestätigt werden" });
+      if (request.body.forgetAlbum !== undefined && request.body.forgetAlbum !== true) {
+        return reply.code(400).send({ message: "Entfernen des Album-Eintrags muss ausdrücklich bestätigt werden" });
+      }
       const albumId = request.params.albumId;
       const rows = database.prepare("SELECT * FROM tours WHERE immich_album_id = ?").all(albumId) as Tour[];
       const otherRows = database.prepare("SELECT * FROM tours WHERE immich_album_id != ?").all(albumId) as Tour[];
@@ -139,6 +142,9 @@ export async function registerTourRoutes(
         }
         reports = Number(database.prepare("DELETE FROM reports WHERE immich_album_id = ?").run(albumId).changes);
         database.prepare("DELETE FROM tours WHERE immich_album_id = ?").run(albumId);
+        if (request.body.forgetAlbum === true) {
+          database.prepare("DELETE FROM albums WHERE immich_album_id = ?").run(albumId);
+        }
         database.exec("COMMIT"); transaction = false;
       } catch (error) {
         if (transaction) database.exec("ROLLBACK");
@@ -149,7 +155,8 @@ export async function registerTourRoutes(
       let warning: string | undefined;
       try { await rm(staging, { recursive: true, force: true }); }
       catch { warning = "Einträge gelöscht; temporäre Upload-Dateien konnten nicht vollständig bereinigt werden"; }
-      return { deleted: true, tours: rows.length, reports, files: moved.length, warning };
+      return { deleted: true, tours: rows.length, reports, files: moved.length, warning,
+        ...(request.body.forgetAlbum === true ? { forgotten: true } : {}) };
     }
   );
 

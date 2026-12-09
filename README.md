@@ -586,6 +586,16 @@ wirksamer Immich-Zugriff und Recovery sind noch nicht abgenommen; die
 Ausführung bleibt gesperrt. Kein pauschales `chmod 777` und keine Änderung
 von Immich-Albumfreigaben.
 
+Die **Einstellungen** sind in Tabs für **Mein Konto**, **Konten**,
+**Album-Eigentum**, **Allgemein**, **Sicherungen**, **Import** und **Projekte**
+gegliedert. Persönlicher Zugang, lokale Benutzerverwaltung und Übertragungen
+des Album-Eigentums sind dadurch getrennt. Ungespeicherte Eingaben bleiben
+beim Tabwechsel erhalten. Konten, Album-Eigentum, allgemeine Optionen,
+Sicherungen und Import sind weiterhin nur für Administratoren sichtbar.
+Unter **Projekte** stehen
+die GitHub-Repositories von Immich und dem Immich Folder Album Creator von
+Salvoxia.
+
 Nach der Anmeldung öffnet das Zahnrad oben die **Einstellungen**. Ohne
 Anmeldung sind Seite und Verwaltungs-API gesperrt.
 
@@ -753,8 +763,8 @@ Backups ersetzen keine zusätzliche Kopie auf einem anderen Datenträger.
 
 ### Konten und Albumfreigaben
 
-Der Administrator legt unter **Einstellungen → Konto** weitere lokale Konten
-an. Jedes Konto hinterlegt dort seinen eigenen Immich-API-Key; dieser Key bleibt
+Der Administrator legt unter **Einstellungen → Konten** weitere lokale Konten
+an. Jedes Konto hinterlegt unter **Mein Konto** seinen eigenen Immich-API-Key; dieser Key bleibt
 verschlüsselt auf dem Mapper-Server. Bestehende Mapper-Alben werden dem initialen
 Administrator zugeordnet und starten privat.
 
@@ -763,8 +773,8 @@ Mapper-Konten lesend freigeben oder es nach einer ausdrücklichen Bestätigung
 öffentlich schalten. Freigaben ändern keine Immich-Berechtigungen; Albumfotos
 werden serverseitig mit dem Key des Eigentümers abgerufen.
 
-Der Administrator kann unter **Einstellungen → Konto → Album-Eigentum
-übertragen** einzelne Alben gezielt einem anderen Konto mit gespeichertem
+Der Administrator kann unter **Einstellungen → Album-Eigentum**
+einzelne Alben gezielt einem anderen Konto mit gespeichertem
 Immich-Key übertragen. Danach bearbeitet dieses Konto das Album; Sichtbarkeit
 und bestehende Lesefreigaben bleiben erhalten.
 
@@ -783,6 +793,21 @@ Das Immich-Album und seine Fotos werden nicht gelöscht und bleiben daher
 auch in der Albumliste sichtbar. Andere Alben, globale Einstellungen und
 vorhandene ZIP-Sicherungen bleiben erhalten. Ein späterer Import einer
 älteren Sicherung kann die gelöschten Mapper-Einträge wiederherstellen.
+
+Wird ein Album in Immich gelöscht oder der Zugriff entzogen, bleibt sein
+lokaler Mapper-Eintrag zunächst erhalten. **Alben aktualisieren** prüft die
+Verfügbarkeit anhand der aktuellen Immich-Albumliste des angemeldeten
+Eigentümers. Fehlende Alben erscheinen als **In Immich nicht mehr verfügbar**
+statt als öffnende Albumkarte. Netzwerk- oder Berechtigungsfehler gelten
+nicht als Nachweis eines fehlenden Albums; Alben anderer Mapper-Eigentümer
+werden nicht anhand des eigenen Immich-Zugangs beurteilt.
+
+Über **Mapper-Einträge entfernen** direkt auf einer solchen Karte kann der
+Eigentümer nach ausdrücklicher Bestätigung auch die lokale Albumregistrierung
+einschließlich Touren, Kommentaren, Reisebericht, Mapper-Freigaben,
+Berichtslinks und zugehörigen Uploads entfernen. Ohne Bestätigung werden
+keine Daten automatisch gelöscht. Immich-Alben, Fotos, andere Alben und
+vorhandene ZIP-Sicherungen bleiben unverändert.
 
 ### Mehrere Touren in einem Urlaubsalbum
 

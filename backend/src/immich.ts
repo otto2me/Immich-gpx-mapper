@@ -120,6 +120,7 @@ export async function registerImmichRoutes(
       immich_album_id: string; owner_id: string; visibility: "private" | "shared" | "public"; metadata_json: string
     }>;
     const result = new Map<string, ImmichAlbum>();
+    let availableIds: Set<string> | undefined;
     for (const album of visible) {
       if (!canReadAlbum(database, user, album.immich_album_id)) continue;
       const metadata = JSON.parse(album.metadata_json) as ImmichAlbum;
@@ -129,7 +130,14 @@ export async function registerImmichRoutes(
       const key = getImmichApiKey(database, user.id, encryptionKey);
       if (key) {
         const response = await fetchImmich("albums", key);
-        const ownAlbums = await response.json() as ImmichAlbum[];
+        const ownAlbums: unknown = await response.json();
+        if (!Array.isArray(ownAlbums) || !ownAlbums.every((album: unknown): album is ImmichAlbum =>
+          !!album && typeof album === "object" && "id" in album && typeof album.id === "string" && album.id.length > 0 &&
+          "albumName" in album && typeof album.albumName === "string") ||
+          new Set(ownAlbums.map((album: ImmichAlbum) => album.id)).size !== ownAlbums.length) {
+          throw Object.assign(new Error("Immich liefert eine ungültige Albumliste; Verfügbarkeit nicht geprüft"), { statusCode: 502 });
+        }
+        availableIds = new Set(ownAlbums.map((album) => album.id));
         for (const album of ownAlbums) {
           ensureAlbum(database, album.id, user.id, {
             id: album.id, albumName: album.albumName, description: album.description,
@@ -147,7 +155,8 @@ export async function registerImmichRoutes(
         ...album,
         ownerId: policy?.owner_id,
         visibility: policy?.visibility,
-        isOwner: Boolean(user && policy?.owner_id === user.id)
+        isOwner: Boolean(user && policy?.owner_id === user.id),
+        available: user && policy?.owner_id === user.id && availableIds ? availableIds.has(album.id) : undefined
       };
       }).sort((first, second) => first.albumName.localeCompare(second.albumName));
   });
@@ -161,10 +170,18 @@ export async function registerImmichRoutes(
         await registerAlbumForUser(request.params.albumId, user.id);
       }
       const { album: readableAlbum } = requireAlbumRead(database, request, request.params.albumId);
-      const response = await fetchImmich(
-        `albums/${encodeURIComponent(request.params.albumId)}`,
-        getImmichApiKey(database, readableAlbum.owner_id, encryptionKey)
-      );
+      let response: Response;
+      try {
+        response = await fetchImmich(
+          `albums/${encodeURIComponent(request.params.albumId)}`,
+          getImmichApiKey(database, readableAlbum.owner_id, encryptionKey)
+        );
+      } catch (error) {
+        if (error && typeof error === "object" && "upstreamStatus" in error && error.upstreamStatus === 404) {
+          return reply.code(404).send({ message: "Album ist in Immich nicht mehr verfügbar. Albumübersicht aktualisieren; vorhandene Mapper-Daten bleiben erhalten." });
+        }
+        throw error;
+      }
       const remote = await response.json() as ImmichAlbum;
       return {
         ...remote,
