@@ -26,6 +26,9 @@ const assetId = "33333333-3333-4333-8333-333333333333";
 const albumId = "44444444-4444-4444-8444-444444444444";
 const profileId = "55555555-5555-4555-8555-555555555555";
 const sourceOwner = "66666666-6666-4666-8666-666666666666";
+const viewerId = "77777777-7777-4777-8777-777777777777";
+const editorId = "88888888-8888-4888-8888-888888888888";
+const sharedUsers = [{ userId: viewerId, role: "viewer" }, { userId: editorId, role: "editor" }];
 const time = "2026-12-03T00:00:00.000Z";
 const profile = { id: profileId, name: "Synthetic", roots: [{ rootId: "test", segments: [] }],
   albumLevels: [-1], albumSeparator: " ", includeAssignedAssets: false };
@@ -46,7 +49,9 @@ const makeAlbum = () => ({
 async function fixture(fn, asset = makeAsset(), options = {}) {
   const calls = [], members = new Set(options.members ?? []);
   const assets = Array.isArray(asset) ? asset : [asset];
-  const state = { album: options.existingAlbum ? { ...makeAlbum(), ...options.album } : null };
+  const state = { album: options.existingAlbum ? { ...makeAlbum(), ...options.album } : null,
+    users: options.users ?? [{ id: owner, name: "Synthetic" }, { id: viewerId, name: "Viewer" }, { id: editorId, name: "Editor" }]
+      .map((user) => ({ ...makeAlbum().albumUsers[0].user, ...user, email: `${user.id}@example.test` })) };
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -86,13 +91,21 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
         assets: { count: items.length, facets: [], items,
           nextCursor: filter && more ? String(offset + data.size) : null,
           nextPage: !filter && more ? String((data.page ?? 1) + 1) : null, total: items.length } };
-    } else if (path === "/api/users") result = [];
+    } else if (path === "/api/users") result = state.users;
     else if (path === "/api/albums" && req.method === "GET") result = state.album ? [state.album] : [];
-    else if (path === "/api/albums" && req.method === "POST") { state.album = { ...makeAlbum(), ...options.album }; result = state.album; }
+    else if (path === "/api/albums" && req.method === "POST") {
+      state.album = { ...makeAlbum(), ...(data.albumUsers?.length ? { shared: true,
+        albumUsers: [...makeAlbum().albumUsers, ...data.albumUsers.map(({ userId, role }) =>
+          ({ user: { id: userId, name: state.users.find((user) => user.id === userId)?.name }, role }))] } : {}), ...options.album };
+      result = state.album;
+    }
     else if (path === `/api/albums/${albumId}` && req.method === "GET") result = state.album;
     else if (path === `/api/albums/${albumId}` && req.method === "PATCH") result = state.album;
     else if (path.startsWith("/api/assets/")) {
       if (!source && options.denyTarget) { res.writeHead(403); res.end(JSON.stringify({ message: "No access" })); return; }
+      if (state.album && options.changeMemberBeforeAdd) {
+        state.album.albumUsers.find((member) => member.user.id === viewerId).role = "editor";
+      }
       result = assets.find((item) => item.id === path.slice("/api/assets/".length));
     }
     else if (path === `/api/albums/${albumId}/assets` && req.method === "PUT") {
@@ -172,6 +185,99 @@ async function addSource(app, headers) {
   assert.ok(!response.body.includes("synthetic-source"));
   return response.json().id;
 }
+
+test("new albums explicitly share viewer/editor access using the primary account on both supported versions", async () => {
+  for (const minor of [3, 4]) await folderApiFixture(async ({ app, headers, input, calls, state, members, operations }) => {
+    const url = "/api/admin/album-organization/folder-album-users";
+    assert.equal((await app.inject({ url })).statusCode, 401);
+    const users = await app.inject({ url, headers });
+    assert.equal(users.statusCode, 200, users.body);
+    assert.equal(users.headers["cache-control"], "no-store");
+    assert.deepEqual(users.json().users, [{ id: viewerId, name: "Viewer" }, { id: editorId, name: "Editor" }]);
+    const sourceConnectionId = minor === 4 ? await addSource(app, headers) : undefined;
+    const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false, ...(sourceConnectionId ? { sourceConnectionId } : {}) } },
+        includeSubfolders: false, albumUsers: sharedUsers } });
+    assert.equal(response.statusCode, 200, response.body);
+    const preview = parseNativeCreatorPreview(response.json());
+    assert.deepEqual(preview.albumUsers, [{ ...sharedUsers[0], name: "Viewer" }, { ...sharedUsers[1], name: "Editor" }]);
+    assert.equal(state.album, null);
+    assert.equal(operations.unresolved(), null);
+    const result = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+      payload: { previewId: preview.previewId } });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(calls.find((call) => call.path === "/api/albums" && call.method === "POST").data,
+      { albumName: "Trip", albumUsers: sharedUsers });
+    assert.equal(state.album.shared, true);
+    assert.equal(state.album.hasSharedLink, false);
+    assert.deepEqual(state.album.albumUsers.map((member) => ({ userId: member.user.id, role: member.role })),
+      [{ userId: owner, role: "owner" }, ...sharedUsers]);
+    assert.deepEqual([...members], [assetId]);
+    assert.equal(operations.get(result.json().operationId).state, "completed");
+    assert.ok(calls.filter((call) => call.path === "/api/users" || call.method === "PUT" ||
+      call.method === "POST" && call.path === "/api/albums").every((call) => !call.source));
+    assert.ok(!calls.some((call) => call.path.includes("/shared-links") ||
+      call.method !== "GET" && call.path.endsWith("/users")));
+  }, [{ ...makeAsset(), ownerId: minor === 4 ? sourceOwner : owner }], {
+    version: { major: 3, minor, patch: minor === 3 ? 5 : 2, prerelease: null },
+    ...(minor === 4 ? { sourceOwnerId: sourceOwner } : {})
+  });
+});
+
+test("member selection rejects invalid roles, duplicate/self/missing accounts and existing or original-creator targets", async () => {
+  await folderApiFixture(async ({ app, headers, input, calls, operations, revision }) => {
+    const draft = { ...input, folderAlbum: { includeSubfolders: false } };
+    for (const [albumUsers, status] of [
+      [[{ userId: viewerId, role: "owner" }], 400], [[...sharedUsers, sharedUsers[0]], 400],
+      [[{ userId: owner, role: "viewer" }], 409], [[{ userId: sourceOwner, role: "editor" }], 409],
+      [[{ ...sharedUsers[0], name: "Untrusted" }], 400], [null, 400]
+    ]) {
+      const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+        payload: { profile: draft, includeSubfolders: false, albumUsers } });
+      assert.equal(response.statusCode, status, response.body);
+    }
+    for (const payload of [
+      { profile: { ...draft, folderAlbum: { includeSubfolders: false, albumId } }, includeSubfolders: false, albumUsers: sharedUsers },
+      { profileId, expectedRevision: revision, albumUsers: sharedUsers }
+    ]) assert.equal((await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview",
+      headers, payload })).statusCode, 400);
+    assert.equal(operations.unresolved(), null);
+    assert.ok(!calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"));
+  });
+});
+
+test("deleted sharing recipients invalidate a preview before any album is created", async () => {
+  await folderApiFixture(async ({ app, headers, input, state, calls, operations }) => {
+    const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false } }, includeSubfolders: false, albumUsers: sharedUsers } });
+    assert.equal(response.statusCode, 200, response.body);
+    state.users = state.users.filter((user) => user.id !== viewerId);
+    const result = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+      payload: { previewId: response.json().previewId } });
+    assert.equal(result.statusCode, 409, result.body);
+    assert.equal(operations.unresolved(), null);
+    assert.ok(!calls.some((call) => call.path === "/api/albums" && call.method === "POST"));
+  });
+});
+
+test("unconfirmed or changed shared membership remains journalized and never becomes private success", async () => {
+  for (const changedAfterCreate of [false, true]) await folderApiFixture(async ({ app, headers, input, operations, calls }) => {
+    const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false } }, includeSubfolders: false, albumUsers: sharedUsers } });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+      payload: { previewId: response.json().previewId } });
+    assert.equal(result.statusCode, 502, result.body);
+    assert.equal(operations.unresolved().state, "recovery_required");
+    const recovery = operations.nativeCreatorRecovery();
+    assert.equal(recovery.stepCount, 1);
+    assert.equal(recovery.unconfirmedStepCount, changedAfterCreate ? 0 : 1);
+    assert.equal(recovery.canCloseWithoutChanges, false);
+    assert.equal(recovery.canCheckMissingAlbum, false);
+    assert.ok(!calls.some((call) => call.method === "PUT" || call.method === "DELETE"));
+  }, [makeAsset()], changedAfterCreate ? { changeMemberBeforeAdd: true } :
+    { album: { shared: true, albumUsers: makeAlbum().albumUsers } });
+});
 
 test("additional read-only sources create and update private albums using only the primary target key", async () => {
   await folderApiFixture(async ({ app, headers, input, calls, members, assets, state, revision }) => {
@@ -501,6 +607,34 @@ test("draft frontend rejects changed album IDs and inconsistent update counts", 
   await assert.rejects(api.folderAlbumPreview(draft), /Ungültige/);
   response = { ...response, assetCount: 0, addCount: 0 };
   assert.equal((await api.folderAlbumPreview(draft)).addCount, 0);
+});
+
+test("frontend binds recipients and roles to the preview and rejects unexpected sharing", async (t) => {
+  const draft = { ...profile, folderAlbum: { includeSubfolders: false } };
+  const base = { previewId: profileId, albums: ["Trip"], missingWritePermissions: [],
+    assetCount: 1, includeSubfolders: false };
+  const approved = [{ ...sharedUsers[0], name: "Viewer" }, { ...sharedUsers[1], name: "Editor" }];
+  let response = { ...base, albumUsers: approved };
+  t.mock.method(globalThis, "fetch", async (_input, init) => {
+    assert.deepEqual(JSON.parse(init.body).albumUsers ?? [], sharedUsers);
+    return Response.json(response);
+  });
+  assert.deepEqual((await api.folderAlbumPreview(draft, sharedUsers)).albumUsers, approved);
+  for (const albumUsers of [[approved[0]], [{ ...approved[0], role: "editor" }, approved[1]],
+    [{ ...approved[0], userId: sourceOwner }, approved[1]]]) {
+    response = { ...base, albumUsers };
+    await assert.rejects(api.folderAlbumPreview(draft, sharedUsers), /entspricht nicht/);
+  }
+  for (const albumUsers of [[], [approved[0], approved[0]], [{ ...approved[0], role: "owner" }]]) {
+    assert.throws(() => parseNativeCreatorPreview({ ...base, albumUsers }), /Ungültige/);
+  }
+  assert.throws(() => parseNativeCreatorPreview({ ...base, albumId, addCount: 1, existingCount: 0,
+    albumUsers: approved }), /Ungültige/);
+  response = base;
+  await assert.rejects(api.folderAlbumPreview(draft, sharedUsers), /entspricht nicht/);
+  t.mock.restoreAll();
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...base, albumUsers: approved }));
+  await assert.rejects(api.folderAlbumPreview(draft), /entspricht nicht/);
 });
 
 test("single-folder mode rejects missing, foreign, ambiguous and contradictory album ownership", async () => {

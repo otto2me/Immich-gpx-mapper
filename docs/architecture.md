@@ -610,7 +610,7 @@ Weder Prüfung noch Abschluss schreiben in Immich.
 Daneben bietet die UI standardmäßig einen einfachen Einzelordner-Modus über
 dieselben Vorschau-/Run-Routen: Das zusätzliche boolesche `includeSubfolders`
 in der Vorschauanfrage wählt diesen Modus aus. Die UI setzt es standardmäßig
-auf `false`; `true` fasst Unterordner in einem einzigen privaten Album zusammen.
+auf `false`; `true` fasst Unterordner in einem einzigen Album zusammen.
 Die Auswahl muss genau einen Quellordner enthalten. Die
 Immich-Suche begrenzt Bibliothek, Pfadpräfix und bei direkter Auswahl auch die
 Verzeichnistiefe serverseitig. Bei Neuanlage ist der Albumname der Ordnername;
@@ -618,9 +618,9 @@ vorhandene namensgleiche Alben blockieren statt automatisch ergänzt zu werden.
 Dieser Pfad verwendet die Immich-API ohne Python-Aufruf. Die kurzlebige
 Vorschau bindet Umfang und Asset-IDs. Vor Reservierung wird die Auswahl erneut
 verglichen, vor jeder Zuordnung werden Assetpfade, Eigentümer, Library und
-privater Albumstatus erneut geprüft. Schreibabsichten und bestätigte Antworten
+bestätigter Albumstatus erneut geprüft. Schreibabsichten und bestätigte Antworten
 verwenden das bestehende `creator_native_*`-Journal; abschließend werden sämtliche
-Mitgliedschaftsseiten und der private Albumstatus erneut gelesen.
+Mitgliedschaftsseiten und der bestätigte Albumstatus erneut gelesen.
 Ein öffentlicher Freigabelink wird nicht angelegt. Der erweiterte Originalmodus
 bleibt bei Anfragen ohne `includeSubfolders` unverändert.
 Der geführte Einzelordner-Ablauf kann die Auswahl als validiertes `profile`
@@ -630,6 +630,24 @@ Profilhash, User, Keyhash und zehnminütiger Gültigkeit. Ein solcher Lauf nimmt
 ausdrücklich nur `{previewId}` an; gespeicherte Originalprofile behalten ihre
 revisionsgebundene Anfrage. Session, Adminrolle und Key werden weiterhin vor
 Schreibaufrufen geprüft. Die Vorschau bindet alle Asset-IDs.
+
+Nur für neue Einzelordner-Alben akzeptiert die Vorschau zusätzlich `albumUsers`
+als eindeutige `{userId, role}`-Paare mit `viewer` oder `editor`, niemals `owner`.
+`GET .../folder-album-users` liest mit dem persönlichen Key `users/me` und `users`,
+liefert nur ID/Name ohne das eigene Konto und prüft anschließend die Mapper-Identität.
+Die ausgewählten Konten werden gegen diese Liste geprüft; die gecachte Vorschau
+bindet IDs, Rechte und Anzeigenamen. Vor Reservierung werden Konten und Plan erneut
+gelesen; verschwundene Empfänger blockieren vor der Albumanlage.
+Der journalisierte `POST /albums` enthält die ausdrücklich bestätigten
+`albumUsers`; gemäß den Verträgen von Immich 3.3.5 und 3.4.2 genügt dafür
+`album.create`, es gibt keinen nachträglichen Freigabeaufruf. Eigentümer,
+vollständige Mitglieder-/Rollenmenge und fehlender öffentlicher Link werden
+bei der Anlage, vor Bild-Batches und nach Abschluss geprüft. Abweichungen
+bleiben Recovery-Fälle, niemals Erfolg oder automatische Rücknahme.
+Mitglieder können bereits während des Befüllens auf das Album zugreifen.
+Freigaben sind nicht Teil gespeicherter Profile; geteilte Alben werden weiterhin
+nicht als Aktualisierungsziele angeboten. Bestehende Alben und Original-Creator
+akzeptieren diese neue Mitgliederauswahl nicht.
 
 Das optionale Profilfeld `folderAlbum` enthält `includeSubfolders` und bei
 bestehendem Ziel dessen `albumId`, bei zusätzlicher Quelle deren

@@ -15,7 +15,8 @@ import { runNativeCreator, type NativeCreatorPreview, type NativeCreatorRoot } f
 import type { OrganizationOperations } from "./organization-operations.js";
 import type { BackupManager } from "./backups.js";
 import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
-import { collectFolderAlbumPlan, collectFolderAlbumTargets, runFolderAlbum, type FolderAlbumPlan } from "./organization-folder-album.js";
+import { collectFolderAlbumPlan, collectFolderAlbumTargets, collectFolderAlbumUsers, parseFolderAlbumMembers,
+  runFolderAlbum, type FolderAlbumPlan } from "./organization-folder-album.js";
 import { creatorSourceKey } from "./organization-creator-connections.js";
 
 type CachedPreview = {
@@ -180,6 +181,18 @@ export function registerNativeCreatorRoutes(
     verifyIdentity(request, user.id, key);
     return { albums };
   });
+  app.get("/api/admin/album-organization/folder-album-users", {
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const user = getSession(request);
+    if (!user) fail("Anmeldung erforderlich", 401);
+    const key = getImmichApiKey(database, user.id, encryptionKey);
+    if (!key) fail("Persönlicher Immich-Key fehlt", 503);
+    const users = await withOrganizationReadDeadline((signal) => collectFolderAlbumUsers(config, key, signal));
+    verifyIdentity(request, user.id, key);
+    return { users };
+  });
   function current(request: FastifyRequest, userId: string, profileId: string, revision: string, key: string, draft?: OrganizationCreatorProfile): OrganizationCreatorProfile {
     verifyIdentity(request, userId, key);
     if (draft) return draft;
@@ -197,9 +210,11 @@ export function registerNativeCreatorRoutes(
     const body = request.body, user = getSession(request);
     if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
     const draftRequest = record(body) && "profile" in body;
+    const withMembers = record(body) && "albumUsers" in body;
+    const memberFields = withMembers ? 1 : 0;
     if (!record(body) || (draftRequest
-      ? Object.keys(body).length !== 2 || typeof body.includeSubfolders !== "boolean"
-      : !(Object.keys(body).length === 2 || Object.keys(body).length === 3 && typeof body.includeSubfolders === "boolean") ||
+      ? Object.keys(body).length !== 2 + memberFields || typeof body.includeSubfolders !== "boolean"
+      : !(Object.keys(body).length === 2 + memberFields || Object.keys(body).length === 3 + memberFields && typeof body.includeSubfolders === "boolean") ||
         !isOrganizationUuid(body.profileId) || typeof body.expectedRevision !== "string" || !/^[0-9a-f]{64}$/.test(body.expectedRevision))) {
       return reply.code(400).send({ message: "Gespeichertes Creator-Profil mit aktueller Revision erforderlich" });
     }
@@ -211,6 +226,10 @@ export function registerNativeCreatorRoutes(
     const profileId = draft?.id ?? String(body.profileId), revision = draft ? digest(JSON.stringify(draft)) : String(body.expectedRevision);
     const profile = current(request, user.id, profileId, revision, key, draft);
     const includeSubfolders = typeof body.includeSubfolders === "boolean" ? body.includeSubfolders : undefined;
+    const members = withMembers ? parseFolderAlbumMembers(body.albumUsers) : [];
+    if (withMembers && (includeSubfolders === undefined || profile.folderAlbum?.albumId)) {
+      fail("Mitgliederauswahl ist nur beim Anlegen eines neuen Einzelordner-Albums möglich", 400);
+    }
     if (profile.folderAlbum && includeSubfolders !== undefined && profile.folderAlbum.includeSubfolders !== includeSubfolders) {
       fail("Ordnerumfang stimmt nicht mit der Auswahl überein", 400);
     }
@@ -233,7 +252,7 @@ export function registerNativeCreatorRoutes(
           sourceId ? checkSourcePermissions(config, sourceKey, signal) : Promise.resolve()
         ]);
         const folderAlbum = includeSubfolders === undefined ? undefined :
-          await collectFolderAlbumPlan(config, key, roots[0], includeSubfolders, signal, profile.folderAlbum?.albumId, sourceKey);
+          await collectFolderAlbumPlan(config, key, roots[0], includeSubfolders, signal, profile.folderAlbum?.albumId, sourceKey, members);
         const preview = folderAlbum
           ? { albums: folderAlbum.assetIds.length || folderAlbum.albumId ? [folderAlbum.name] : [], literal: "" }
           : await runNativeCreator(config, key, profile, roots, signal);
@@ -248,6 +267,7 @@ export function registerNativeCreatorRoutes(
       const existing = new Set(folderAlbum?.existingAssetIds);
       return { previewId: id, albums: preview.albums, missingWritePermissions: missing,
         ...(folderAlbum ? { assetCount: folderAlbum.assetIds.length, includeSubfolders: folderAlbum.includeSubfolders,
+          ...(folderAlbum.albumUsers ? { albumUsers: folderAlbum.albumUsers } : {}),
           ...(folderAlbum.albumId ? { albumId: folderAlbum.albumId, existingCount: existing.size,
             addCount: folderAlbum.assetIds.filter((id) => !existing.has(id)).length } : {}) } : {}) };
     } finally { previewActive = false; }
@@ -294,7 +314,8 @@ export function registerNativeCreatorRoutes(
       if (missing.length) fail(`Immich-Schreibberechtigungen fehlen: ${missing.join(", ")}`, 403);
       if (JSON.stringify(roots) !== JSON.stringify(cached.roots)) fail("Immich-Quellordner wurden geändert; erneut prüfen");
       if (cached.folderAlbum) {
-        const fresh = await collectFolderAlbumPlan(config, key, roots[0], cached.folderAlbum.includeSubfolders, signal, cached.folderAlbum.albumId, sourceKey);
+        const fresh = await collectFolderAlbumPlan(config, key, roots[0], cached.folderAlbum.includeSubfolders, signal,
+          cached.folderAlbum.albumId, sourceKey, cached.folderAlbum.albumUsers?.map(({ userId, role }) => ({ userId, role })));
         if (JSON.stringify(fresh) !== JSON.stringify(cached.folderAlbum)) fail("Ordnerinhalt wurde geändert; erneut prüfen");
       }
     });

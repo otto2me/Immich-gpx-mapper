@@ -4,7 +4,7 @@
   import FolderExplorer from "./FolderExplorer.svelte";
   import type { MissingCreatorAlbumCheck, NativeCreatorRecovery, OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
   import { api, parseOrganizationCreatorProfiles, type OrganizationCreatorProfile, type OrganizationCreatorProfiles,
-    type FolderRoot, type CreatorConnection, type NativeCreatorPreview } from "./api.js";
+    type FolderRoot, type CreatorConnection, type NativeCreatorPreview, type FolderAlbumMember, type FolderAlbumUser } from "./api.js";
   let { busy = $bindable(false), dirty = $bindable(false), onRecoveryCompleted }:
     { busy?: boolean; dirty?: boolean; onRecoveryCompleted?: () => void } = $props();
   let saved = $state<OrganizationCreatorProfiles>({ revision: null, profiles: [] });
@@ -37,6 +37,10 @@
   let includeSubfolders = $state(false);
   let targetAlbumId = $state("");
   let targets = $state<Array<{ id: string; albumName: string }>>([]);
+  let shareNewAlbum = $state(false);
+  let shareUsers = $state<FolderAlbumUser[]>([]);
+  let albumUsers = $state<FolderAlbumMember[]>([]);
+  let sharedResult = $state(false);
   let remember = $state(false);
   let step = $state(1);
   const steps = ["Ordner wählen", "Album und Umfang", "Änderungen prüfen", "Ausführen", "Ergebnis"];
@@ -60,6 +64,7 @@
     includeAssigned = profile?.includeAssignedAssets ?? false;
     includeSubfolders = profile?.folderAlbum?.includeSubfolders ?? false;
     targetAlbumId = profile?.folderAlbum?.albumId ?? "";
+    shareNewAlbum = false; albumUsers = []; shareUsers = []; sharedResult = false;
     if (sourceConnectionId !== sourceId) {
       sourceConnectionId = sourceId;
       void loadRoots(sourceId);
@@ -94,6 +99,28 @@
       if (revision === rootsRevision) roots = result;
     } catch (reason) { if (revision === rootsRevision) error = message(reason); }
     finally { if (revision === rootsRevision) rootsLoading = false; }
+  }
+  async function toggleSharing() {
+    edited(); albumUsers = []; shareUsers = [];
+    if (!shareNewAlbum) return;
+    remember = false;
+    busy = true;
+    try { shareUsers = await api.folderAlbumUsers(); }
+    catch (reason) { error = message(reason); }
+    finally { busy = false; }
+  }
+  function selectMember(userId: string, selected: boolean) {
+    albumUsers = albumUsers.filter((member) => member.userId !== userId);
+    if (selected) albumUsers = [...albumUsers, { userId, role: "viewer" }];
+    edited();
+  }
+  function memberRole(userId: string, role: string) {
+    if (role !== "viewer" && role !== "editor") {
+      preview = null; ++previewRevision; error = "Ungültige Mitgliedsrolle; erneut auswählen.";
+      return;
+    }
+    albumUsers = albumUsers.map((member) => member.userId === userId ? { ...member, role } : member);
+    edited();
   }
   async function addConnection() {
     connectionBusy = true; busy = true; error = ""; notice = "";
@@ -261,8 +288,11 @@
     preview = null; error = ""; notice = ""; busy = true;
     try {
       if (singleAlbum && selected.length !== 1) throw new Error("Für ein Album genau einen Ordner auswählen.");
+      if (singleAlbum && !targetAlbumId && shareNewAlbum && !albumUsers.length) {
+        throw new Error("Mindestens ein Immich-Mitglied auswählen oder die Freigabe deaktivieren.");
+      }
       let result: NativeCreatorPreview;
-      if (singleAlbum) result = await api.folderAlbumPreview(profile());
+      if (singleAlbum) result = await api.folderAlbumPreview(profile(), shareNewAlbum && !targetAlbumId ? $state.snapshot(albumUsers) : []);
       else {
         if (!saved.revision) throw new Error("Gespeichertes Profil erforderlich");
         result = await api.nativeCreatorPreview(editingId, saved.revision);
@@ -278,7 +308,7 @@
     if (!confirm(singleAlbum
       ? preview.albumId
         ? `Album „${preview.albums[0]}“ um ${preview.addCount} Fotos/Videos ergänzen? Bestehende Zuordnungen bleiben erhalten. Es wird nichts gelöscht.`
-        : `Privates Album „${preview.albums[0]}“ mit ${preview.assetCount} Fotos/Videos erstellen? ${includeSubfolders ? "Unterordner sind einbezogen." : "Nur der gewählte Ordner wird verwendet."} Dateien werden nicht verschoben.`
+        : `${preview.albumUsers?.length ? "Geteiltes" : "Privates"} Album „${preview.albums[0]}“ mit ${preview.assetCount} Fotos/Videos erstellen? ${preview.albumUsers?.length ? `Zugriff: ${preview.albumUsers.map((member) => `${member.name} (${member.role === "viewer" ? "Ansehen" : "Bearbeiten"})`).join(", ")}. ` : ""}${includeSubfolders ? "Unterordner sind einbezogen." : "Nur der gewählte Ordner wird verwendet."} Dateien werden nicht verschoben.`
       : `Der Original-Creator legt bis zu ${preview.albums.length} Alben an oder ergänzt sie. Dateien werden nicht verschoben. Jetzt starten?`)) return;
     const accepted = preview;
     busy = true; error = ""; notice = "";
@@ -286,14 +316,15 @@
     try {
       if (singleAlbum) {
         const result = await api.folderAlbumRun(accepted.previewId);
+        sharedResult = !!accepted.albumUsers?.length;
         targetAlbumId = result.albumId;
-        if (!targets.some((album) => album.id === result.albumId)) {
+        if (!sharedResult && !targets.some((album) => album.id === result.albumId)) {
           targets = [...targets, { id: result.albumId, albumName: accepted.albums[0] }];
         }
         preview = null; ++previewRevision;
         dirty = false;
         const success = accepted.albumId ? `Album ergänzt: ${accepted.addCount} neue Fotos/Videos. Bestehende Zuordnungen bleiben erhalten.`
-          : `Privates Album erstellt: ${accepted.assetCount} Fotos/Videos.`;
+          : `${sharedResult ? "Geteiltes" : "Privates"} Album erstellt: ${accepted.assetCount} Fotos/Videos.${sharedResult ? " Ausgewählte Mitgliedsrechte wurden geprüft." : ""}`;
         if (remember) {
           const candidate = profile();
           editingId = candidate.id;
@@ -322,7 +353,7 @@
 <section class="creator" aria-labelledby="folder-albums-title">
   <p class="eyebrow">Adminbereich</p>
   <h1 id="folder-albums-title">Folder Album Creator</h1>
-  <p>Erstelle ein privates Album aus einem Ordner oder ergänze neue Bilder in einem bestehenden Album.
+  <p>Erstelle ein Album aus einem Ordner, auf Wunsch mit ausgewählten Immich-Mitgliedern geteilt, oder ergänze neue Bilder in einem bestehenden privaten Album.
     Dateien und bestehende Albumzuordnungen bleiben erhalten.</p>
   <details class="technical">
     <summary>Erweiterter Modus</summary>
@@ -331,7 +362,7 @@
       if (!singleAlbum && sourceConnectionId && !edit()) singleAlbum = true;
       invalidatePreview();
     }}>
-      <option value={true}>Gewählten Ordner als ein privates Album erstellen</option>
+      <option value={true}>Gewählten Ordner als ein Album erstellen</option>
       <option value={false}>Erweitert: Original-Creator für Unterordner</option>
     </select>
   </label>
@@ -498,8 +529,8 @@
             Ziel: mein persönliches Immich-Konto.</p>
           <p>Ordner: {selected[0]?.segments.join(" / ") || roots.find((root) => root.id === selected[0]?.rootId)?.label}</p>
           <label>Zielalbum
-            <select bind:value={targetAlbumId} onchange={edited}>
-              <option value="">Neues privates Album erstellen</option>
+            <select bind:value={targetAlbumId} onchange={() => { shareNewAlbum = false; albumUsers = []; edited(); }}>
+              <option value="">Neues Album erstellen</option>
               {#each targets as album (album.id)}<option value={album.id}>{album.albumName} – ergänzen</option>{/each}
               {#if targetAlbumId && !targets.some((album) => album.id === targetAlbumId)}
                 <option value={targetAlbumId} disabled>Gespeichertes Zielalbum nicht verfügbar</option>
@@ -510,8 +541,38 @@
             Manuell zugeordnete Bilder bleiben erhalten. Es wird nichts entfernt oder umbenannt.</p>
           <label class="toggle"><input type="checkbox" bind:checked={includeSubfolders} onchange={edited} />
             Unterordner einbeziehen – alle Bilder zusammen in einem Album</label>
+          {#if !targetAlbumId}
+            <label class="toggle"><input type="checkbox" bind:checked={shareNewAlbum} onchange={toggleSharing} />
+              Neues Album mit Immich-Mitgliedern teilen</label>
+            {#if shareNewAlbum}
+              <fieldset class="members">
+                <legend>Mitglieder und Rechte</legend>
+                <p>Das Album bleibt in deinem Konto. Es entsteht kein öffentlicher Freigabelink.
+                  „Bearbeiten“ erlaubt Änderungen an Albuminhalten gemäß den Immich-Rechten.
+                  Mitglieder können das Album bereits während des Befüllens sehen.</p>
+                {#each shareUsers as user (user.id)}
+                  <div class="member">
+                    <label class="toggle"><input type="checkbox" checked={albumUsers.some((member) => member.userId === user.id)}
+                      onchange={(event) => selectMember(user.id, event.currentTarget.checked)} />{user.name}</label>
+                    {#if albumUsers.some((member) => member.userId === user.id)}
+                      <label>Rechte für {user.name}
+                        <select value={albumUsers.find((member) => member.userId === user.id)?.role}
+                          onchange={(event) => memberRole(user.id, event.currentTarget.value)}>
+                          <option value="viewer">Ansehen</option>
+                          <option value="editor">Bearbeiten</option>
+                        </select>
+                      </label>
+                    {/if}
+                  </div>
+                {/each}
+                {#if !shareUsers.length}<p>Keine weiteren Mitglieder geladen. Freigabe deaktivieren und erneut aktivieren, um nochmals zu laden.</p>{/if}
+              </fieldset>
+              <p>Diese Freigabe gilt nur für das neue Album und wird nicht in gemerkten Auswahlen gespeichert.
+                Spätere Änderungen und Freigaben geteilter Alben verwaltest du direkt in Immich.</p>
+            {:else}<p>Ohne ausgewählte Freigabe bleibt das neue Album privat.</p>{/if}
+          {:else}<p>Mitgliedsrechte bestehender Alben werden hier nicht geändert.</p>{/if}
           {#if selected.length > 1}<p class="error" role="alert">Bitte im Ordnerbrowser genau einen Ordner neu auswählen.</p>{/if}
-          <label class="toggle"><input type="checkbox" bind:checked={remember} /> Auswahl für später merken</label>
+          <label class="toggle"><input type="checkbox" bind:checked={remember} disabled={shareNewAlbum && !targetAlbumId} /> Auswahl für später merken</label>
           {#if remember}<label>Name der gemerkten Auswahl<input maxlength="80" bind:value={name} oninput={edited} /></label>
             <p>Nach erfolgreichem Lauf werden Ordner, Unterordneroption und die feste Albumzuordnung gespeichert.</p>{/if}
           <div class="actions">
@@ -565,6 +626,14 @@
             Bestehende Zuordnungen bleiben erhalten.</p>
           {#if preview.addCount === 0}<p role="status">Bereits aktuell – keine neuen Bilder zum Ergänzen.</p>{/if}
         {/if}
+        {#if preview.albumUsers?.length}
+          <p>Freigabe an folgende Immich-Mitglieder, ohne öffentlichen Link:</p>
+          <ul aria-label="Bestätigte Albummitglieder">
+            {#each preview.albumUsers as member (member.userId)}
+              <li>{member.name} – {member.role === "viewer" ? "Ansehen" : "Bearbeiten"}</li>
+            {/each}
+          </ul>
+        {:else if singleAlbum && !preview.albumId}<p>Privates Album – keine weiteren Mitglieder.</p>{/if}
         {#if preview.missingWritePermissions.length}<p class="warning">Zum Start fehlen: {preview.missingWritePermissions.join(", ")}.</p>{/if}
         {#if !preview.albums.length}<p>Keine Albumzuordnungen für diese Auswahl gefunden. Das ist keine Aussage über noch nicht indexierte Dateien.</p>{/if}
         <ul class="preview-albums">
@@ -574,7 +643,7 @@
         </ul>
         <button type="button" disabled={busy || !singleAlbum && dirty || !preview.albums.length || preview.addCount === 0 ||
           !!preview.missingWritePermissions.length || operationLoading || !!operationError || !!operation}
-          onclick={runCreator}>{busy ? "Wird verarbeitet ..." : singleAlbum ? preview.albumId ? "Album ergänzen" : "Privates Album erstellen" : "Creator starten"}</button>
+          onclick={runCreator}>{busy ? "Wird verarbeitet ..." : singleAlbum ? preview.albumId ? "Album ergänzen" : preview.albumUsers?.length ? "Geteiltes Album erstellen" : "Privates Album erstellen" : "Creator starten"}</button>
       {/if}
       {#if singleAlbum}
         <button type="button" disabled={busy} onclick={() => { step = 2; }}>Auswahl ändern</button>
@@ -587,8 +656,9 @@
       <section aria-label="Ergebnis">
         <h2>5. Fertig</h2>
         <p>Dateien wurden nicht verschoben. Das Album ist in Immich verfügbar.</p>
+        {#if sharedResult}<p>Die gewählten Mitglieder haben die bestätigten Rechte. Weitere Änderungen am geteilten Album nimmst du direkt in Immich vor.</p>{/if}
         <div class="actions">
-          <button type="button" onclick={() => { step = 2; }}>Erneut auf neue Bilder prüfen</button>
+          {#if !sharedResult}<button type="button" onclick={() => { step = 2; }}>Erneut auf neue Bilder prüfen</button>{/if}
           <button type="button" onclick={() => edit()}>Anderen Ordner auswählen</button>
           {#if remember && error}<button type="button" onclick={() => save()}>Auswahl erneut speichern</button>{/if}
         </div>

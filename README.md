@@ -452,7 +452,7 @@ mit mehr als 100.000 Bildern. Er zeigt höchstens 1.000 Unterordner pro Verzeich
 bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
 Mapper-Roots bleiben für bestehende Profile verfügbar.
 
-Standardmäßig ist **Gewählten Ordner als ein privates Album erstellen** aktiv:
+Standardmäßig ist **Gewählten Ordner als ein Album erstellen** aktiv:
 Der geführte Ablauf zeigt **Ordner wählen → Album und Umfang → Änderungen prüfen
 → Ausführen → Ergebnis**. Im Explorer links eine Bibliothek auswählen.
 Einfachklick markiert eine Ordnerzeile, Doppelklick, Enter oder **Öffnen** navigiert
@@ -461,6 +461,20 @@ hinein. Der anklickbare Pfad und **Eine Ebene höher** führen zurück.
 Umfang festlegen und die Vorschau bestätigen. Ein gespeichertes Profil ist dafür
 nicht erforderlich. **Auswahl für später merken** speichert nach erfolgreichem
 Lauf Ordner, Unterordneroption und die feste Immich-Album-ID.
+Neue Alben bleiben standardmäßig privat. Nur beim Neuanlegen kann im Schritt
+**Album und Umfang** **Neues Album mit Immich-Mitgliedern teilen** aktiviert
+werden. Mitglieder ausdrücklich auswählen; je Konto stehen **Ansehen** (`viewer`)
+und **Bearbeiten** (`editor`) zur Verfügung. Die Kontenliste wird mit dem
+persönlichen Ziel-Key (`user.read`) gelesen, niemals mit einem zusätzlichen
+Quell-Key. Vorschau und Bestätigung zeigen die ausgewählten Mitglieder und Rechte.
+Immich legt diese direkt mit dem Album an (`album.create`); es entsteht kein
+öffentlicher Link. Mitglieder können das Album schon während des Befüllens sehen.
+Der Mapper prüft die bestätigten Rechte beim Anlegen und anschließend erneut;
+bei Teilfehlern bleibt der Vorgang gesperrt und wird nicht automatisch wiederholt.
+Die Freigabeauswahl wird nicht in Profilen gespeichert. Für geteilte Alben ist
+**Auswahl für später merken** deaktiviert; spätere Ergänzungen und Freigabeänderungen
+erfolgen direkt in Immich. Bestehende Alben oder ihre Mitgliedsrechte werden durch
+diese Funktion nicht geändert.
 Der Albumname entspricht dem Ordnernamen. Ohne weitere Auswahl werden nur
 direkt darin liegende Fotos/Videos verwendet; **Unterordner einbeziehen**
 fasst optional auch alle Unterordner in demselben Album zusammen. Diese Option

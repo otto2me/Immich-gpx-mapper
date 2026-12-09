@@ -947,8 +947,11 @@ export type OrganizationCreatorProfile = {
 };
 export type CreatorConnection = { id: string; label: string; ownerId: string };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
+export type FolderAlbumMember = { userId: string; role: "viewer" | "editor" };
+export type FolderAlbumUser = { id: string; name: string };
 export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[];
-  assetCount?: number; includeSubfolders?: boolean; albumId?: string; addCount?: number; existingCount?: number };
+  assetCount?: number; includeSubfolders?: boolean; albumId?: string; addCount?: number; existingCount?: number;
+  albumUsers?: Array<FolderAlbumMember & { name: string }> };
 export type NativeCreatorRecovery = {
   operationId: string; albumNames: string[]; stepCount: number; unconfirmedStepCount: number;
   canCloseWithoutChanges: boolean; canCheckMissingAlbum: boolean;
@@ -1014,7 +1017,17 @@ export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview 
       !Number.isSafeInteger(value.existingCount) || value.existingCount < 0 || value.existingCount + value.addCount > 100000)) {
     throw new Error("Ungültige Album-Aktualisierungsvorschau");
   }
+  if ("albumUsers" in value && (updating || typeof value.assetCount !== "number" ||
+      !Array.isArray(value.albumUsers) || !value.albumUsers.length || value.albumUsers.length > 1000 ||
+      !value.albumUsers.every((member: unknown) => isRecord(member) && isUuid(member.userId) &&
+        (member.role === "viewer" || member.role === "editor") &&
+        typeof member.name === "string" && member.name.trim().length > 0 && member.name.length <= 255 &&
+        !/[\u0000-\u001f\u007f]/.test(member.name)) ||
+      new Set(value.albumUsers.map((member: FolderAlbumMember) => member.userId)).size !== value.albumUsers.length)) {
+    throw new Error("Ungültige Mitgliederauswahl der Albumvorschau");
+  }
   return { previewId: value.previewId, albums: value.albums, missingWritePermissions: value.missingWritePermissions,
+    ...(Array.isArray(value.albumUsers) ? { albumUsers: value.albumUsers } : {}),
     ...(isUuid(value.albumId) && typeof value.addCount === "number" && typeof value.existingCount === "number"
       ? { albumId: value.albumId, addCount: value.addCount, existingCount: value.existingCount } : {}),
     ...(typeof value.assetCount === "number" && typeof value.includeSubfolders === "boolean"
@@ -1485,7 +1498,7 @@ export const api = {
           ...(includeSubfolders === undefined ? {} : { includeSubfolders }) })
       })
     );
-    if (preview.includeSubfolders !== includeSubfolders) {
+    if (preview.includeSubfolders !== includeSubfolders || preview.albumUsers?.length) {
       throw new Error("Albumvorschau entspricht nicht dem angeforderten Ordnerumfang");
     }
     return preview;
@@ -1508,12 +1521,28 @@ export const api = {
     }
     return result.albums;
   },
-  folderAlbumPreview: async (profile: OrganizationCreatorProfile) => {
+  folderAlbumUsers: async (): Promise<FolderAlbumUser[]> => {
+    const result = await request<unknown>("/api/admin/album-organization/folder-album-users");
+    if (!isRecord(result) || !Array.isArray(result.users) || !result.users.every((user: unknown) =>
+      isRecord(user) && isUuid(user.id) && typeof user.name === "string" &&
+        user.name.trim().length > 0 && user.name.length <= 255 && !/[\u0000-\u001f\u007f]/.test(user.name)) ||
+      new Set(result.users.map((user: FolderAlbumUser) => user.id)).size !== result.users.length) {
+      throw new Error("Ungültige Immich-Mitgliederliste");
+    }
+    return result.users;
+  },
+  folderAlbumPreview: async (profile: OrganizationCreatorProfile, albumUsers: FolderAlbumMember[] = []) => {
     const preview = parseNativeCreatorPreview(await request<unknown>("/api/admin/album-organization/creator-native-preview", {
-      method: "POST", body: JSON.stringify({ profile, includeSubfolders: profile.folderAlbum?.includeSubfolders ?? false })
+      method: "POST", body: JSON.stringify({ profile, includeSubfolders: profile.folderAlbum?.includeSubfolders ?? false,
+        ...(albumUsers.length ? { albumUsers } : {}) })
     }));
+    const members = (users: FolderAlbumMember[]) => users.map(({ userId, role }) => ({ userId, role }))
+      .sort((a, b) => a.userId.localeCompare(b.userId));
     if (preview.includeSubfolders !== (profile.folderAlbum?.includeSubfolders ?? false) ||
-        preview.albumId !== profile.folderAlbum?.albumId) throw new Error("Albumvorschau entspricht nicht der Auswahl");
+        preview.albumId !== profile.folderAlbum?.albumId ||
+        JSON.stringify(members(preview.albumUsers ?? [])) !== JSON.stringify(members(albumUsers))) {
+      throw new Error("Albumvorschau entspricht nicht der Auswahl");
+    }
     return preview;
   },
   folderAlbumRun: async (previewId: string) => {

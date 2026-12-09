@@ -10,7 +10,9 @@ import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths
 export type FolderAlbumPlan = {
   name: string; ownerId: string; includeSubfolders: boolean; assetIds: string[];
   albumId?: string; existingAssetIds: string[];
+  albumUsers?: Array<FolderAlbumMember & { name: string }>;
 };
+export type FolderAlbumMember = { userId: string; role: "viewer" | "editor" };
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 function fail(message: string, statusCode = 409): never {
@@ -24,6 +26,30 @@ async function read(config: AppConfig, key: string, path: string, signal: AbortS
   });
   return response.json();
 }
+export function parseFolderAlbumMembers(value: unknown): FolderAlbumMember[] {
+  if (!Array.isArray(value) || value.length > 1000) fail("Ungültige Albummitglieder", 400);
+  const ids = new Set<string>();
+  return value.map((member: unknown): FolderAlbumMember => {
+    if (!record(member) || Object.keys(member).length !== 2 || !isOrganizationUuid(member.userId) ||
+        ids.has(member.userId) || !(member.role === "viewer" || member.role === "editor")) {
+      fail("Albummitglieder benötigen eindeutige Konto-IDs und die Rolle viewer oder editor", 400);
+    }
+    ids.add(member.userId);
+    return { userId: member.userId, role: member.role };
+  }).sort((a, b) => a.userId.localeCompare(b.userId));
+}
+export async function collectFolderAlbumUsers(config: AppConfig, key: string, signal: AbortSignal) {
+  const owner = await read(config, key, "users/me", signal), users = await read(config, key, "users", signal);
+  if (!record(owner) || !isOrganizationUuid(owner.id) || !Array.isArray(users) ||
+      !users.every((user: unknown) => record(user) && isOrganizationUuid(user.id) &&
+        typeof user.name === "string" && user.name.trim().length > 0 && user.name.length <= 255 &&
+        !/[\u0000-\u001f\u007f]/.test(user.name)) ||
+      new Set(users.map((user: { id: string }) => user.id)).size !== users.length) {
+    fail("Immich-Mitglieder konnten nicht vollständig geprüft werden", 502);
+  }
+  return users.filter((user: { id: string }) => user.id !== owner.id)
+    .map((user: { id: string; name: string }) => ({ id: user.id, name: user.name }));
+}
 export async function verifyFolderAlbumName(config: AppConfig, key: string, name: string, signal: AbortSignal): Promise<void> {
   const albums = await read(config, key, "albums", signal);
   if (!Array.isArray(albums) || !albums.every((item: unknown) =>
@@ -36,8 +62,10 @@ export async function verifyFolderAlbumName(config: AppConfig, key: string, name
 }
 export async function collectFolderAlbumPlan(
   config: AppConfig, key: string, root: NativeCreatorRoot, includeSubfolders: boolean, signal: AbortSignal,
-  albumId?: string, sourceKey = key
+  albumId?: string, sourceKey = key, selectedMembers: FolderAlbumMember[] = []
 ): Promise<FolderAlbumPlan> {
+  const members = parseFolderAlbumMembers(selectedMembers);
+  if (albumId && members.length) fail("Mitgliederauswahl ist nur beim Anlegen neuer Alben möglich", 400);
   const name = posix.basename(root.path);
   if (!name.trim() || name !== name.trim() || name.length > 255 || /[\u0000-\u001f\u007f]/.test(name)) {
     fail("Der Ordnername kann nicht als Albumname verwendet werden", 422);
@@ -46,6 +74,15 @@ export async function collectFolderAlbumPlan(
   const owner = await read(config, key, "users/me", signal);
   if (!record(owner) || !isOrganizationUuid(owner.id)) fail("Immich-Zielkonto konnte nicht geprüft werden", 502);
   const ownerId = owner.id;
+  let albumUsers: FolderAlbumPlan["albumUsers"];
+  if (members.length) {
+    const users = await collectFolderAlbumUsers(config, key, signal);
+    albumUsers = members.map((member) => {
+      const user = users.find((user) => user.id === member.userId);
+      if (!user) fail("Ausgewähltes Immich-Mitglied ist nicht mehr verfügbar; erneut auswählen", 409);
+      return { ...member, name: user.name };
+    });
+  }
   for await (const asset of searchCreatorFolderAssets(config, sourceKey, root, signal, includeSubfolders)) {
     if (!(asset.type === "IMAGE" || asset.type === "VIDEO") || typeof asset.isTrashed !== "boolean" ||
         typeof asset.isOffline !== "boolean" || !(asset.livePhotoVideoId === null || isOrganizationUuid(asset.livePhotoVideoId))) {
@@ -68,7 +105,7 @@ export async function collectFolderAlbumPlan(
     return { name: album.albumName, ownerId, includeSubfolders, assetIds, albumId, existingAssetIds };
   }
   await verifyFolderAlbumName(config, key, name, signal);
-  return { name, ownerId, includeSubfolders, assetIds, existingAssetIds: [] };
+  return { name, ownerId, includeSubfolders, assetIds, existingAssetIds: [], ...(albumUsers ? { albumUsers } : {}) };
 }
 async function verifyFolderAlbumAssets(
   config: AppConfig, key: string, root: NativeCreatorRoot, ids: string[], includeSubfolders: boolean, signal: AbortSignal
@@ -124,19 +161,32 @@ export async function runFolderAlbum(
     });
     return { step, data: await response.json() };
   };
-  const privateAlbum = (album: unknown, id?: string): album is Record<string, unknown> & { id: string } =>
-    privateOwnedAlbum(album, plan.ownerId, id) && album.albumName === plan.name;
+  const matchesAlbum = (album: unknown, id?: string): album is Record<string, unknown> & { id: string } => {
+    if (!plan.albumUsers?.length) return privateOwnedAlbum(album, plan.ownerId, id) && album.albumName === plan.name;
+    if (!record(album) || !isOrganizationUuid(album.id) || id !== undefined && album.id !== id ||
+        !organizationAlbumOwnedBy(album, plan.ownerId) || album.albumName !== plan.name ||
+        album.shared !== true || album.hasSharedLink !== false || !Array.isArray(album.albumUsers)) return false;
+    const expected = new Map<string, string>([[plan.ownerId, "owner"],
+      ...plan.albumUsers.map((member): [string, string] => [member.userId, member.role])]);
+    return album.albumUsers.length === expected.size && album.albumUsers.every((member: unknown) => {
+      if (!record(member) || !record(member.user) || typeof member.user.id !== "string" ||
+          expected.get(member.user.id) !== member.role) return false;
+      expected.delete(member.user.id);
+      return true;
+    }) && expected.size === 0;
+  };
   gate();
   let albumId = plan.albumId;
   if (albumId) {
-    if (!privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId) ||
+    if (!matchesAlbum(await read(config, key, `albums/${albumId}`, signal), albumId) ||
         JSON.stringify(await readAlbumMembers(config, key, albumId, signal)) !== JSON.stringify(plan.existingAssetIds)) {
       fail("Zielalbum wurde seit der Vorschau geändert; erneut prüfen");
     }
   } else {
     await verifyFolderAlbumName(config, key, plan.name, signal);
-    const created = await mutate("POST", "albums", { albumName: plan.name });
-    if (!privateAlbum(created.data)) fail("Immich hat kein passendes privates Album bestätigt", 502);
+    const created = await mutate("POST", "albums", { albumName: plan.name,
+      ...(plan.albumUsers?.length ? { albumUsers: plan.albumUsers.map(({ userId, role }) => ({ userId, role })) } : {}) });
+    if (!matchesAlbum(created.data)) fail("Immich hat Album, Eigentümer oder ausgewählte Mitgliedsrechte nicht bestätigt", 502);
     albumId = created.data.id;
     operations.confirmNativeCreatorStep(operationId, created.step, { albumId });
   }
@@ -145,8 +195,8 @@ export async function runFolderAlbum(
   for (let offset = 0; offset < additions.length; offset += 100) {
     const ids = additions.slice(offset, offset + 100);
     await verifyFolderAlbumAssets(config, key, root, ids, plan.includeSubfolders, signal);
-    if (!privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
-      fail("Zielalbum wurde geändert oder freigegeben; Ergebnis prüfen");
+    if (!matchesAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
+      fail("Zielalbum oder Mitgliedsrechte wurden geändert; Ergebnis prüfen");
     }
     const added = await mutate("PUT", `albums/${albumId}/assets`, { ids });
     if (!Array.isArray(added.data) || added.data.length !== ids.length ||
@@ -160,8 +210,8 @@ export async function runFolderAlbum(
   const members = new Set(await readAlbumMembers(config, key, albumId, signal));
   const expected = new Set([...plan.existingAssetIds, ...plan.assetIds]);
   if ((!plan.albumId && members.size !== expected.size) || [...expected].some((id) => !members.has(id)) ||
-      !privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
-    fail("Privates Album oder Bildzuordnungen stimmen nicht mit der Vorschau überein");
+      !matchesAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
+    fail("Album, Mitgliedsrechte oder Bildzuordnungen stimmen nicht mit der Vorschau überein");
   }
   gate();
   return albumId;

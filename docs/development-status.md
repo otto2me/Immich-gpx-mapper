@@ -54,7 +54,7 @@ Der Live-Aufruf wurde isoliert gegen eine synthetische Immich-API getestet,
 nicht gegen einen produktiven Immich-Bestand.
 
 Die Oberfläche bietet zusätzlich standardmäßig „Gewählten Ordner als ein
-privates Album erstellen“: direkt enthaltene Fotos/Videos, optional alle
+Album erstellen“: direkt enthaltene Fotos/Videos, optional alle
 Unterordner zusammen in demselben Album. Dieser einfache Modus verwendet die
 Immich-API, eine Asset-ID-gebundene Vorschau und journalisierte, nachgeprüfte
 Zuordnungen. Er erzeugt keine öffentlichen Freigaben. Der Original-Creator
@@ -80,13 +80,23 @@ speichern, auswählen und entfernen. Sie gelten nur für das jeweilige Mapper-Ko
 und den einfachen Modus mit Immich 3.4.2. Das Ziel bleibt das Konto des
 bisherigen persönlichen Keys; vor jedem Start wird dessen Zugriff auf sämtliche
 Quellbilder geprüft. Ohne passende Freigaben kein Lauf. Es werden weder
-zusätzliche Freigaben angelegt noch Bilder kopiert oder Eigentümer gewechselt.
+automatische Quellfreigaben angelegt noch Bilder kopiert oder Eigentümer gewechselt.
 Gemerkte Auswahlen speichern die Verbindungs-ID, niemals den Key.
 Schlüsseltrennung, Entzug vor Start, Legacy-Profile und Backup/Restore der
 zusätzlichen Verbindungen werden gezielt getestet; GPX-Mapping bleibt unverändert.
 Der nur für Immich-Administratoren lesbare Bibliothekskatalog wird mit dem
 persönlichen Key gelesen und auf den bestätigten Eigentümer des Quell-Keys
 begrenzt; zusätzliche Quellkonten benötigen keine Administratorrechte.
+
+Beim Anlegen eines neuen Einzelordner-Albums lassen sich jetzt Immich-Mitglieder
+mit je `viewer` oder `editor` ausdrücklich auswählen. Ohne Auswahl bleibt das
+Album privat. Kontenliste, Anlage und alle Mutationen verwenden den persönlichen
+Ziel-Key. Vorschau und Bestätigung binden die gewählten IDs und Rollen; Konten
+werden vor Start erneut geprüft. Die Mitglieder werden direkt mit dem Album
+angelegt, ohne öffentlichen Link; sämtliche bestätigten Mitgliedsrechte werden
+vor/nach Bildzuordnungen nachgelesen. Fehler bleiben journalisierte Recovery-Fälle.
+Bestehende Alben und Freigaben werden nicht verändert. Geteilte Alben werden
+hier nicht als Updateziele unterstützt; ihre Freigabeauswahl wird nicht gemerkt.
 
 Für fehlgeschlagene native Creator-Läufe gibt es jetzt eine lesende
 Journaldiagnose und eine ausdrücklich bestätigte Freigabe ausschließlich
