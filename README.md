@@ -490,7 +490,7 @@ Für zusätzliche Ordnerzugänge auf **demselben Immich-Server** unter
 hinterlegen und im Explorer den gewünschten **Quellzugang** auswählen.
 Diese Erweiterung unterstützt ausschließlich Immich **3.4.2**, da sich die
 kontoübergreifenden Freigaberechte von 3.3.5 unterscheiden.
-Die Keys benötigen `user.read`, `library.read` und `asset.read`, werden pro
+Die zusätzlichen Keys benötigen `user.read` und `asset.read`, werden pro
 Mapper-Konto verschlüsselt gespeichert und niemals zurückgeliefert oder im
 Profil-JSON exportiert. Sie sind einschließlich Kontozuordnung Bestandteil
 der verschlüsselten Mapper-Sicherung. Der Quellzugang wird optional mit der
@@ -502,6 +502,11 @@ Das Zielkonto muss selbst auf jedes gewählte Bild zugreifen dürfen, etwa
 über eine Partner- oder Albumfreigabe. Ein zusätzlicher Key allein erteilt
 dem Zielkonto keine Rechte. Vor Albumanlage und vor einem späteren Start
 wird dieser Zugriff geprüft; fehlende Rechte blockieren ohne Albumanlage.
+Immich beschränkt den Bibliothekskatalog auf Administratoren: Der bisherige
+persönliche Key benötigt deshalb ein Immich-Administratorkonto mit
+`library.read`. Nur der Katalog wird damit gelesen und strikt auf den durch
+den Quell-Key bestätigten Eigentümer begrenzt. Das zusätzliche Quellkonto
+selbst benötigt keine Administratorrolle und keine Schreibrechte.
 Es gibt keine automatische Freigabe, Datei-/Eigentumsübertragung oder
 Zusammenführung von Konten. GPX-Mapping und Original-Creator verwenden
 weiterhin ausschließlich den bisherigen persönlichen Key.

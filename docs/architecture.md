@@ -660,9 +660,14 @@ einem unzulässigen Write.
 benannte Verbindungen mit AES-verschlüsseltem, an User und Verbindungs-ID
 gebundenem Schema-1-Payload. Die Admin-Routen `GET/POST .../creator-connections`
 und `DELETE .../creator-connections/:id` liefern keine Keys zurück.
-Quell-Key-Rechte sind `user.read`, `library.read`, `asset.read`.
-Ordnerbrowser und Profilspeicherung prüfen Roots mit dem ausdrücklich
-gewählten Quell-Key; keine automatische Verbindungssuche oder Zusammenführung.
+Quell-Key-Rechte sind `user.read` und `asset.read`.
+Ordnerbrowser und Profilspeicherung prüfen die Identität mit dem ausdrücklich
+gewählten Quell-Key. Immich 3.4.2 beschränkt `GET /libraries` auf Administratoren;
+der Katalog wird deshalb immer mit dem persönlichen Key samt `library.read`
+gelesen und auf den bestätigten Quelleigentümer begrenzt. Der Quell-Key
+benötigt keine Administratorrolle. Es gibt keinen automatischen Key-Fallback,
+keine Verbindungssuche oder Zusammenführung. Bei Leseanfragen werden beide
+Credentials nach den Netzwerkaufrufen erneut geprüft.
 Die Vorschau bindet beide Keyhashes und die aufgelösten Quellroots.
 Zielkonto und Zielalbum werden ausschließlich mit dem persönlichen Key geprüft;
 die Quell- und Zieleigentümer sind getrennt. Bei zusätzlicher Quelle prüft der

@@ -432,7 +432,9 @@
       <p>Zusätzliche Keys öffnen mit Immich 3.4.2 Bibliotheken anderer Konten auf demselben Immich-Server.
         Sie werden verschlüsselt und nur für deine Ordner-Alben gespeichert.
         Ziel bleibt dein persönliches Immich-Konto. Dieses benötigt selbst Zugriff auf die Bilder,
-        etwa über eine Partner- oder Albumfreigabe. Quell-Keys benötigen user.read, library.read und asset.read.</p>
+        etwa über eine Partner- oder Albumfreigabe. Quell-Keys benötigen user.read und asset.read.
+        Der persönliche Key muss den Bibliothekskatalog als Immich-Administrator mit library.read lesen dürfen;
+        das zusätzliche Quellkonto benötigt keine Administratorrolle.</p>
       <form onsubmit={(event) => { event.preventDefault(); void addConnection(); }}>
         <fieldset disabled={busy}>
           <legend>Quellzugang hinzufügen</legend>

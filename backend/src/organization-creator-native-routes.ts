@@ -52,8 +52,8 @@ async function checkCreatorImmich(
   }
   const permissions: string[] = info.permissions;
   const missing = (required: string[]) => permissions.includes("all") ? [] : required.filter((permission) => !permissions.includes(permission));
-  if (missing(["asset.read", "album.read", ...(!externalSource ? ["library.read"] : []), "user.read"]).length) {
-    fail("Immich-Ziel-Key benötigt asset.read, album.read, user.read und bei eigenen Quellordnern library.read", 403);
+  if (missing(["asset.read", "album.read", "library.read", "user.read"]).length) {
+    fail("Immich-Ziel-Key benötigt asset.read, album.read, library.read und user.read", 403);
   }
   return missing(singleAlbum ? [...(updating ? [] : ["album.create"]), "albumAsset.create", "asset.share"] : ["album.create", "album.update", "albumAsset.create"]);
 }
@@ -63,14 +63,14 @@ async function checkSourcePermissions(config: AppConfig, key: string, signal: Ab
     fail("Quell-Key konnte nicht geprüft werden", 502);
   }
   const permissions: string[] = info.permissions;
-  if (!permissions.includes("all") && ["asset.read", "library.read", "user.read"].some((item) => !permissions.includes(item))) {
-    fail("Quell-Key benötigt asset.read, library.read und user.read", 403);
+  if (!permissions.includes("all") && ["asset.read", "user.read"].some((item) => !permissions.includes(item))) {
+    fail("Quell-Key benötigt asset.read und user.read", 403);
   }
 }
 async function resolveCreatorRoots(
-  config: AppConfig, key: string, selections: OrganizationCreatorProfile["roots"], signal: AbortSignal
+  config: AppConfig, key: string, selections: OrganizationCreatorProfile["roots"], signal: AbortSignal, catalogKey = key
 ): Promise<NativeCreatorRoot[]> {
-  const libraries = await collectCreatorLibraryRoots(config, key, signal);
+  const libraries = await collectCreatorLibraryRoots(config, key, signal, catalogKey);
   return selections.map((root) => {
     const library = libraries.find((item) => item.id === root.rootId);
     if (library) return { path: [library.path, ...root.segments].join("/"), libraryId: library.libraryId, ownerId: library.ownerId };
@@ -228,7 +228,7 @@ export function registerNativeCreatorRoutes(
     try {
       const { roots, preview, missing, folderAlbum } = await withOrganizationReadDeadline(async (signal) => {
         const [roots, missing] = await Promise.all([
-          resolveCreatorRoots(config, sourceKey, profile.roots, signal),
+          resolveCreatorRoots(config, sourceKey, profile.roots, signal, key),
           checkCreatorImmich(config, key, signal, includeSubfolders !== undefined, !!profile.folderAlbum?.albumId, !!sourceId),
           sourceId ? checkSourcePermissions(config, sourceKey, signal) : Promise.resolve()
         ]);
@@ -287,7 +287,7 @@ export function registerNativeCreatorRoutes(
     if (cached.folderAlbum?.albumId && cached.folderAlbum.assetIds.every((id) => existing.has(id))) fail("Keine neuen Bilder zum Ergänzen");
     await withOrganizationReadDeadline(async (signal) => {
       const [roots, missing] = await Promise.all([
-        resolveCreatorRoots(config, sourceKey, profile.roots, signal),
+        resolveCreatorRoots(config, sourceKey, profile.roots, signal, key),
         checkCreatorImmich(config, key, signal, !!cached.folderAlbum, !!cached.folderAlbum?.albumId, !!sourceId),
         sourceId ? checkSourcePermissions(config, sourceKey, signal) : Promise.resolve()
       ]);

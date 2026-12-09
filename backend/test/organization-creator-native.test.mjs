@@ -58,9 +58,12 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
     if (path === "/api/server/version") result = options.version ?? (options.sourceOwnerId
       ? { major: 3, minor: 4, patch: 2, prerelease: null } : { major: 3, minor: 3, patch: 5, prerelease: null });
     else if (path === "/api/users/me") result = { id: source ? options.sourceOwnerId : options.ownerId ?? owner };
-    else if (path === "/api/libraries") result = [{ id: library, ownerId: options.sourceOwnerId ?? owner, importPaths: ["/photos"] }];
+    else if (path === "/api/libraries") {
+      if (source || options.denyCatalog) { res.writeHead(403); res.end(JSON.stringify({ message: "Admin required" })); return; }
+      result = [{ id: library, ownerId: options.sourceOwnerId ?? owner, importPaths: ["/photos"] }];
+    }
     else if (path === "/api/api-keys/me") result = { permissions: source
-      ? options.sourcePermissions ?? ["asset.read", "library.read", "user.read"] : options.permissions ?? ["all"] };
+      ? options.sourcePermissions ?? ["asset.read", "user.read"] : options.permissions ?? ["all"] };
     else if (path === "/api/search/metadata") {
       const byAlbum = data?.albumIds || data?.filter?.albumIds;
       let items = byAlbum ? assets.filter((item) => members.has(item.id)) : assets;
@@ -206,6 +209,7 @@ test("additional read-only sources create and update private albums using only t
     assert.ok(writes.length > 0);
     assert.ok(writes.every((call) => !call.source));
     assert.ok(calls.some((call) => call.source && call.path === "/api/search/metadata"));
+    assert.ok(calls.filter((call) => call.path === "/api/libraries").every((call) => !call.source));
     assert.equal(calls.filter((call) => call.path === "/api/albums" && call.method === "POST").length, 1);
   }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner, version: { major: 3, minor: 4, patch: 2 } });
 });
@@ -232,7 +236,22 @@ test("additional sources require verified 3.4.2 cross-account semantics and cann
     assert.equal(operations.unresolved(), null);
     assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
   }, [{ ...makeAsset(), ownerId: sourceOwner }],
-  { sourceOwnerId: sourceOwner, sourcePermissions: ["all"], permissions: ["asset.read", "album.read", "user.read"] });
+  { sourceOwnerId: sourceOwner, sourcePermissions: ["all"], permissions: ["asset.read", "album.read", "library.read", "user.read"] });
+});
+
+test("source library discovery explicitly requires the primary administrator catalog without elevating the source account", async () => {
+  await folderApiFixture(async ({ app, headers, input, operations, calls }) => {
+    const sourceConnectionId = await addSource(app, headers);
+    const rootsResponse = await app.inject({ url: `/api/admin/album-organization/creator-roots?sourceConnectionId=${sourceConnectionId}`, headers });
+    assert.equal(rootsResponse.statusCode, 403, rootsResponse.body);
+    assert.match(rootsResponse.json().message, /persönlichen Key eines Immich-Administrators/);
+    const preview = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false, sourceConnectionId } }, includeSubfolders: false } });
+    assert.equal(preview.statusCode, 403, preview.body);
+    assert.equal(operations.unresolved(), null);
+    assert.ok(calls.filter((call) => call.path === "/api/libraries").every((call) => !call.source));
+    assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner, denyCatalog: true });
 });
 
 test("missing target access and access revoked after preview stop before reservation or album creation", async () => {

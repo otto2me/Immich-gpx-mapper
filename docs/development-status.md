@@ -84,6 +84,9 @@ zusätzliche Freigaben angelegt noch Bilder kopiert oder Eigentümer gewechselt.
 Gemerkte Auswahlen speichern die Verbindungs-ID, niemals den Key.
 Schlüsseltrennung, Entzug vor Start, Legacy-Profile und Backup/Restore der
 zusätzlichen Verbindungen werden gezielt getestet; GPX-Mapping bleibt unverändert.
+Der nur für Immich-Administratoren lesbare Bibliothekskatalog wird mit dem
+persönlichen Key gelesen und auf den bestätigten Eigentümer des Quell-Keys
+begrenzt; zusätzliche Quellkonten benötigen keine Administratorrechte.
 
 Für fehlgeschlagene native Creator-Läufe gibt es jetzt eine lesende
 Journaldiagnose und eine ausdrücklich bestätigte Freigabe ausschließlich

@@ -22,10 +22,19 @@ async function read(config: AppConfig, key: string, path: string, signal: AbortS
   catch (cause) { throw Object.assign(new Error("Ungültige Immich-Antwort für Creator-Ordner", { cause }), { statusCode: 502 }); }
 }
 
-export async function collectCreatorLibraryRoots(config: AppConfig, key: string, signal: AbortSignal): Promise<CreatorLibraryRoot[]> {
+export async function collectCreatorLibraryRoots(
+  config: AppConfig, key: string, signal: AbortSignal, catalogKey = key
+): Promise<CreatorLibraryRoot[]> {
   const user = await read(config, key, "users/me", signal);
   if (!record(user) || !isOrganizationUuid(user.id)) fail("Ungültige persönliche Immich-Identität");
-  const libraries = await read(config, key, "libraries", signal);
+  let libraries: unknown;
+  try { libraries = await read(config, catalogKey, "libraries", signal); }
+  catch (error) {
+    if (record(error) && [401, 403].includes(Number(error.upstreamStatus))) {
+      fail("Der Bibliothekskatalog benötigt den persönlichen Key eines Immich-Administrators mit library.read", 403);
+    }
+    throw error;
+  }
   if (!Array.isArray(libraries) || libraries.length > 1000) fail("Ungültige Immich-Bibliotheksliste");
   const roots: CreatorLibraryRoot[] = [];
   const ids = new Set<string>();

@@ -143,12 +143,14 @@ export function registerAlbumOrganizationRoutes(
         profile.roots.some((root) => !roots.some((allowed) => allowed.id === root.rootId)))) {
       const connectionIds = [...new Set(profiles.map((profile) => profile.folderAlbum?.sourceConnectionId))];
       const keys = connectionIds.map((id) => ({ id, key: creatorSourceKey(database, encryptionKey, user.id, id) }));
-      if (keys.some((item) => !item.key)) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+      const catalogKey = getImmichApiKey(database, user.id, encryptionKey);
+      if (!catalogKey || keys.some((item) => !item.key)) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
       const sources = await withOrganizationReadDeadline((signal) => Promise.all(keys.map(async ({ id, key }) =>
-        ({ id, libraries: await collectCreatorLibraryRoots(config, key, signal) }))));
+        ({ id, libraries: await collectCreatorLibraryRoots(config, key, signal, catalogKey) }))));
       const denied = requireAdmin(database, request, reply);
       if (denied) return denied;
-      if (keys.some(({ id, key }) => creatorSourceKey(database, encryptionKey, user.id, id) !== key) ||
+      if (getImmichApiKey(database, user.id, encryptionKey) !== catalogKey ||
+          keys.some(({ id, key }) => creatorSourceKey(database, encryptionKey, user.id, id) !== key) ||
           getSession(request)?.id !== user.id || operations.unresolved()) {
         return reply.code(409).send({ message: "Voraussetzungen wurden geändert; erneut prüfen" });
       }
@@ -171,14 +173,17 @@ export function registerAlbumOrganizationRoutes(
     if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
     const sourceId = request.query.sourceConnectionId;
     const apiKey = creatorSourceKey(database, encryptionKey, user.id, sourceId);
+    const catalogKey = getImmichApiKey(database, user.id, encryptionKey);
     if (!apiKey) {
       if (config.organizationRoots.length) return { roots: config.organizationRoots.map(({ id, label }) => ({ id, label })) };
       return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
     }
-    const libraries = await withOrganizationReadDeadline((signal) => collectCreatorLibraryRoots(config, apiKey, signal));
+    if (!catalogKey) return reply.code(503).send({ message: "Persönlicher Immich-Key für den Bibliothekskatalog fehlt" });
+    const libraries = await withOrganizationReadDeadline((signal) => collectCreatorLibraryRoots(config, apiKey, signal, catalogKey));
     const denied = requireAdmin(database, request, reply);
     if (denied) return denied;
-    if (creatorSourceKey(database, encryptionKey, user.id, sourceId) !== apiKey || getSession(request)?.id !== user.id) {
+    if (creatorSourceKey(database, encryptionKey, user.id, sourceId) !== apiKey ||
+        getImmichApiKey(database, user.id, encryptionKey) !== catalogKey || getSession(request)?.id !== user.id) {
       return reply.code(409).send({ message: "Voraussetzungen wurden geändert; erneut prüfen" });
     }
     const roots = [...(sourceId ? [] : config.organizationRoots.map(({ id, label }) => ({ id, label }))),
@@ -201,15 +206,18 @@ export function registerAlbumOrganizationRoutes(
     }
     const apiKey = creatorSourceKey(database, encryptionKey, user.id, sourceId);
     if (!apiKey) return reply.code(503).send({ message: "Persönlicher Immich-API-Key ist nicht konfiguriert" });
+    const catalogKey = getImmichApiKey(database, user.id, encryptionKey);
+    if (!catalogKey) return reply.code(503).send({ message: "Persönlicher Immich-Key für den Bibliothekskatalog fehlt" });
     const result = await withOrganizationReadDeadline(async (signal) => {
-      const roots = await collectCreatorLibraryRoots(config, apiKey, signal);
+      const roots = await collectCreatorLibraryRoots(config, apiKey, signal, catalogKey);
       const root = roots.find((item) => item.id === request.query.rootId);
       if (!root) throw Object.assign(new Error("Immich-Bibliothekspfad nicht gefunden"), { statusCode: 404 });
       return listCreatorLibraryFolders(config, apiKey, root, segments, signal);
     });
     const denied = requireAdmin(database, request, reply);
     if (denied) return denied;
-    if (creatorSourceKey(database, encryptionKey, user.id, sourceId) !== apiKey || getSession(request)?.id !== user.id) {
+    if (creatorSourceKey(database, encryptionKey, user.id, sourceId) !== apiKey ||
+        getImmichApiKey(database, user.id, encryptionKey) !== catalogKey || getSession(request)?.id !== user.id) {
       return reply.code(409).send({ message: "Voraussetzungen wurden geändert; erneut prüfen" });
     }
     return result;
