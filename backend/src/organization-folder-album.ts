@@ -7,7 +7,10 @@ import type { NativeCreatorRoot } from "./organization-creator-native.js";
 import type { OrganizationOperations } from "./organization-operations.js";
 import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 
-export type FolderAlbumPlan = { name: string; includeSubfolders: boolean; assetIds: string[] };
+export type FolderAlbumPlan = {
+  name: string; includeSubfolders: boolean; assetIds: string[];
+  albumId?: string; existingAssetIds: string[];
+};
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 function fail(message: string, statusCode = 409): never {
@@ -32,7 +35,7 @@ export async function verifyFolderAlbumName(config: AppConfig, key: string, name
   }
 }
 export async function collectFolderAlbumPlan(
-  config: AppConfig, key: string, root: NativeCreatorRoot, includeSubfolders: boolean, signal: AbortSignal
+  config: AppConfig, key: string, root: NativeCreatorRoot, includeSubfolders: boolean, signal: AbortSignal, albumId?: string
 ): Promise<FolderAlbumPlan> {
   const name = posix.basename(root.path);
   if (!name.trim() || name !== name.trim() || name.length > 255 || /[\u0000-\u001f\u007f]/.test(name)) {
@@ -48,13 +51,41 @@ export async function collectFolderAlbumPlan(
     ids.add(asset.id);
     if (asset.livePhotoVideoId) companions.add(asset.livePhotoVideoId);
   }
+  const assetIds = [...ids].filter((id) => !companions.has(id)).sort();
+  if (albumId !== undefined) {
+    if (!isOrganizationUuid(albumId)) fail("Ungültiges Zielalbum", 400);
+    const album = await read(config, key, `albums/${albumId}`, signal);
+    if (!privateOwnedAlbum(album, root.ownerId, albumId) || typeof album.albumName !== "string" || !album.albumName.trim()) {
+      fail("Zielalbum ist nicht dein eigenes privates Album");
+    }
+    const existingAssetIds = await readAlbumMembers(config, key, albumId, signal);
+    if (new Set([...existingAssetIds, ...assetIds]).size > 100_000) fail("Zielalbum würde die Prüfgrenze von 100000 Assets überschreiten", 422);
+    return { name: album.albumName, includeSubfolders, assetIds, albumId, existingAssetIds };
+  }
   await verifyFolderAlbumName(config, key, name, signal);
-  return { name, includeSubfolders, assetIds: [...ids].filter((id) => !companions.has(id)).sort() };
+  return { name, includeSubfolders, assetIds, existingAssetIds: [] };
+}
+function privateOwnedAlbum(album: unknown, ownerId: string, id?: string): album is Record<string, unknown> & { id: string } {
+  return record(album) && isOrganizationUuid(album.id) && (id === undefined || album.id === id) &&
+    organizationAlbumOwnedBy(album, ownerId) && album.shared === false && album.hasSharedLink === false;
+}
+export async function collectFolderAlbumTargets(config: AppConfig, key: string, signal: AbortSignal) {
+  const owner = await read(config, key, "users/me", signal), albums = await read(config, key, "albums", signal);
+  if (!record(owner) || !isOrganizationUuid(owner.id) || !Array.isArray(albums) ||
+      !albums.every((album: unknown) => record(album) && isOrganizationUuid(album.id) && typeof album.albumName === "string")) {
+    fail("Immich-Zielalben konnten nicht geprüft werden", 502);
+  }
+  const ownerId = owner.id;
+  const targets: Array<{ id: string; albumName: string }> = [];
+  for (const album of albums) if (privateOwnedAlbum(album, ownerId) && typeof album.albumName === "string") {
+    targets.push({ id: album.id, albumName: album.albumName });
+  }
+  return targets;
 }
 export async function runFolderAlbum(
   config: AppConfig, key: string, root: NativeCreatorRoot, plan: FolderAlbumPlan,
   operationId: string, operations: OrganizationOperations, verify: () => void, signal: AbortSignal
-): Promise<void> {
+): Promise<string> {
   const gate = () => { signal.throwIfAborted(); verify(); };
   const mutate = async (method: string, path: string, body: unknown): Promise<{ step: string; data: unknown }> => {
     gate();
@@ -65,16 +96,25 @@ export async function runFolderAlbum(
     return { step, data: await response.json() };
   };
   const privateAlbum = (album: unknown, id?: string): album is Record<string, unknown> & { id: string } =>
-    record(album) && isOrganizationUuid(album.id) && (id === undefined || album.id === id) &&
-    organizationAlbumOwnedBy(album, root.ownerId) && album.albumName === plan.name && album.shared === false && album.hasSharedLink === false;
+    privateOwnedAlbum(album, root.ownerId, id) && album.albumName === plan.name;
   gate();
-  await verifyFolderAlbumName(config, key, plan.name, signal);
-  const created = await mutate("POST", "albums", { albumName: plan.name });
-  if (!privateAlbum(created.data)) fail("Immich hat kein passendes privates Album bestätigt", 502);
-  const albumId = created.data.id;
-  operations.confirmNativeCreatorStep(operationId, created.step, { albumId });
-  for (let offset = 0; offset < plan.assetIds.length; offset += 100) {
-    const ids = plan.assetIds.slice(offset, offset + 100);
+  let albumId = plan.albumId;
+  if (albumId) {
+    if (!privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId) ||
+        JSON.stringify(await readAlbumMembers(config, key, albumId, signal)) !== JSON.stringify(plan.existingAssetIds)) {
+      fail("Zielalbum wurde seit der Vorschau geändert; erneut prüfen");
+    }
+  } else {
+    await verifyFolderAlbumName(config, key, plan.name, signal);
+    const created = await mutate("POST", "albums", { albumName: plan.name });
+    if (!privateAlbum(created.data)) fail("Immich hat kein passendes privates Album bestätigt", 502);
+    albumId = created.data.id;
+    operations.confirmNativeCreatorStep(operationId, created.step, { albumId });
+  }
+  const existing = new Set(plan.existingAssetIds);
+  const additions = plan.assetIds.filter((id) => !existing.has(id));
+  for (let offset = 0; offset < additions.length; offset += 100) {
+    const ids = additions.slice(offset, offset + 100);
     for (let index = 0; index < ids.length; index += 10) {
       const batch = ids.slice(index, index + 10);
       const assets = await Promise.all(batch.map((id) => read(config, key, `assets/${id}`, signal)));
@@ -100,6 +140,16 @@ export async function runFolderAlbum(
     }
     operations.confirmNativeCreatorStep(operationId, added.step, added.data);
   }
+  const members = new Set(await readAlbumMembers(config, key, albumId, signal));
+  const expected = new Set([...plan.existingAssetIds, ...plan.assetIds]);
+  if ((!plan.albumId && members.size !== expected.size) || [...expected].some((id) => !members.has(id)) ||
+      !privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
+    fail("Privates Album oder Bildzuordnungen stimmen nicht mit der Vorschau überein");
+  }
+  gate();
+  return albumId;
+}
+async function readAlbumMembers(config: AppConfig, key: string, albumId: string, signal: AbortSignal): Promise<string[]> {
   const members = new Set<string>(), cursors = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
@@ -117,15 +167,11 @@ export async function runFolderAlbum(
       if (!record(asset) || !isOrganizationUuid(asset.id) || members.has(asset.id)) fail("Ungültige Albumzuordnung", 502);
       members.add(asset.id);
     }
-    if (members.size > plan.assetIds.length) fail("Album enthält unerwartete Zuordnungen");
+    if (members.size > 100_000) fail("Album überschreitet die Prüfgrenze von 100000 Assets", 422);
     if (result.assets.nextCursor === null) break;
     if (result.assets.items.length !== 1000) fail("Unvollständige Albumzuordnung", 502);
     cursor = result.assets.nextCursor;
     cursors.add(cursor);
   }
-  if (members.size !== plan.assetIds.length || plan.assetIds.some((id) => !members.has(id)) ||
-      !privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
-    fail("Privates Album oder Bildzuordnungen stimmen nicht mit der Vorschau überein");
-  }
-  gate();
+  return [...members].sort();
 }

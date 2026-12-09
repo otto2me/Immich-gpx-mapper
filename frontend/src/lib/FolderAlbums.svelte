@@ -30,6 +30,11 @@
   let includeAssigned = $state(false);
   let singleAlbum = $state(true);
   let includeSubfolders = $state(false);
+  let targetAlbumId = $state("");
+  let targets = $state<Array<{ id: string; albumName: string }>>([]);
+  let remember = $state(false);
+  let step = $state(1);
+  const steps = ["Ordner wählen", "Album und Umfang", "Änderungen prüfen", "Ausführen", "Ergebnis"];
   let transfer = $state("");
   let preview = $state<NativeCreatorPreview | null>(null);
   let previewRevision = 0;
@@ -49,6 +54,10 @@
     levels = profile?.albumLevels.join(",") ?? "-1";
     separator = profile?.albumSeparator ?? " ";
     includeAssigned = profile?.includeAssignedAssets ?? false;
+    includeSubfolders = profile?.folderAlbum?.includeSubfolders ?? false;
+    targetAlbumId = profile?.folderAlbum?.albumId ?? "";
+    remember = !!profile;
+    step = 1;
     dirty = false; error = ""; notice = ""; transfer = "";
     return true;
   }
@@ -60,9 +69,11 @@
     listing = null; browsing = false; folderError = "";
     ready = false; loading = true; error = ""; notice = "";
     try {
-      const [profiles, allowed] = await Promise.all([api.organizationCreatorProfiles(), api.organizationCreatorRoots()]);
+      const [profiles, allowed, albums] = await Promise.all([
+        api.organizationCreatorProfiles(), api.organizationCreatorRoots(), api.folderAlbumTargets()
+      ]);
       if (revision !== loadRevision) return;
-      saved = profiles; roots = allowed; dirty = false; edit(); ready = true;
+      saved = profiles; roots = allowed; targets = albums; dirty = false; edit(); ready = true;
     } catch (reason) { if (revision === loadRevision) error = message(reason); }
     finally { if (revision === loadRevision) loading = false; }
   }
@@ -128,8 +139,9 @@
     const candidate = { rootId: listing.rootId, segments: [...listing.segments] };
     if (singleAlbum) {
       selected = [candidate];
-      if (!name.trim()) name = candidate.segments.at(-1) ?? roots.find((root) => root.id === candidate.rootId)?.label.split("/").filter(Boolean).at(-1) ?? "";
-      edited(); folderError = "";
+      targetAlbumId = "";
+      if (!name.trim()) name = (candidate.segments.at(-1) ?? roots.find((root) => root.id === candidate.rootId)?.label.split("/").filter(Boolean).at(-1) ?? "").slice(0, 80);
+      edited(); folderError = ""; step = 2;
       return;
     }
     if (selected.length >= 10 || selected.some((root) => root.rootId === candidate.rootId &&
@@ -149,15 +161,17 @@
         albumLevels.some((level) => !Number.isInteger(level) || level !== -1 && (level < 1 || level > 64))) {
       throw new Error("Albumebenen: Anzahl von 1 bis 64, aufsteigender Bereich Start,Ende oder -1 allein.");
     }
-    if (!name.trim() || name.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(name)) {
+    const profileName = name.trim() || (singleAlbum ? selected[0]?.segments.at(-1)?.slice(0, 80) : "");
+    if (!profileName || profileName.length > 80 || /[\u0000-\u001f\u007f]/.test(profileName)) {
       throw new Error("Profilname: 1 bis 80 Zeichen ohne Steuerzeichen erforderlich.");
     }
     if (!selected.length) throw new Error("Mindestens einen freigegebenen Quellordner auswählen.");
     if (!separator.length || separator.length > 16 || /[\u0000-\u001f\u007f/\\]/.test(separator)) {
       throw new Error("Trennzeichen: 1 bis 16 Zeichen ohne Pfadtrenner oder Steuerzeichen erforderlich.");
     }
-    const candidate = { id: editingId || crypto.randomUUID(), name: name.trim(), roots: $state.snapshot(selected),
-      albumLevels, albumSeparator: separator, includeAssignedAssets: includeAssigned };
+    const candidate = { id: editingId || crypto.randomUUID(), name: profileName, roots: $state.snapshot(selected),
+      albumLevels, albumSeparator: separator, includeAssignedAssets: includeAssigned,
+      ...(singleAlbum ? { folderAlbum: { includeSubfolders, ...(targetAlbumId ? { albumId: targetAlbumId } : {}) } } : {}) };
     return parseOrganizationCreatorProfiles({ revision: "a".repeat(64), profiles: [candidate] }).profiles[0];
   }
   async function persist(profiles: OrganizationCreatorProfile[]) {
@@ -169,11 +183,13 @@
       const current = saved.profiles.find((item) => item.id === editingId);
       edit(current);
       notice = "Konfiguration gespeichert. Keine Immich-Alben oder Dateien geändert. Die rein lesende Vorschau kann jetzt ausdrücklich gestartet werden.";
+      return true;
     } catch (reason) { error = message(reason); }
     finally { busy = false; }
+    return false;
   }
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
+  async function save(event?: SubmitEvent) {
+    event?.preventDefault();
     try {
       const candidate = profile();
       const next = saved.profiles.filter((item) => item.id !== candidate.id).concat(candidate);
@@ -183,7 +199,9 @@
       }
       parseOrganizationCreatorProfiles({ revision: "a".repeat(64), profiles: next });
       editingId = candidate.id;
+      const previousStep = step;
       await persist(next);
+      if (singleAlbum) step = previousStep;
     } catch (reason) { error = message(reason); }
   }
   async function remove() {
@@ -207,25 +225,55 @@
     } catch (reason) { error = message(reason); }
   }
   async function previewProfile() {
-    if (busy || dirty || !saved.revision || !editingId || operationLoading || operationError || operation) return;
+    if (busy || !singleAlbum && (dirty || !saved.revision || !editingId) || operationLoading || operationError || operation) return;
     const revision = ++previewRevision;
     preview = null; error = ""; notice = ""; busy = true;
     try {
       if (singleAlbum && selected.length !== 1) throw new Error("Für ein Album genau einen Ordner auswählen.");
-      const result = await api.nativeCreatorPreview(editingId, saved.revision, singleAlbum ? includeSubfolders : undefined);
-      if (revision === previewRevision) preview = result;
+      let result: NativeCreatorPreview;
+      if (singleAlbum) result = await api.folderAlbumPreview(profile());
+      else {
+        if (!saved.revision) throw new Error("Gespeichertes Profil erforderlich");
+        result = await api.nativeCreatorPreview(editingId, saved.revision);
+      }
+      if (revision === previewRevision) { preview = result; step = 3; }
     } catch (reason) { if (revision === previewRevision) error = message(reason); }
     finally { if (revision === previewRevision) busy = false; }
   }
   async function runCreator() {
-    if (busy || dirty || !saved.revision || !editingId || !preview || !preview.albums.length ||
+    if (busy || !singleAlbum && (dirty || !saved.revision || !editingId) || !preview || !preview.albums.length ||
+        singleAlbum && preview.addCount === 0 ||
         preview.missingWritePermissions.length || operationLoading || operationError || operation) return;
     if (!confirm(singleAlbum
-      ? `Privates Album „${preview.albums[0]}“ mit ${preview.assetCount} Fotos/Videos erstellen? ${includeSubfolders ? "Unterordner sind einbezogen." : "Nur der gewählte Ordner wird verwendet."} Dateien werden nicht verschoben.`
+      ? preview.albumId
+        ? `Album „${preview.albums[0]}“ um ${preview.addCount} Fotos/Videos ergänzen? Bestehende Zuordnungen bleiben erhalten. Es wird nichts gelöscht.`
+        : `Privates Album „${preview.albums[0]}“ mit ${preview.assetCount} Fotos/Videos erstellen? ${includeSubfolders ? "Unterordner sind einbezogen." : "Nur der gewählte Ordner wird verwendet."} Dateien werden nicht verschoben.`
       : `Der Original-Creator legt bis zu ${preview.albums.length} Alben an oder ergänzt sie. Dateien werden nicht verschoben. Jetzt starten?`)) return;
     const accepted = preview;
     busy = true; error = ""; notice = "";
+    step = 4;
     try {
+      if (singleAlbum) {
+        const result = await api.folderAlbumRun(accepted.previewId);
+        targetAlbumId = result.albumId;
+        if (!targets.some((album) => album.id === result.albumId)) {
+          targets = [...targets, { id: result.albumId, albumName: accepted.albums[0] }];
+        }
+        preview = null; ++previewRevision;
+        dirty = false;
+        const success = accepted.albumId ? `Album ergänzt: ${accepted.addCount} neue Fotos/Videos. Bestehende Zuordnungen bleiben erhalten.`
+          : `Privates Album erstellt: ${accepted.assetCount} Fotos/Videos.`;
+        if (remember) {
+          const candidate = profile();
+          editingId = candidate.id;
+          const remembered = await persist(saved.profiles.filter((item) => item.id !== candidate.id).concat(candidate));
+          if (!remembered) error = `Album erfolgreich geändert, aber Auswahl nicht gespeichert: ${error}`;
+        }
+        notice = success;
+        step = 5;
+        return;
+      }
+      if (!saved.revision) throw new Error("Gespeichertes Profil erforderlich");
       const result = await api.nativeCreatorRun(editingId, saved.revision, accepted.previewId);
       preview = null; ++previewRevision;
       notice = singleAlbum ? "Privates Album erstellt und Bildzuordnungen geprüft."
@@ -233,6 +281,7 @@
     } catch (reason) {
       error = message(reason);
       await checkOperation();
+      step = 3;
     } finally { busy = false; }
   }
   onMount(() => { void load(); void checkOperation(); return () => { browseRevision++; loadRevision++; previewRevision++; operationRevision++; }; });
@@ -242,18 +291,30 @@
 <section class="creator" aria-labelledby="folder-albums-title">
   <p class="eyebrow">Adminbereich</p>
   <h1 id="folder-albums-title">Folder Album Creator</h1>
-  <p>Wähle einen Ordner deiner externen Bibliothek und erstelle daraus ein privates Immich-Album.
-    Dateien bleiben unverändert an ihrem bisherigen Ort.</p>
+  <p>Erstelle ein privates Album aus einem Ordner oder ergänze neue Bilder in einem bestehenden Album.
+    Dateien und bestehende Albumzuordnungen bleiben erhalten.</p>
+  <details class="technical">
+    <summary>Erweiterter Modus</summary>
   <label>Modus
     <select bind:value={singleAlbum} disabled={busy} onchange={invalidatePreview}>
       <option value={true}>Gewählten Ordner als ein privates Album erstellen</option>
       <option value={false}>Erweitert: Original-Creator für Unterordner</option>
     </select>
   </label>
+  </details>
   {#if singleAlbum}
-    <p>Der Albumname entspricht dem Ordnernamen. Standardmäßig werden nur Fotos und Videos direkt
+    <p>Neue Alben erhalten den Ordnernamen. Standardmäßig werden nur Fotos und Videos direkt
       in diesem Ordner verwendet, auch wenn sie bereits in anderen Alben sind.
-      Ein gleichnamiges Album wird nicht automatisch ergänzt. Dieser einfache Modus verwendet die Immich-API.</p>
+      Vor dem Ergänzen muss Immich neue Dateien durch einen Bibliotheksscan eingelesen haben.</p>
+    <ol class="timeline" aria-label="Albumablauf">
+      {#each steps as title, index}
+        <li class:current={step === index + 1} class:done={step > index + 1}>
+          <button type="button" aria-current={step === index + 1 ? "step" : undefined}
+            disabled={busy || index > 2 || index === 1 && !selected.length || index === 2 && !preview}
+            onclick={() => { step = index + 1; }}>{index + 1}. {title}</button>
+        </li>
+      {/each}
+    </ol>
   {:else}
   <details class="technical">
     <summary>Hinweise zur Ausführung</summary>
@@ -264,7 +325,9 @@
       Ein Profil enthält keine API-Keys, Passwörter oder ausführbaren Befehle.</p>
   </details>
   {/if}
-  <section aria-label="Organisationssperre">
+  <details class="technical" open={!!operation || !!operationError}>
+    <summary>Operationsstatus und technische Diagnose</summary>
+    <section aria-label="Organisationssperre">
     {#if operationLoading}<p role="status">Operationsregister wird geprüft ...</p>
     {:else if operationError}<p class="error" role="alert">{operationError} Die Vorschau bleibt bis zur erfolgreichen Prüfung gesperrt.</p>
     {:else if operation}
@@ -309,14 +372,16 @@
     {:else}<p>Kein ungelöster Organisationsvorgang registriert. Dies ist keine Ausführungsfreigabe.</p>{/if}
     <button type="button" disabled={busy || operationLoading} onclick={checkOperation}>Operationsstatus erneut prüfen</button>
   </section>
+  </details>
   {#if loading}<p role="status">Creator-Konfiguration wird geladen ...</p>{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
-  <h2>1. Profil auswählen oder erstellen</h2>
-  <p>Profile sind persönlich und speichern die Ordnerauswahl und Albumbenennung.</p>
+  {#if !singleAlbum}<h2>Profil auswählen oder erstellen</h2>{/if}
+  <details class="technical">
+  <summary>{singleAlbum ? "Gemerkte Auswahl verwenden (optional)" : "Gespeicherte Profile"}</summary>
   <div class="actions">
     <button type="button" disabled={busy || loading} onclick={load}>Profile erneut laden</button>
-    <button type="button" disabled={!ready || busy} onclick={() => edit()}>Neues Profil</button>
+    <button type="button" disabled={!ready || busy} onclick={() => edit()}>{singleAlbum ? "Neue Auswahl" : "Neues Profil"}</button>
   </div>
   {#if ready}
     <nav class="actions" aria-label="Gespeicherte Creator-Profile">
@@ -325,11 +390,16 @@
       {/each}
       {#if !saved.profiles.length}<p>Noch keine Profile gespeichert.</p>{/if}
     </nav>
-    <form onsubmit={save}>
+  {/if}
+  </details>
+  {#if ready}
+    {#if !singleAlbum || step <= 2}
+    <form onsubmit={(event) => { if (singleAlbum) { event.preventDefault(); void previewProfile(); } else void save(event); }}>
       <fieldset disabled={busy}>
-        <legend>{editingId ? "Profil bearbeiten" : "Neues Profil konfigurieren"}{dirty ? " – ungespeichert" : ""}</legend>
-        <label>Profilname<input required maxlength="80" bind:value={name} oninput={edited} /></label>
-        <h2>2. Quellordner auswählen</h2>
+        <legend>{singleAlbum ? steps[step - 1] : editingId ? "Profil bearbeiten" : "Neues Profil konfigurieren"}</legend>
+        {#if !singleAlbum}<label>Profilname<input required maxlength="80" bind:value={name} oninput={edited} /></label>{/if}
+        {#if !singleAlbum || step === 1}
+        <h2>1. Quellordner auswählen</h2>
         <p>Wähle einen Importpfad deiner Immich-Bibliotheken und darin einen bereits indexierten Ordner. Dafür sind keine zusätzlichen Mounts im Mapper nötig. Leere oder noch nicht indexierte Ordner werden nicht angezeigt.</p>
         <div class="actions" aria-label="Freigegebene Quellroots">
           {#each roots as root (root.id)}<button type="button" disabled={browsing} onclick={() => browse(root.id, [])}>{root.label}</button>{/each}
@@ -356,29 +426,57 @@
         </ul>
         {#if unavailable}<p class="error" role="alert">Mindestens eine Root ist nicht mehr freigegeben. Vor dem Speichern entfernen oder neu auswählen.</p>{/if}
         {#if singleAlbum}
-          <h2>3. Albumumfang</h2>
-          <label class="toggle"><input type="checkbox" bind:checked={includeSubfolders} onchange={invalidatePreview} />
+          <button type="button" disabled={selected.length !== 1 || unavailable} onclick={() => { step = 2; }}>Weiter: Album und Umfang</button>
+        {/if}
+        {/if}
+        {#if singleAlbum && step === 2}
+          <h2>2. Album und Umfang</h2>
+          <p>Ordner: {selected[0]?.segments.join(" / ") || roots.find((root) => root.id === selected[0]?.rootId)?.label}</p>
+          <label>Zielalbum
+            <select bind:value={targetAlbumId} onchange={edited}>
+              <option value="">Neues privates Album erstellen</option>
+              {#each targets as album (album.id)}<option value={album.id}>{album.albumName} – ergänzen</option>{/each}
+              {#if targetAlbumId && !targets.some((album) => album.id === targetAlbumId)}
+                <option value={targetAlbumId} disabled>Gespeichertes Zielalbum nicht verfügbar</option>
+              {/if}
+            </select>
+          </label>
+          <p>Bestehende Alben werden gezielt ausgewählt, niemals nur anhand ihres Namens übernommen.
+            Manuell zugeordnete Bilder bleiben erhalten. Es wird nichts entfernt oder umbenannt.</p>
+          <label class="toggle"><input type="checkbox" bind:checked={includeSubfolders} onchange={edited} />
             Unterordner einbeziehen – alle Bilder zusammen in einem Album</label>
           {#if selected.length > 1}<p class="error" role="alert">Bitte im Ordnerbrowser genau einen Ordner neu auswählen.</p>{/if}
-          <p>Privates Album, ohne öffentlichen Freigabelink. Die Auswahl für Unterordner gilt für diese Vorschau und diesen Lauf.</p>
-        {:else}
-          <h2>3. Albumbenennung und Auswahl</h2>
+          <label class="toggle"><input type="checkbox" bind:checked={remember} /> Auswahl für später merken</label>
+          {#if remember}<label>Name der gemerkten Auswahl<input maxlength="80" bind:value={name} oninput={edited} /></label>
+            <p>Nach erfolgreichem Lauf werden Ordner, Unterordneroption und die feste Albumzuordnung gespeichert.</p>{/if}
+          <div class="actions">
+            <button type="button" onclick={() => { step = 1; }}>Zurück</button>
+            <button type="submit" disabled={selected.length !== 1 || unavailable || operationLoading || !!operationError || !!operation}>Änderungen prüfen</button>
+          </div>
+        {:else if !singleAlbum}
+          <h2>Albumbenennung und Auswahl</h2>
         <label>Albumebenen<input required bind:value={levels} oninput={edited} aria-describedby="creator-level-help" /></label>
         <p id="creator-level-help">ALBUM_LEVELS gemäß Creator 2.0.3: -1 für den untersten Ordnernamen; eine positive Zahl ist die Anzahl der ersten Ebenen; zwei Zahlen sind Start,Ende eines zusammenhängenden Bereichs (1 bis 64). Beispiel für Jahr / Reise / Tag: 2 → Jahr Reise, 2,3 → Reise Tag. Keine frei wählbare Ebenenliste. Dateien direkt im ausgewählten Quellordner bilden kein Album.</p>
         <label>Trennzeichen<input required maxlength="16" bind:value={separator} oninput={edited} /></label>
         <label class="toggle"><input type="checkbox" bind:checked={includeAssigned} onchange={edited} /> Auch bereits Alben zugeordnete Assets berücksichtigen (FIND_ASSETS_IN_ALBUMS)</label>
         <p>Weitere Filter, Regex-Regeln, Albumdarstellung und lokale .albumprops-Dateien sind noch nicht integriert; keine ungeprüften CLI-Parameter möglich.</p>
         {/if}
-        <div class="actions">
+        {#if !singleAlbum}<div class="actions">
           <button type="submit" disabled={!selected.length || unavailable || !name.trim() || !dirty}>{busy ? "Wird gespeichert ..." : "Profil speichern"}</button>
           <button type="button" disabled={!editingId} onclick={remove}>Gespeichertes Profil löschen</button>
-        </div>
+        </div>{/if}
       </fieldset>
     </form>
-    <section aria-labelledby="creator-preview-title">
-      <h2 id="creator-preview-title">4. Vorschau prüfen</h2>
+    {/if}
+    {#if !singleAlbum || step === 3 || step === 4}
+    <section aria-labelledby="creator-preview-title" aria-busy={busy}>
+      <h2 id="creator-preview-title">{singleAlbum ? step === 4 ? "4. Album wird verarbeitet" : "3. Änderungen prüfen" : "Vorschau prüfen"}</h2>
+      {#if singleAlbum && step === 4}
+        <p role="status">Die bestätigten Bildzuordnungen werden geschrieben und anschließend geprüft. Bitte diesen Tab geöffnet lassen.</p>
+      {:else}
       {#if singleAlbum}
-        <p>Die Vorschau zeigt Albumname und Anzahl der Fotos/Videos. Erst nach Bestätigung wird ein privates Album erstellt.</p>
+        <p>Die Vorschau verändert keine Alben. Erst nach deiner Bestätigung werden Bilder zugeordnet.
+          Neue Dateien müssen zuvor von Immich eingelesen worden sein.</p>
       {:else}
       <p>Der Original-Creator zeigt die erkannten Albumnamen. Die Vorschau verändert keine Alben;
         einzelne Bildzuordnungen werden nicht angezeigt.</p>
@@ -388,13 +486,18 @@
           <p>Der Creator kann bestehende eigene Alben mit gleichem Namen ergänzen. Dateien werden nicht verschoben. Bei Fehlern wird der Vorgang gesperrt und muss geprüft werden; es erfolgt keine automatische Wiederholung.</p>
       </details>
       {/if}
-        <button type="button" disabled={busy || dirty || !saved.revision || !editingId || unavailable ||
+        <button type="button" disabled={busy || !singleAlbum && (dirty || !saved.revision || !editingId) || unavailable ||
           singleAlbum && selected.length !== 1 || operationLoading || !!operationError || !!operation}
           onclick={previewProfile}>{busy ? "Creator läuft ..." : singleAlbum ? "Albumvorschau anzeigen" : "Original-Creator-Vorschau anzeigen"}</button>
-      {#if dirty}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
+      {#if dirty && !singleAlbum}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
       {#if preview}
         <div role="status">{singleAlbum ? `Albumvorschau: ${preview.assetCount} Fotos/Videos, ${preview.includeSubfolders ? "einschließlich Unterordner" : "nur im gewählten Ordner"}.` :
           `Original-Creator-Vorschau: ${preview.albums.length} Albumziele.`} Es wurden noch keine Alben geändert.</div>
+        {#if preview.albumId}
+          <p>{preview.existingCount} Bilder bereits im Zielalbum, <strong>{preview.addCount} neue Fotos/Videos</strong> werden ergänzt.
+            Bestehende Zuordnungen bleiben erhalten.</p>
+          {#if preview.addCount === 0}<p role="status">Bereits aktuell – keine neuen Bilder zum Ergänzen.</p>{/if}
+        {/if}
         {#if preview.missingWritePermissions.length}<p class="warning">Zum Start fehlen: {preview.missingWritePermissions.join(", ")}.</p>{/if}
         {#if !preview.albums.length}<p>Keine Albumzuordnungen für diese Auswahl gefunden. Das ist keine Aussage über noch nicht indexierte Dateien.</p>{/if}
         <ul class="preview-albums">
@@ -402,10 +505,28 @@
             <li>{album}</li>
           {/each}
         </ul>
-        <button type="button" disabled={busy || dirty || !preview.albums.length || !!preview.missingWritePermissions.length ||
-          operationLoading || !!operationError || !!operation} onclick={runCreator}>{singleAlbum ? "Privates Album erstellen" : "Creator starten"}</button>
+        <button type="button" disabled={busy || !singleAlbum && dirty || !preview.albums.length || preview.addCount === 0 ||
+          !!preview.missingWritePermissions.length || operationLoading || !!operationError || !!operation}
+          onclick={runCreator}>{busy ? "Wird verarbeitet ..." : singleAlbum ? preview.albumId ? "Album ergänzen" : "Privates Album erstellen" : "Creator starten"}</button>
+      {/if}
+      {#if singleAlbum}
+        <button type="button" disabled={busy} onclick={() => { step = 2; }}>Auswahl ändern</button>
+        {#if remember}<button type="button" disabled={busy} onclick={() => save()}>Auswahl für später speichern</button>{/if}
+      {/if}
       {/if}
     </section>
+    {/if}
+    {#if singleAlbum && step === 5}
+      <section aria-label="Ergebnis">
+        <h2>5. Fertig</h2>
+        <p>Dateien wurden nicht verschoben. Das Album ist in Immich verfügbar.</p>
+        <div class="actions">
+          <button type="button" onclick={() => { step = 2; }}>Erneut auf neue Bilder prüfen</button>
+          <button type="button" onclick={() => edit()}>Anderen Ordner auswählen</button>
+          {#if remember && error}<button type="button" onclick={() => save()}>Auswahl erneut speichern</button>{/if}
+        </div>
+      </section>
+    {/if}
     <details class="technical">
       <summary>Profil importieren / exportieren</summary>
       <p>Nur JSON-Konfiguration ohne Secrets. Import wird als ungespeicherte Kopie geladen und erneut validiert.</p>
@@ -423,11 +544,16 @@
   .eyebrow { color: #64856b; font-size: .8rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
   .warning { background: #fff7e6; border: 1px solid #d6aa54; border-radius: 12px; padding: 1rem; margin: 1rem 0; }
   .technical { margin: 1rem 0; }
+  .timeline { list-style: none; padding: 0; margin: 1.5rem 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+  .timeline li { flex: 1 1 130px; border-top: 3px solid #ced8d3; padding-top: .5rem; }
+  .timeline li.current { border-color: #3a7956; font-weight: 700; }
+  .timeline li.done { border-color: #7eaa8d; }
+  .timeline button { width: 100%; text-align: left; }
   summary { cursor: pointer; font-weight: 600; }
   .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }
   fieldset { display: grid; gap: .8rem; min-width: 0; border: 1px solid #ced8d3; border-radius: 12px; padding: 1rem; }
   label { display: grid; gap: .4rem; }
-  input, textarea { box-sizing: border-box; max-width: 100%; min-width: 0; padding: .6rem; }
+  input, textarea, select { box-sizing: border-box; max-width: 100%; min-width: 0; padding: .6rem; }
   textarea { width: 100%; font-family: monospace; }
   button { max-width: 100%; overflow-wrap: anywhere; padding: .5rem .8rem; cursor: pointer; }
   button:disabled { cursor: not-allowed; opacity: .6; }

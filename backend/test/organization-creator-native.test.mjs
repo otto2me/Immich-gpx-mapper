@@ -42,9 +42,9 @@ const makeAlbum = () => ({
   createdAt: time, description: "", hasSharedLink: false, isActivityEnabled: false, shared: false, updatedAt: time
 });
 async function fixture(fn, asset = makeAsset(), options = {}) {
-  const calls = [], members = new Set();
+  const calls = [], members = new Set(options.members ?? []);
   const assets = Array.isArray(asset) ? asset : [asset];
-  const state = { album: options.existingAlbum ? makeAlbum() : null };
+  const state = { album: options.existingAlbum ? { ...makeAlbum(), ...options.album } : null };
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -141,7 +141,7 @@ async function folderApiFixture(run, assets, options) {
         method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
         payload: { profileId, expectedRevision: saved.revision, previewId }
       });
-      await run({ ...context, preview, execute, app, headers, backups, database, admin, encryptionKey, revision: saved.revision });
+      await run({ ...context, preview, execute, app, headers, backups, database, admin, encryptionKey, revision: saved.revision, input });
     } finally { await app.close(); database.close(); }
   }, assets, options);
 }
@@ -196,6 +196,113 @@ test("single-folder mode requires asset.share before reserving or writing", asyn
     assert.equal(operations.unresolved(), null);
     assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
   }, [makeAsset()], { permissions });
+});
+
+test("draft folder selections create without saving a profile and return a reusable album ID", async () => {
+  await folderApiFixture(async ({ app, headers, input, database, operations }) => {
+    const before = database.prepare("SELECT payload FROM organization_creator_profiles").get().payload;
+    const response = await app.inject({ method: "POST",
+      url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, id: assetId, name: "Unsaved", folderAlbum: { includeSubfolders: false } }, includeSubfolders: false } });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = await app.inject({ method: "POST",
+      url: "/api/admin/album-organization/creator-native-run", headers, payload: { previewId: response.json().previewId } });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.equal(result.json().albumId, albumId);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(database.prepare("SELECT payload FROM organization_creator_profiles").get().payload, before);
+  }, [makeAsset()]);
+});
+
+test("album updates add only missing assets and preserve manual and no-longer-selected memberships", async () => {
+  const added = "88888888-8888-4888-8888-888888888888";
+  const manual = "99999999-9999-4999-8999-999999999999";
+  const options = { existingAlbum: true, members: [assetId, manual],
+    permissions: ["asset.read", "album.read", "library.read", "user.read", "albumAsset.create", "asset.share"] };
+  await folderApiFixture(async ({ app, headers, input, calls, members, operations, state }) => {
+    state.album.albumName = "Explicitly selected, different name";
+    const draft = { ...input, folderAlbum: { includeSubfolders: true, albumId } };
+    const preview = await app.inject({ method: "POST",
+      url: "/api/admin/album-organization/creator-native-preview", headers, payload: { profile: draft, includeSubfolders: true } });
+    assert.equal(preview.statusCode, 200, preview.body);
+    const plan = parseNativeCreatorPreview(preview.json());
+    assert.equal(plan.addCount, 1);
+    assert.equal(plan.existingCount, 2);
+    assert.equal(plan.albumId, albumId);
+    assert.deepEqual(plan.missingWritePermissions, []);
+    assert.deepEqual(plan.albums, ["Explicitly selected, different name"]);
+    const result = await app.inject({ method: "POST",
+      url: "/api/admin/album-organization/creator-native-run", headers, payload: { previewId: plan.previewId } });
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual([...members].sort(), [assetId, added, manual].sort());
+    assert.deepEqual(calls.filter((call) => call.method === "PUT").map((call) => call.data), [{ ids: [added] }]);
+    assert.equal(calls.some((call) => call.method === "DELETE" || call.method === "PATCH" || call.method === "POST" && call.path === "/api/albums"), false);
+    assert.equal(operations.unresolved(), null);
+    const unchanged = await app.inject({ method: "POST",
+      url: "/api/admin/album-organization/creator-native-preview", headers, payload: { profile: draft, includeSubfolders: true } });
+    assert.equal(unchanged.statusCode, 200, unchanged.body);
+    assert.equal(unchanged.json().addCount, 0);
+    const noop = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+      payload: { previewId: unchanged.json().previewId } });
+    assert.equal(noop.statusCode, 409);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
+  }, [makeAsset(), { ...makeAsset("/photos/Trip/Nested/b.jpg"), id: added },
+    { ...makeAsset("/photos/Manual/z.jpg"), id: manual }], options);
+});
+
+test("update previews reject changed membership, foreign/shared/missing targets and scope mismatch before mutation", async () => {
+  for (const change of ["membership", "foreign", "shared", "missing", "scope"]) {
+    await folderApiFixture(async ({ app, headers, input, members, calls, operations, state }) => {
+      if (change === "foreign") state.album.albumUsers[0].user.id = profileId;
+      if (change === "shared") state.album.hasSharedLink = true;
+      if (change === "missing") state.album = null;
+      const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+        payload: { profile: { ...input, folderAlbum: { includeSubfolders: change === "scope", albumId } }, includeSubfolders: false } });
+      if (change === "membership") {
+        assert.equal(response.statusCode, 200, response.body);
+        members.add(assetId);
+        const result = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+          payload: { previewId: response.json().previewId } });
+        assert.equal(result.statusCode, 409, result.body);
+      } else assert.equal(response.statusCode, change === "scope" ? 400 : 409, response.body);
+      assert.equal(operations.unresolved(), null);
+      assert.equal(calls.some((call) => call.method === "PUT" || call.method === "DELETE" ||
+        call.path === "/api/albums" && call.method === "POST"), false);
+    }, [makeAsset()], { existingAlbum: true });
+  }
+});
+
+test("failed additive writes remain journalized without offering missing-album recovery", async () => {
+  await folderApiFixture(async ({ app, headers, input, operations, calls }) => {
+    const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false, albumId } }, includeSubfolders: false } });
+    assert.equal(response.statusCode, 200, response.body);
+    const result = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+      payload: { previewId: response.json().previewId } });
+    assert.equal(result.statusCode, 502, result.body);
+    assert.equal(operations.unresolved().state, "recovery_required");
+    const recovery = operations.nativeCreatorRecovery();
+    assert.equal(recovery.stepCount, 1);
+    assert.equal(recovery.unconfirmedStepCount, 1);
+    assert.equal(recovery.lastStep.method, "PUT");
+    assert.equal(recovery.canCheckMissingAlbum, false);
+    assert.equal(calls.some((call) => call.method === "DELETE" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [makeAsset()], { existingAlbum: true, failAdd: true });
+});
+
+test("draft frontend rejects changed album IDs and inconsistent update counts", async (t) => {
+  const draft = { ...profile, folderAlbum: { includeSubfolders: false, albumId } };
+  let response = { previewId: profileId, albums: ["Trip"], missingWritePermissions: [],
+    assetCount: 1, includeSubfolders: false, albumId, addCount: 1, existingCount: 2 };
+  t.mock.method(globalThis, "fetch", async () => Response.json(response));
+  assert.equal((await api.folderAlbumPreview(draft)).addCount, 1);
+  response = { ...response, albumId: assetId };
+  await assert.rejects(api.folderAlbumPreview(draft), /entspricht nicht/);
+  response = { ...response, albumId, addCount: 2 };
+  await assert.rejects(api.folderAlbumPreview(draft), /Ungültige/);
+  response = { ...response, assetCount: 0, addCount: 0 };
+  assert.equal((await api.folderAlbumPreview(draft)).addCount, 0);
 });
 
 test("single-folder mode rejects missing, foreign, ambiguous and contradictory album ownership", async () => {

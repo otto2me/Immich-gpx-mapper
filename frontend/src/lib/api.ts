@@ -943,10 +943,11 @@ export type OrganizationBackupAttemptStatus = {
 export type OrganizationCreatorProfile = {
   id: string; name: string; roots: Array<{ rootId: string; segments: string[] }>;
   albumLevels: number[]; albumSeparator: string; includeAssignedAssets: boolean;
+  folderAlbum?: { includeSubfolders: boolean; albumId?: string };
 };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
 export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[];
-  assetCount?: number; includeSubfolders?: boolean };
+  assetCount?: number; includeSubfolders?: boolean; albumId?: string; addCount?: number; existingCount?: number };
 export type NativeCreatorRecovery = {
   operationId: string; albumNames: string[]; stepCount: number; unconfirmedStepCount: number;
   canCloseWithoutChanges: boolean; canCheckMissingAlbum: boolean;
@@ -1002,10 +1003,19 @@ export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview 
       ("assetCount" in value || "includeSubfolders" in value) &&
         (typeof value.assetCount !== "number" || !Number.isSafeInteger(value.assetCount) || value.assetCount < 0 ||
           value.assetCount > 100000 || typeof value.includeSubfolders !== "boolean" ||
-          value.albums.length !== (value.assetCount ? 1 : 0))) {
+          value.albums.length !== (value.assetCount || isUuid(value.albumId) ? 1 : 0))) {
     throw new Error("Ungültige Original-Creator-Vorschau");
   }
+  const updating = "albumId" in value || "addCount" in value || "existingCount" in value;
+  if (updating && (!isUuid(value.albumId) || typeof value.assetCount !== "number" ||
+      typeof value.addCount !== "number" || !Number.isSafeInteger(value.addCount) || value.addCount < 0 ||
+      value.addCount > value.assetCount || typeof value.existingCount !== "number" ||
+      !Number.isSafeInteger(value.existingCount) || value.existingCount < 0 || value.existingCount + value.addCount > 100000)) {
+    throw new Error("Ungültige Album-Aktualisierungsvorschau");
+  }
   return { previewId: value.previewId, albums: value.albums, missingWritePermissions: value.missingWritePermissions,
+    ...(isUuid(value.albumId) && typeof value.addCount === "number" && typeof value.existingCount === "number"
+      ? { albumId: value.albumId, addCount: value.addCount, existingCount: value.existingCount } : {}),
     ...(typeof value.assetCount === "number" && typeof value.includeSubfolders === "boolean"
       ? { assetCount: value.assetCount, includeSubfolders: value.includeSubfolders } : {}) };
 }
@@ -1075,7 +1085,7 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
       new TextEncoder().encode(JSON.stringify(value.profiles)).byteLength > 128 * 1024) return invalid();
   const ids = new Set<string>(), names = new Set<string>();
   const profiles = value.profiles.map((profile: unknown): OrganizationCreatorProfile => {
-    if (!isRecord(profile) || Object.keys(profile).length !== 6 ||
+    if (!isRecord(profile) || Object.keys(profile).length !== ("folderAlbum" in profile ? 7 : 6) ||
         typeof profile.id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(profile.id) || ids.has(profile.id) ||
         typeof profile.name !== "string" || !profile.name.trim() || profile.name !== profile.name.trim() ||
         profile.name.length > 80 || /[\u0000-\u001f\u007f]/.test(profile.name) || names.has(profile.name.toLocaleLowerCase("de-DE")) ||
@@ -1086,6 +1096,15 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
         profile.albumLevels.includes(-1) && profile.albumLevels.length !== 1 ||
         typeof profile.albumSeparator !== "string" || !profile.albumSeparator.length || profile.albumSeparator.length > 16 ||
         /[\u0000-\u001f\u007f/\\]/.test(profile.albumSeparator) || typeof profile.includeAssignedAssets !== "boolean") return invalid();
+    let folderAlbum: OrganizationCreatorProfile["folderAlbum"];
+    if ("folderAlbum" in profile) {
+      const options = profile.folderAlbum;
+      if (!isRecord(options) || Object.keys(options).length !== ("albumId" in options ? 2 : 1) ||
+          typeof options.includeSubfolders !== "boolean" || "albumId" in options && !isUuid(options.albumId) ||
+          profile.roots.length !== 1) return invalid();
+      folderAlbum = { includeSubfolders: options.includeSubfolders,
+        ...(typeof options.albumId === "string" ? { albumId: options.albumId } : {}) };
+    }
     ids.add(profile.id); names.add(profile.name.toLocaleLowerCase("de-DE"));
     const roots = profile.roots.map((root: unknown) => {
       if (!isRecord(root) || Object.keys(root).length !== 2 || typeof root.rootId !== "string" ||
@@ -1098,7 +1117,8 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
     for (const [index, root] of roots.entries()) if (roots.slice(0, index).some((other) => root.rootId === other.rootId &&
       (root.segments.every((part, i) => other.segments[i] === part) || other.segments.every((part, i) => root.segments[i] === part)))) return invalid();
     return { id: profile.id, name: profile.name, roots, albumLevels: [...profile.albumLevels] as number[],
-      albumSeparator: profile.albumSeparator, includeAssignedAssets: profile.includeAssignedAssets };
+      albumSeparator: profile.albumSeparator, includeAssignedAssets: profile.includeAssignedAssets,
+      ...(folderAlbum ? { folderAlbum } : {}) };
   });
   return { revision: value.revision, profiles };
 }
@@ -1476,6 +1496,31 @@ export const api = {
       throw new Error("Ungültige Antwort des Creator-Laufs");
     }
     return { operationId: result.operationId, albumCount: result.albumCount };
+  },
+  folderAlbumTargets: async (): Promise<Array<{ id: string; albumName: string }>> => {
+    const result = await request<unknown>("/api/admin/album-organization/folder-album-targets");
+    if (!isRecord(result) || !Array.isArray(result.albums) || !result.albums.every((album: unknown) =>
+      isRecord(album) && isUuid(album.id) && typeof album.albumName === "string")) {
+      throw new Error("Ungültige Zielalben-Antwort");
+    }
+    return result.albums;
+  },
+  folderAlbumPreview: async (profile: OrganizationCreatorProfile) => {
+    const preview = parseNativeCreatorPreview(await request<unknown>("/api/admin/album-organization/creator-native-preview", {
+      method: "POST", body: JSON.stringify({ profile, includeSubfolders: profile.folderAlbum?.includeSubfolders ?? false })
+    }));
+    if (preview.includeSubfolders !== (profile.folderAlbum?.includeSubfolders ?? false) ||
+        preview.albumId !== profile.folderAlbum?.albumId) throw new Error("Albumvorschau entspricht nicht der Auswahl");
+    return preview;
+  },
+  folderAlbumRun: async (previewId: string) => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-native-run", {
+      method: "POST", body: JSON.stringify({ previewId })
+    });
+    if (!isRecord(result) || !isUuid(result.operationId) || !isUuid(result.albumId) || result.albumCount !== 1) {
+      throw new Error("Ungültige Antwort des Album-Laufs");
+    }
+    return { operationId: result.operationId, albumId: result.albumId };
   },
   organizationCreatorRoots: async () => parseFolderRoots(
     await request<unknown>("/api/admin/album-organization/creator-roots")

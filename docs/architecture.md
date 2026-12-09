@@ -611,10 +611,10 @@ Daneben bietet die UI standardmäßig einen einfachen Einzelordner-Modus über
 dieselben Vorschau-/Run-Routen: Das zusätzliche boolesche `includeSubfolders`
 in der Vorschauanfrage wählt diesen Modus aus. Die UI setzt es standardmäßig
 auf `false`; `true` fasst Unterordner in einem einzigen privaten Album zusammen.
-Die Auswahl muss genau einen gespeicherten Quellordner enthalten. Die
+Die Auswahl muss genau einen Quellordner enthalten. Die
 Immich-Suche begrenzt Bibliothek, Pfadpräfix und bei direkter Auswahl auch die
-Verzeichnistiefe serverseitig. Albumname ist der Ordnername; vorhandene
-namensgleiche Alben blockieren statt automatisch ergänzt zu werden.
+Verzeichnistiefe serverseitig. Bei Neuanlage ist der Albumname der Ordnername;
+vorhandene namensgleiche Alben blockieren statt automatisch ergänzt zu werden.
 Dieser Pfad verwendet die Immich-API ohne Python-Aufruf. Die kurzlebige
 Vorschau bindet Umfang und Asset-IDs. Vor Reservierung wird die Auswahl erneut
 verglichen, vor jeder Zuordnung werden Assetpfade, Eigentümer, Library und
@@ -623,10 +623,34 @@ verwenden das bestehende `creator_native_*`-Journal; abschließend werden sämtl
 Mitgliedschaftsseiten und der private Albumstatus erneut gelesen.
 Ein öffentlicher Freigabelink wird nicht angelegt. Der erweiterte Originalmodus
 bleibt bei Anfragen ohne `includeSubfolders` unverändert.
+Der geführte Einzelordner-Ablauf kann die Auswahl als validiertes `profile`
+direkt an die Vorschau senden; eine gespeicherte Konfiguration ist nicht nötig.
+Die laufzeitgebundene Vorschau speichert diesen unveränderlichen Entwurf samt
+Profilhash, User, Keyhash und zehnminütiger Gültigkeit. Ein solcher Lauf nimmt
+ausdrücklich nur `{previewId}` an; gespeicherte Originalprofile behalten ihre
+revisionsgebundene Anfrage. Session, Adminrolle und Key werden weiterhin vor
+Schreibaufrufen geprüft. Die Vorschau bindet alle Asset-IDs.
+
+Das optionale Profilfeld `folderAlbum` enthält `includeSubfolders` und bei
+bestehendem Ziel dessen `albumId`. Alte verschlüsselte Schema-1-Profile ohne
+dieses Feld bleiben unverändert lesbar. `GET .../folder-album-targets` bietet
+nur eigene private Zielalben an; eine Namensgleichheit bindet kein Ziel.
+Bei gewählter ID werden Eigentümer und Privatheit sowie sämtliche sichtbaren
+Mitgliedschaftsseiten gelesen. Die Vorschau zeigt die Differenz zur Ordnerauswahl.
+Vor Reservierung werden Quell- und Zielbestand erneut verglichen. Der Lauf
+schreibt ausschließlich fehlende Zuordnungen per PUT, niemals DELETE, PATCH
+oder eine neue Albumanlage. Bereits vorhandene, auch manuelle Zuordnungen
+bleiben erhalten; das abschließende Lesen verlangt sämtliche bisherigen und
+hinzugefügten IDs, toleriert aber zusätzliche parallele Zuordnungen.
+Ohne neue Bilder wird kein Vorgang reserviert. Quell- und Zielprüfung bleiben
+auf 100000 Assets begrenzt. Nach erfolgreicher Anlage liefert der Server die
+konkrete Album-ID zurück; optionales Merken erfolgt anschließend separat.
+Ein Fehler beim Merken wird ausdrücklich als Konfigurationsfehler nach
+erfolgreicher Albumänderung angezeigt und löst keine Wiederholung aus.
 Der einfache Modus erlaubt exakt Immich 3.3.5 und 3.4.2 ohne Prerelease;
 Original-Creator und Move-Prüfungen behalten ihre bisherige Versionsgrenze.
-Er benötigt `album.create`, `albumAsset.create` und das von Immich für
-Assetzuordnungen verlangte `asset.share`. Die Eigentümerprüfung beider
+Er benötigt `albumAsset.create` und das von Immich für Assetzuordnungen
+verlangte `asset.share`, beim Anlegen zusätzlich `album.create`. Die Eigentümerprüfung beider
 Creator-Pfade verwendet die eindeutige `albumUsers`-Rolle `owner`
 mit `user.id`: Die offiziellen Albumantworten beider Versionen enthalten
 kein `ownerId`. Fehlende, mehrdeutige oder widersprüchliche Eigentümer blockieren.

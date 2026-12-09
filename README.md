@@ -452,21 +452,34 @@ bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
 Mapper-Roots bleiben für bestehende Profile verfügbar.
 
 Standardmäßig ist **Gewählten Ordner als ein privates Album erstellen** aktiv:
-Ordner durchblättern, **Diesen Ordner als Album auswählen**, Profil speichern,
-**Albumvorschau anzeigen** und **Privates Album erstellen** bestätigen.
+Der geführte Ablauf zeigt **Ordner wählen → Album und Umfang → Änderungen prüfen
+→ Ausführen → Ergebnis**. Ordner durchblättern, **Diesen Ordner als Album auswählen**,
+Umfang festlegen und die Vorschau bestätigen. Ein gespeichertes Profil ist dafür
+nicht erforderlich. **Auswahl für später merken** speichert nach erfolgreichem
+Lauf Ordner, Unterordneroption und die feste Immich-Album-ID.
 Der Albumname entspricht dem Ordnernamen. Ohne weitere Auswahl werden nur
 direkt darin liegende Fotos/Videos verwendet; **Unterordner einbeziehen**
 fasst optional auch alle Unterordner in demselben Album zusammen. Diese Option
-gilt für die aktuelle Vorschau und den Lauf, nicht als gespeicherte Profileinstellung.
+gilt für die Vorschau und den Lauf und wird bei gemerkten Auswahlen mitgespeichert.
 Bereits anderen Alben zugeordnete Assets bleiben enthalten; Live-Photo-
 Begleitvideos werden nicht separat zugeordnet. Gleichnamige vorhandene Alben
-werden nicht automatisch ergänzt. Dieser einfache Modus verwendet direkt
+werden beim Neuanlegen nicht automatisch ergänzt. Zum Aktualisieren im Schritt
+**Album und Umfang** ein eigenes privates **Zielalbum** ausdrücklich auswählen.
+Die Vorschau zeigt vorhandene Zuordnungen und die neu hinzukommenden Bilder.
+**Album ergänzen** fügt ausschließlich fehlende Bilder hinzu: manuell ergänzte,
+umbenannte oder nicht mehr im Quellordner gefundene Albumzuordnungen werden
+nicht entfernt. Das Ziel wird anhand seiner ID gebunden, nicht anhand des Namens.
+Bei **Bereits aktuell** ist kein Schreiblauf nötig. Neue Dateien müssen zuvor
+von einem Immich-Bibliotheksscan erfasst worden sein; es gibt keinen automatischen
+Scan oder Zeitplan. Alte Profile ohne Albumzuordnung können weiter geladen werden;
+das Zielalbum einmal ausdrücklich auswählen und **Auswahl für später speichern**.
+Dieser einfache Modus verwendet direkt
 die Immich-API, erzeugt keinen öffentlichen Freigabelink und verschiebt keine Dateien.
 Die Vorschau bindet die genauen Asset-IDs; vor dem Start wird die Auswahl erneut
 geprüft, Zuordnungen erfolgen journalisiert und werden abschließend nachgelesen.
 Dieser einfache Modus unterstützt exakt Immich 3.3.5 und 3.4.2 (keine
 Vorabversionen). Der persönliche Key benötigt zusätzlich zu den angezeigten
-Leserechten `album.create`, `albumAsset.create` und `asset.share`.
+Leserechten `albumAsset.create` und `asset.share`, beim Neuanlegen zusätzlich `album.create`.
 Der Original-Creator bleibt auf Immich 3.3.5 begrenzt.
 
 Über **Erweitert: Original-Creator für Unterordner** bleibt der bisherige

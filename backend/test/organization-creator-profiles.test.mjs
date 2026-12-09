@@ -80,7 +80,10 @@ test("creator validation refuses secrets, modes, malformed levels, overlapping r
       p => { p.roots[0].segments = [".."]; }, p => { p.roots[0].segments = ["a/b"]; },
       p => { p.roots.push({ rootId: "test", segments: ["Photos", "subfolder"] }); },
       p => { p.roots.push({ rootId: "test", segments: [] }); },
-      p => { p.roots[0].segments = Array(65).fill("a"); }
+      p => { p.roots[0].segments = Array(65).fill("a"); },
+      p => { p.folderAlbum = { includeSubfolders: "true" }; },
+      p => { p.folderAlbum = { includeSubfolders: true, albumId: "by-name" }; },
+      p => { p.folderAlbum = { includeSubfolders: true, deleteMissing: true }; }
     ]) {
       const input = profile(); mutate(input);
       assert.throws(() => parseOrganizationCreatorProfiles([input]));
@@ -100,6 +103,21 @@ test("creator validation refuses secrets, modes, malformed levels, overlapping r
       { expectedRevision: null, profiles: [{ ...profile(), roots: [{ rootId: "missing", segments: [] }] }] }, config.organizationRoots),
     { statusCode: 409 });
     assert.deepEqual(readOrganizationCreatorProfiles(database, key, admin.id), { revision: null, profiles: [] });
+  });
+
+});
+test("optional folder album settings preserve target ID and recursion while legacy profiles remain unchanged", async () => {
+  await fixture(({ database, config, key, admin }) => {
+    const legacy = profile();
+    assert.deepEqual(parseOrganizationCreatorProfiles([legacy]), [legacy]);
+    const remembered = { ...profile(), name: "Remembered",
+      folderAlbum: { includeSubfolders: true, albumId: "44444444-4444-4444-8444-444444444444" } };
+    const saved = saveOrganizationCreatorProfiles(database, key, admin.id,
+      { expectedRevision: null, profiles: [legacy, remembered] }, config.organizationRoots);
+    assert.deepEqual(parseResponse(saved), saved);
+    assert.deepEqual(readOrganizationCreatorProfiles(database, key, admin.id), saved);
+    assert.equal(saved.profiles[1].folderAlbum.includeSubfolders, true);
+    assert.equal(saved.profiles[1].folderAlbum.albumId, remembered.folderAlbum.albumId);
   });
 });
 test("corrupt stored profiles and operations lock fail closed; event injection rolls back profile write", async () => {

@@ -59,7 +59,14 @@ Unterordner zusammen in demselben Album. Dieser einfache Modus verwendet die
 Immich-API, eine Asset-ID-gebundene Vorschau und journalisierte, nachgeprüfte
 Zuordnungen. Er erzeugt keine öffentlichen Freigaben. Der Original-Creator
 bleibt als erweiterter Modus verfügbar. Die Unterordneroption gilt für die
-aktuelle Vorschau und Ausführung, nicht als gespeicherte Profileinstellung.
+aktuelle Vorschau und Ausführung und wird bei gemerkten Auswahlen gespeichert.
+Der einfache Modus hat jetzt einen geführten Ablauf mit fünf Schritten;
+Profile sind als „Auswahl für später merken“ optional. Bestehende eigene
+private Alben werden ausdrücklich anhand ihrer ID ausgewählt und ausschließlich
+um fehlende Bilder ergänzt. Die Vorschau zeigt vorhandene und neue Zuordnungen;
+manuelle oder nicht mehr im Quellordner vorhandene Zuordnungen bleiben erhalten.
+Ein unveränderter Bestand benötigt keinen Schreiblauf. Neue Dateien müssen
+bereits von Immich eingelesen sein; kein automatischer Scan oder Zeitplan.
 Der einfache Modus unterstützt exakt Immich 3.3.5 und 3.4.2 ohne Vorabversionen;
 der Originalmodus bleibt auf 3.3.5 beschränkt. Album-Eigentümer werden gemäß
 beiden offiziellen API-Verträgen über `albumUsers`/`owner` geprüft, nicht

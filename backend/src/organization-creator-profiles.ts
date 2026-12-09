@@ -10,6 +10,7 @@ export type OrganizationCreatorProfile = {
   albumLevels: number[];
   albumSeparator: string;
   includeAssignedAssets: boolean;
+  folderAlbum?: { includeSubfolders: boolean; albumId?: string };
 };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -24,7 +25,8 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
   if (!Array.isArray(value) || value.length > 20 || Buffer.byteLength(JSON.stringify(value)) > maxBytes) invalid();
   const ids = new Set<string>(), names = new Set<string>();
   return value.map((profile: unknown) => {
-    if (!record(profile) || !exact(profile, ["id", "name", "roots", "albumLevels", "albumSeparator", "includeAssignedAssets"]) ||
+    if (!record(profile) || !exact(profile, ["id", "name", "roots", "albumLevels", "albumSeparator", "includeAssignedAssets",
+        ...("folderAlbum" in profile ? ["folderAlbum"] : [])]) ||
         !uuid(profile.id) || ids.has(profile.id) || typeof profile.name !== "string" || !profile.name.trim() ||
         profile.name !== profile.name.trim() || profile.name.length > 80 || /[\u0000-\u001f\u007f]/.test(profile.name) ||
         names.has(profile.name.toLocaleLowerCase("de-DE")) ||
@@ -36,6 +38,15 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
         profile.albumLevels.includes(-1) && profile.albumLevels.length !== 1 ||
         typeof profile.albumSeparator !== "string" || !profile.albumSeparator.length || profile.albumSeparator.length > 16 ||
         /[\u0000-\u001f\u007f/\\]/.test(profile.albumSeparator) || typeof profile.includeAssignedAssets !== "boolean") invalid();
+    let folderAlbum: OrganizationCreatorProfile["folderAlbum"];
+    if ("folderAlbum" in profile) {
+      const options = profile.folderAlbum;
+      if (!record(options) || !exact(options, ["includeSubfolders", ...("albumId" in options ? ["albumId"] : [])]) ||
+          typeof options.includeSubfolders !== "boolean" || "albumId" in options && !uuid(options.albumId) ||
+          profile.roots.length !== 1) invalid();
+      folderAlbum = { includeSubfolders: options.includeSubfolders,
+        ...(typeof options.albumId === "string" ? { albumId: options.albumId } : {}) };
+    }
     ids.add(profile.id); names.add(profile.name.toLocaleLowerCase("de-DE"));
     const roots = profile.roots.map((root: unknown) => {
       if (!record(root) || !exact(root, ["rootId", "segments"]) || typeof root.rootId !== "string" ||
@@ -51,7 +62,8 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
            other.segments.every((part, i) => root.segments[i] === part)))) invalid();
     }
     return { id: profile.id, name: profile.name, roots, albumLevels: [...profile.albumLevels] as number[],
-      albumSeparator: profile.albumSeparator, includeAssignedAssets: profile.includeAssignedAssets };
+      albumSeparator: profile.albumSeparator, includeAssignedAssets: profile.includeAssignedAssets,
+      ...(folderAlbum ? { folderAlbum } : {}) };
   });
 }
 export function readOrganizationCreatorProfiles(database: DatabaseSync, key: Buffer, userId: string): OrganizationCreatorProfiles {
