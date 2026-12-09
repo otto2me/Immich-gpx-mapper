@@ -106,7 +106,7 @@
     finally { connectionBusy = false; busy = false; }
   }
   async function deleteConnection(connection: CreatorConnection) {
-    if (!confirm(`Quellverbindung „${connection.label}“ entfernen? Gemerkte Auswahlen mit dieser Verbindung müssen anschließend neu verbunden oder gelöscht werden. Immich bleibt unverändert.`)) return;
+    if (!confirm(`Quellverbindung „${connection.label}“ entfernen? Zugehörige gemerkte Auswahlen müssen vorher gelöscht werden. Immich-Alben und Dateien bleiben unverändert.`)) return;
     if (sourceConnectionId === connection.id && !discard()) return;
     connectionBusy = true; busy = true; error = ""; notice = "";
     try {
@@ -416,6 +416,7 @@
   <div class="actions">
     <button type="button" disabled={busy || loading} onclick={load}>Profile erneut laden</button>
     <button type="button" disabled={!ready || busy} onclick={() => edit()}>{singleAlbum ? "Neue Auswahl" : "Neues Profil"}</button>
+    {#if singleAlbum}<button type="button" disabled={!editingId || busy} onclick={remove}>Gemerkte Auswahl löschen</button>{/if}
   </div>
   {#if ready}
     <nav class="actions" aria-label="Gespeicherte Creator-Profile">

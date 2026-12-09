@@ -494,8 +494,9 @@ Die zusätzlichen Keys benötigen `user.read` und `asset.read`, werden pro
 Mapper-Konto verschlüsselt gespeichert und niemals zurückgeliefert oder im
 Profil-JSON exportiert. Sie sind einschließlich Kontozuordnung Bestandteil
 der verschlüsselten Mapper-Sicherung. Der Quellzugang wird optional mit der
-Auswahl gemerkt; nach Entfernen eines Zugangs müssen betroffene Auswahlen
-neu verbunden oder gelöscht werden.
+Auswahl gemerkt. Ein noch verwendeter Zugang kann nicht entfernt werden:
+zuerst die betroffenen Auswahlen unter **Gemerkte Auswahl verwenden**
+laden und **Gemerkte Auswahl löschen**. Dabei bleiben Immich-Alben erhalten.
 **Ziel bleibt das Konto des bisherigen persönlichen API-Keys.**
 Zusätzliche Keys lesen nur Ordner und Bilder; sie schreiben keine Alben.
 Das Zielkonto muss selbst auf jedes gewählte Bild zugreifen dürfen, etwa

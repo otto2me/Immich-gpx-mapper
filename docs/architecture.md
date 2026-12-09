@@ -675,6 +675,8 @@ Ziel-Key vor der Vorschau und erneut vor Reservierung sämtliche ausgewählten
 Assets per ID. Die geprüfte Sichtbarkeit schließt gesperrte Assets aus.
 Jeder Mutationsschritt prüft weiterhin beide gespeicherten Credentials.
 Entfernte oder geänderte Keys machen die Vorschau ungültig.
+Gespeicherte Auswahlen mit Verbindungs-ID verhindern deren Löschung,
+bis diese Auswahlen ausdrücklich entfernt wurden; keine verwaisten Profile.
 Quell-Keys werden niemals für Album-Mutationen benutzt; weder Rechte noch
 Besitz oder Dateien werden übertragen. Die neue Tabelle nimmt an
 Backup/Restore, Payload-Prüfung, User-Cascade und Schreibsperren teil;

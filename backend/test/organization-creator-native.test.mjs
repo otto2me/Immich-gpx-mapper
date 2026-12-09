@@ -183,6 +183,9 @@ test("additional read-only sources create and update private albums using only t
       payload: { expectedRevision: revision, profiles: [selected] } });
     assert.equal(saved.statusCode, 200, saved.body);
     assert.equal(saved.json().profiles[0].folderAlbum.sourceConnectionId, sourceConnectionId);
+    const referenced = await app.inject({ method: "DELETE", url: `${connectionsUrl}/${sourceConnectionId}`, headers });
+    assert.equal(referenced.statusCode, 409, referenced.body);
+    assert.match(referenced.json().message, /gemerkten Auswahlen/);
     const preview = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview",
       headers, payload: { profile: selected, includeSubfolders: true } });
     assert.equal(preview.statusCode, 200, preview.body);

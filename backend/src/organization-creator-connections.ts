@@ -8,6 +8,7 @@ import { encryptSecret, decryptSecret } from "./crypto.js";
 import { immichFetch } from "./immich-client.js";
 import { isOrganizationUuid } from "./organization-album-snapshot.js";
 import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
+import { readOrganizationCreatorProfiles } from "./organization-creator-profiles.js";
 
 type CreatorConnection = { id: string; label: string; ownerId: string; apiKey: string };
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -93,6 +94,10 @@ export function registerCreatorConnectionRoutes(
     const user = getSession(request);
     if (!user) fail("Anmeldung erforderlich", 401);
     if (!isOrganizationUuid(request.params.id)) fail("Ungültige Quellverbindung", 400);
+    if (readOrganizationCreatorProfiles(database, encryptionKey, user.id).profiles.some(
+      (profile) => profile.folderAlbum?.sourceConnectionId === request.params.id)) {
+      fail("Quellverbindung wird noch von gemerkten Auswahlen verwendet. Diese zuerst löschen; Immich-Alben bleiben erhalten.");
+    }
     const result = database.prepare("DELETE FROM organization_creator_connections WHERE user_id=? AND id=?").run(user.id, request.params.id);
     if (result.changes !== 1) fail("Quellverbindung nicht gefunden", 404);
     return { deleted: true };
