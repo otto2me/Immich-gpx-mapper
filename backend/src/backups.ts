@@ -238,6 +238,10 @@ export class BackupManager {
     if (this.operations.unresolved()) failure("Mapper-Schreibvorgang gesperrt: Ein Organisationsvorgang ist noch ungelöst", 503);
     this.activeWrites++;
   }
+  beginOrganizationRecovery() {
+    if (this.operation || this.activeWrites) failure("Andere Schreibvorgänge oder eine Sicherung laufen; bitte erneut versuchen", 409);
+    this.activeWrites++;
+  }
   endWrite(changed: boolean) {
     this.activeWrites = Math.max(0, this.activeWrites - 1);
     if (changed) this.markChanged();

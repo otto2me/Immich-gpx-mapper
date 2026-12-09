@@ -494,8 +494,14 @@ erneut prüfen** aktualisiert den Befund und verwirft alte Vorschauergebnisse.
 Bestätigte Zähler sind keine aktuelle Immich-Prüfung. Bei unklarem
 Schreibausgang keine automatische Wiederholung, Rücknahme oder Albumlöschung.
 Bei einem Fehler bleibt die Operationssperre bestehen und der Immich-Bestand
-muss überprüft werden. Eine automatische Recovery oder Freigabe der Sperre
-ist derzeit nicht verfügbar.
+muss überprüft werden. Der Creator-Bereich zeigt dafür die Anzahl begonnener
+Schreibaufrufe und den letzten journalisierten Aufruf. Nur wenn **kein**
+Schreibaufruf begonnen wurde und keine anderen Ausführungsjournale vorliegen,
+kann ein Administrator **Fehlversuch ohne Änderungen beenden** bestätigen.
+Dabei werden weder Immich noch Dateien geändert; Journal und Administrator-
+Bestätigung bleiben erhalten. Sobald ein Schreibaufruf begonnen wurde,
+bleibt die Sperre bestehen, auch bei bestätigter Antwort. Eine automatische
+Recovery, Rücknahme oder Freigabe möglicher Teilergebnisse gibt es nicht.
 
 Für spätere Dateiverschiebungen ist vorgesehen, die Rechte des jeweiligen
 Zielverzeichnisses zu übernehmen. Individuelle Datei-ACLs werden weder am Ziel

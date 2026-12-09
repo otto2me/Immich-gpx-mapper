@@ -569,7 +569,25 @@ und Ergebnisse in `creator_native_runs` und `creator_native_steps`. Vor jedem
 Schreibaufruf werden Session, Adminrolle, Profilrevision, Key und Operationsstatus
 erneut geprüft. Die Vorschau ist zehn Minuten gültig und bindet keine exakten
 Asset-IDs. Bei Fehler oder Neustart bleibt die Sperre zur manuellen Prüfung
-bestehen; automatische Recovery oder Sperrfreigabe sind nicht implementiert.
+bestehen; automatische Recovery oder Freigabe möglicher Teilergebnisse sind
+nicht implementiert.
+
+`GET /api/admin/album-organization/creator-native-recovery` bietet
+Administratoren eine ausschließlich lokale Journaldiagnose des gesperrten
+Creator-Laufs: geplante Albumnamen, Anzahl begonnener/unbestätigter
+Schreibaufrufe und letzter Aufruf. Der ausdrücklich bestätigte
+`POST .../creator-native-recovery/close-empty` beendet nur einen
+`recovery_required`-Creator mit exakt passender Vorgangs-ID, ohne jeglichen
+nativen Schreibschritt oder andere Ausführungs-/Sicherungsjournale.
+Prüfung, Administratorprotokoll in `creator_native_empty_closures` und
+Zustandswechsel erfolgen in einer `BEGIN IMMEDIATE`-Transaktion.
+`rolled_back` bedeutet hier unveränderten Ausgangsbestand, nicht ausgeführte
+Kompensation; sämtliche ursprünglichen Journalzeilen bleiben erhalten.
+Der eng begrenzte Endpunkt passiert das allgemeine Organisationsschloss,
+nicht aber Authentifizierung, Adminprüfung, Schreib-/Backupkoordination
+oder Restore-Sperre. Er ruft keine Immich-API auf. Bereits ein einziger
+begonnener Schreibschritt verhindert diese Freigabe unabhängig von dessen
+Bestätigungsstatus; Move- und laufende Creator-Vorgänge sind ausgeschlossen.
 
 Daneben bietet die UI standardmäßig einen einfachen Einzelordner-Modus über
 dieselben Vorschau-/Run-Routen: Das zusätzliche boolesche `includeSubfolders`

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { OrganizationOperations } from "../dist/organization-operations.js";
 
@@ -81,4 +82,77 @@ test("a restore database lock is released after a process exits abruptly", async
     try { assert.equal(reopened.reserve("move", "admin-1").state, "running"); }
     finally { reopened.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("empty creator recovery preserves its journal and audits the no-change closure durably", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-empty-creator-"));
+  let operations = await OrganizationOperations.open(root);
+  const id = "11111111-1111-4111-8111-111111111111";
+  try {
+    const active = operations.reserve("creator", "admin-1");
+    operations.beginNativeCreator(active.id, id, "a".repeat(64), ["/photos"], ["Trip"]);
+    assert.equal(operations.nativeCreatorRecovery(), null);
+    assert.throws(() => operations.closeEmptyNativeCreator(active.id, "admin-1"), { statusCode: 409 });
+    operations.requireRecovery(active.id);
+    assert.deepEqual(operations.nativeCreatorRecovery(), {
+      operationId: active.id, albumNames: ["Trip"], stepCount: 0, unconfirmedStepCount: 0,
+      canCloseWithoutChanges: true, lastStep: null
+    });
+    assert.throws(() => operations.lockMapperRestore(), { statusCode: 409 });
+    assert.equal(operations.closeEmptyNativeCreator(active.id, "admin-2").state, "rolled_back");
+    operations.close();
+    operations = await OrganizationOperations.open(root);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(operations.get(active.id).state, "rolled_back");
+    const db = new DatabaseSync(join(root, "organization-operations.sqlite"), { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT albums_json FROM creator_native_runs WHERE operation_id=?").get(active.id).albums_json, '["Trip"]');
+      assert.equal(db.prepare("SELECT closed_by FROM creator_native_empty_closures WHERE operation_id=?").get(active.id).closed_by, "admin-2");
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    } finally { db.close(); }
+    const next = operations.reserve("creator", "admin-1");
+    operations.requireRecovery(next.id);
+    assert.throws(() => operations.closeEmptyNativeCreator(active.id, "admin-2"), { statusCode: 409 });
+    assert.equal(operations.unresolved().id, next.id);
+    operations.closeEmptyNativeCreator(next.id, "admin-1");
+    const move = operations.reserve("move", "admin-1");
+    operations.requireRecovery(move.id);
+    assert.equal(operations.nativeCreatorRecovery(), null);
+    assert.throws(() => operations.closeEmptyNativeCreator(move.id, "admin-1"), { statusCode: 409 });
+  } finally { operations.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("creator recovery refuses both confirmed and uncertain writes and mixed journals", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-written-creator-"));
+  const operations = await OrganizationOperations.open(root);
+  try {
+    const active = operations.reserve("creator", "admin-1");
+    operations.beginNativeCreator(active.id, "profile", "a".repeat(64), ["/photos"], ["Trip"]);
+    const step = operations.beginNativeCreatorStep(active.id, "POST", "/api/albums", { albumName: "Trip" });
+    operations.requireRecovery(active.id);
+    for (const confirmed of [false, true]) {
+      if (confirmed) operations.confirmNativeCreatorStep(active.id, step, { albumId: "album" });
+      const diagnosis = operations.nativeCreatorRecovery();
+      assert.equal(diagnosis.stepCount, 1);
+      assert.equal(diagnosis.unconfirmedStepCount, confirmed ? 0 : 1);
+      assert.equal(diagnosis.lastStep.confirmed, confirmed);
+      assert.equal(diagnosis.canCloseWithoutChanges, false);
+      assert.throws(() => operations.closeEmptyNativeCreator(active.id, "admin-1"), { statusCode: 409 });
+      assert.equal(operations.unresolved().id, active.id);
+    }
+    const mixedRoot = join(root, "mixed"), mixed = await OrganizationOperations.open(mixedRoot);
+    try {
+      const current = mixed.reserve("creator", "admin-1");
+      mixed.beginNativeCreator(current.id, "profile", "a".repeat(64), ["/photos"], ["Trip"]);
+      mixed.requireRecovery(current.id);
+      const db = new DatabaseSync(join(mixedRoot, "organization-operations.sqlite"));
+      try {
+        db.prepare(`INSERT INTO backup_attempts(operation_id,archive_id,state,created_at)
+          VALUES(?,?,'intent',?)`).run(current.id, "11111111-1111-4111-8111-111111111111", new Date().toISOString());
+      } finally { db.close(); }
+      assert.equal(mixed.nativeCreatorRecovery().stepCount, 0);
+      assert.equal(mixed.nativeCreatorRecovery().canCloseWithoutChanges, false);
+      assert.throws(() => mixed.closeEmptyNativeCreator(current.id, "admin-1"), { statusCode: 409 });
+    } finally { mixed.close(); }
+  } finally { operations.close(); await rm(root, { recursive: true, force: true }); }
 });

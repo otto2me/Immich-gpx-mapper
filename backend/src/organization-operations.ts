@@ -24,6 +24,15 @@ export type OrganizationOperation = {
   updatedAt: string;
 };
 
+export type NativeCreatorRecovery = {
+  operationId: string;
+  albumNames: string[];
+  stepCount: number;
+  unconfirmedStepCount: number;
+  canCloseWithoutChanges: boolean;
+  lastStep: { method: string; path: string; confirmed: boolean } | null;
+};
+
 export type OrganizationFileStep = {
   id: string;
   operationId: string;
@@ -383,6 +392,11 @@ export class OrganizationOperations {
           created_at TEXT NOT NULL,
           confirmed_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS creator_native_empty_closures (
+          operation_id TEXT PRIMARY KEY REFERENCES operations(id),
+          closed_by TEXT NOT NULL CHECK(length(trim(closed_by)) > 0),
+          closed_at TEXT NOT NULL
+        );
       `);
       initializeOrganizationCopyJournal(database);
       initializeOrganizationCreatorJournal(database);
@@ -458,6 +472,61 @@ export class OrganizationOperations {
       if (!row) throw new Error("Creator-Abschluss nicht möglich");
       this.database.exec("COMMIT");
       return operation(row);
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  nativeCreatorRecovery(): NativeCreatorRecovery | null {
+    const row = this.database.prepare(`
+      SELECT id,
+        (SELECT albums_json FROM creator_native_runs WHERE operation_id=operations.id) AS albums_json,
+        (SELECT count(*) FROM creator_native_steps WHERE operation_id=operations.id) AS step_count,
+        (SELECT count(*) FROM creator_native_steps WHERE operation_id=operations.id AND confirmed_at IS NULL) AS pending_count,
+        NOT (
+          EXISTS (SELECT 1 FROM creator_runs WHERE operation_id=operations.id) OR
+          EXISTS (SELECT 1 FROM file_steps WHERE operation_id=operations.id) OR
+          EXISTS (SELECT 1 FROM database_steps WHERE operation_id=operations.id) OR
+          EXISTS (SELECT 1 FROM step_timeline WHERE operation_id=operations.id) OR
+          EXISTS (SELECT 1 FROM backup_attempts WHERE operation_id=operations.id) OR
+          EXISTS (SELECT 1 FROM backup_references WHERE operation_id=operations.id) OR
+          EXISTS (SELECT 1 FROM copy_groups WHERE operation_id=operations.id)
+        ) AS native_only
+      FROM operations WHERE kind='creator' AND state='recovery_required'
+    `).get() as { id: string; albums_json: string | null; step_count: number; pending_count: number; native_only: number } | undefined;
+    if (!row) return null;
+    const albumNames: unknown = row.albums_json === null ? [] : JSON.parse(row.albums_json);
+    if (!Array.isArray(albumNames) || !albumNames.every((name: unknown) =>
+      typeof name === "string" && name.length > 0 && name.length <= 255 && !/[\u0000-\u001f\u007f]/.test(name))) {
+      throw new Error("Ungültige Albumnamen im Creator-Journal");
+    }
+    const last = this.database.prepare(`SELECT method, path, confirmed_at FROM creator_native_steps
+      WHERE operation_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(row.id) as
+      { method: string; path: string; confirmed_at: string | null } | undefined;
+    return {
+      operationId: row.id, albumNames, stepCount: row.step_count, unconfirmedStepCount: row.pending_count,
+      canCloseWithoutChanges: row.native_only === 1 && row.step_count === 0,
+      lastStep: last ? { method: last.method, path: last.path, confirmed: last.confirmed_at !== null } : null
+    };
+  }
+
+  closeEmptyNativeCreator(operationId: string, closedBy: string): OrganizationOperation {
+    if (!validText(closedBy)) throw new Error("Administrator für Creator-Freigabe erforderlich");
+    if (this.restoreLocked) throw Object.assign(new Error("Mapper-Wiederherstellung läuft"), { statusCode: 409 });
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const recovery = this.nativeCreatorRecovery();
+      if (!recovery || recovery.operationId !== operationId || !recovery.canCloseWithoutChanges) {
+        throw Object.assign(new Error("Creator-Vorgang hat mögliche Änderungen oder wurde geändert; keine Freigabe"), { statusCode: 409 });
+      }
+      const now = new Date().toISOString();
+      this.database.prepare("INSERT INTO creator_native_empty_closures VALUES(?,?,?)").run(operationId, closedBy, now);
+      this.database.prepare("UPDATE operations SET state='rolled_back', updated_at=? WHERE id=?").run(now, operationId);
+      const result = this.get(operationId);
+      if (!result) throw new Error("Creator-Vorgang nicht gefunden");
+      this.database.exec("COMMIT");
+      return result;
     } catch (error) {
       this.database.exec("ROLLBACK");
       throw error;

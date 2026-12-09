@@ -14,7 +14,7 @@ import { registerNativeCreatorRoutes } from "../dist/organization-creator-native
 import { registerAdminRoutes } from "../dist/admin.js";
 import { saveOrganizationCreatorProfiles } from "../dist/organization-creator-profiles.js";
 import { encryptSecret } from "../dist/crypto.js";
-import { api, parseNativeCreatorPreview } from "../../frontend/src/lib/api.ts";
+import { api, parseNativeCreatorPreview, parseNativeCreatorRecovery } from "../../frontend/src/lib/api.ts";
 import { login, registerTestAuth, testConfig } from "./support.mjs";
 
 const enabled = process.env.NATIVE_CREATOR_INTEGRATION === "1";
@@ -140,7 +140,7 @@ async function folderApiFixture(run, assets, options) {
         method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
         payload: { profileId, expectedRevision: saved.revision, previewId }
       });
-      await run({ ...context, preview, execute, app, headers });
+      await run({ ...context, preview, execute, app, headers, backups, database, admin });
     } finally { await app.close(); database.close(); }
   }, assets, options);
 }
@@ -242,6 +242,61 @@ test("single-folder frontend binds preview scope and rejects inconsistent counts
     { ...native, assetCount: 0, includeSubfolders: false },
     { ...native, assetCount: 100001, includeSubfolders: false }
   ]) assert.throws(() => parseNativeCreatorPreview(value), /Ungültige/);
+});
+
+test("creator recovery remains admin-only, coordinated and limited to explicitly confirmed empty failures", async () => {
+  await folderApiFixture(async ({ app, headers, operations, calls, backups, database, admin }) => {
+    const url = "/api/admin/album-organization/creator-native-recovery";
+    const active = operations.reserve("creator", owner);
+    operations.beginNativeCreator(active.id, profileId, "a".repeat(64), ["/photos"], ["Trip"]);
+    operations.requireRecovery(active.id);
+    const close = (payload = { operationId: active.id, confirmNoChanges: true }, auth = headers) =>
+      app.inject({ method: "POST", url: `${url}/close-empty`, headers: auth, payload });
+    assert.equal((await app.inject({ url })).statusCode, 401);
+    assert.equal((await close(undefined, {})).statusCode, 401);
+    database.prepare("UPDATE users SET role='user' WHERE id=?").run(admin.id);
+    try {
+      assert.equal((await app.inject({ url, headers })).statusCode, 403);
+      assert.equal((await close()).statusCode, 403);
+    } finally { database.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id); }
+    const response = await app.inject({ url, headers });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.match(response.headers["cache-control"], /no-store/);
+    assert.equal(parseNativeCreatorRecovery(response.json()).canCloseWithoutChanges, true);
+    assert.equal((await close({ operationId: active.id, confirmNoChanges: false })).statusCode, 400);
+    assert.equal((await close({ operationId: albumId, confirmNoChanges: true })).statusCode, 409);
+    assert.throws(() => backups.beginWrite(), { statusCode: 503 });
+    backups.beginOrganizationRecovery();
+    try { assert.equal((await close()).statusCode, 409); }
+    finally { backups.endWrite(false); }
+    const original = backups.isRestoring;
+    backups.isRestoring = () => true;
+    try { assert.equal((await close()).statusCode, 503); }
+    finally { backups.isRestoring = original; }
+    const result = await close();
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(result.json(), { operationId: active.id, outcome: "no_changes" });
+    assert.equal(operations.unresolved(), null);
+    backups.beginWrite(); backups.endWrite(false);
+    assert.equal((await close()).statusCode, 409);
+    assert.equal(parseNativeCreatorRecovery((await app.inject({ url, headers })).json()), null);
+    assert.equal(calls.length, 0);
+    const changed = operations.reserve("creator", owner);
+    operations.beginNativeCreator(changed.id, profileId, "a".repeat(64), ["/photos"], ["Trip"]);
+    operations.beginNativeCreatorStep(changed.id, "POST", "/api/albums", { albumName: "Trip" });
+    operations.requireRecovery(changed.id);
+    const diagnosis = parseNativeCreatorRecovery((await app.inject({ url, headers })).json());
+    assert.equal(diagnosis.unconfirmedStepCount, 1);
+    assert.equal(diagnosis.canCloseWithoutChanges, false);
+    for (const invalid of [
+      { ...diagnosis, canCloseWithoutChanges: true },
+      { ...diagnosis, lastStep: null },
+      { ...diagnosis, unconfirmedStepCount: 2 },
+      { ...diagnosis, lastStep: { ...diagnosis.lastStep, path: "https://invalid.test/" } }
+    ]) assert.throws(() => parseNativeCreatorRecovery({ recovery: invalid }), /Ungültige/);
+    assert.equal((await close({ operationId: changed.id, confirmNoChanges: true })).statusCode, 409);
+    assert.equal(calls.length, 0);
+  }, [makeAsset()]);
 });
 
 test("pinned creator excludes substring path matches", { skip: !enabled }, async () => {

@@ -1,16 +1,18 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
-  import type { OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
+  import type { NativeCreatorRecovery, OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
   import { api, parseOrganizationCreatorProfiles, type OrganizationCreatorProfile, type OrganizationCreatorProfiles,
     type FolderRoot, type FolderListing, type NativeCreatorPreview } from "./api.js";
-  let { busy = $bindable(false), dirty = $bindable(false) }: { busy?: boolean; dirty?: boolean } = $props();
+  let { busy = $bindable(false), dirty = $bindable(false), onRecoveryCompleted }:
+    { busy?: boolean; dirty?: boolean; onRecoveryCompleted?: () => void } = $props();
   let saved = $state<OrganizationCreatorProfiles>({ revision: null, profiles: [] });
   let roots = $state<FolderRoot[]>([]);
   let listing = $state<FolderListing | null>(null);
   let loading = $state(true);
   let operation = $state<UnresolvedOrganizationOperation | null>(null);
   let creatorProgress = $state<OrganizationCreatorProgress | null>(null);
+  let recovery = $state<NativeCreatorRecovery | null>(null);
   let operationError = $state("");
   let operationLoading = $state(true);
   let operationRevision = 0;
@@ -66,13 +68,31 @@
   async function checkOperation() {
     const revision = ++operationRevision;
     preview = null; ++previewRevision;
-    operationLoading = true; operationError = ""; operation = null; creatorProgress = null;
+    operationLoading = true; operationError = ""; operation = null; creatorProgress = null; recovery = null;
     try {
       const result = await api.albumOrganizationOperation();
       if (revision !== operationRevision) return;
       operation = result.operation; creatorProgress = result.creatorProgress ?? null;
+      if (operation?.kind === "creator" && operation.state === "recovery_required" && !creatorProgress) {
+        const diagnosis = await api.nativeCreatorRecovery();
+        if (revision !== operationRevision) return;
+        if (diagnosis && diagnosis.operationId !== operation.id) throw new Error("Creator-Vorgang wurde geändert; Status erneut prüfen.");
+        recovery = diagnosis;
+      }
     } catch (reason) { if (revision === operationRevision) operationError = message(reason); }
     finally { if (revision === operationRevision) operationLoading = false; }
+  }
+  async function closeEmptyCreator() {
+    if (busy || operationLoading || !recovery?.canCloseWithoutChanges || recovery.operationId !== operation?.id) return;
+    if (!confirm("Diesen fehlgeschlagenen Creator-Lauf ohne Schreibschritte beenden und die Mapper-Sperre aufheben? Immich und Dateien werden nicht geändert. Das Journal bleibt erhalten.")) return;
+    busy = true; error = ""; notice = "";
+    try {
+      await api.closeEmptyNativeCreator(recovery.operationId);
+      await checkOperation();
+      if (!operation && !operationError) onRecoveryCompleted?.();
+      notice = "Fehlversuch ohne Schreibschritte beendet. Immich und Dateien wurden nicht geändert; das Journal bleibt erhalten.";
+    } catch (reason) { error = message(reason); await checkOperation(); }
+    finally { busy = false; }
   }
   async function browse(rootId: string, segments: string[]) {
     const revision = ++browseRevision;
@@ -233,7 +253,23 @@
         Neue Vorschauen bleiben gesperrt.</p>
       {#if operation.kind === "creator" && operation.state === "recovery_required" && !creatorProgress}
         <p>Vorgang <code>{operation.id}</code>: Immich-Alben und Zuordnungen prüfen.
-          Keine automatische Wiederholung oder Freigabe der Sperre verfügbar.</p>
+          Es erfolgt keine automatische Wiederholung.</p>
+        {#if recovery}
+          <p>Schreibjournal: {recovery.stepCount} begonnene Schreibaufrufe,
+            davon {recovery.unconfirmedStepCount} ohne bestätigte Antwort.</p>
+          {#if recovery.albumNames.length}<p>Geplante Albumziele: {recovery.albumNames.join(", ")}</p>{/if}
+          {#if recovery.lastStep}
+            <p>Letzter Schreibaufruf: <code>{recovery.lastStep.method} {recovery.lastStep.path}</code>
+              – {recovery.lastStep.confirmed ? "Antwort bestätigt" : "Ergebnis ungeklärt"}.</p>
+          {/if}
+          {#if recovery.canCloseWithoutChanges}
+            <p>Es wurde kein Schreibaufruf begonnen. Der Fehlversuch kann ohne Änderungen an Immich beendet werden.</p>
+            <button type="button" disabled={busy || operationLoading} onclick={closeEmptyCreator}>Fehlversuch ohne Änderungen beenden</button>
+          {:else}
+            <p>Eine Freigabe ist hier nicht möglich: Änderungen können nicht ausgeschlossen werden.
+              Erst das Teilergebnis prüfen; keine automatische Wiederholung oder Rücknahme.</p>
+          {/if}
+        {/if}
       {/if}
       {#if creatorProgress}<OrganizationCreatorStatus progress={creatorProgress} />{/if}
     {:else}<p>Kein ungelöster Organisationsvorgang registriert. Dies ist keine Ausführungsfreigabe.</p>{/if}

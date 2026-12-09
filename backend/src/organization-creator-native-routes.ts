@@ -72,6 +72,25 @@ export function registerNativeCreatorRoutes(
 ): void {
   const previews = new Map<string, CachedPreview>();
   let previewActive = false;
+  app.get("/api/admin/album-organization/creator-native-recovery", {
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async () => ({ recovery: operations.nativeCreatorRecovery() }));
+  app.post("/api/admin/album-organization/creator-native-recovery/close-empty", {
+    bodyLimit: 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const user = getSession(request), body = request.body;
+    if (!user) return reply.code(401).send({ message: "Anmeldung erforderlich" });
+    if (!record(body) || Object.keys(body).length !== 2 ||
+        !isOrganizationUuid(body.operationId) || body.confirmNoChanges !== true) {
+      return reply.code(400).send({ message: "Vorgangs-ID und ausdrückliche Bestätigung erforderlich" });
+    }
+    const operation = operations.closeEmptyNativeCreator(body.operationId, user.id);
+    request.log.info({ operationId: operation.id, userId: user.id }, "Creator-Fehlversuch ohne Schreibschritte beendet");
+    return { operationId: operation.id, outcome: "no_changes" };
+  });
   function current(request: FastifyRequest, userId: string, profileId: string, revision: string, key: string): OrganizationCreatorProfile {
     const session = getSession(request);
     const row = database.prepare("SELECT role FROM users WHERE id=?").get(userId);

@@ -1,4 +1,4 @@
-FROM node:26-alpine AS build
+FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS build
 ARG APP_VERSION=unknown
 ENV APP_VERSION=${APP_VERSION}
 WORKDIR /app
@@ -15,7 +15,7 @@ RUN npm prune --omit=dev
 
 FROM salvoxia/immich-folder-album-creator@sha256:0bcb08e37a5de9bf2a2d7c1b1b6898351cd4a244306983e1d8126777dc34e789 AS creator
 
-FROM node:26-alpine AS runtime
+FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS runtime
 RUN apk add --no-cache chromium chromium-swiftshader nss freetype harfbuzz ca-certificates ttf-freefont \
     postgresql16-client \
     && ln -s "$(command -v chromium-browser || command -v chromium)" /usr/local/bin/komoot-chromium

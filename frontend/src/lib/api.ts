@@ -947,6 +947,41 @@ export type OrganizationCreatorProfile = {
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
 export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[];
   assetCount?: number; includeSubfolders?: boolean };
+export type NativeCreatorRecovery = {
+  operationId: string; albumNames: string[]; stepCount: number; unconfirmedStepCount: number;
+  canCloseWithoutChanges: boolean; lastStep: { method: string; path: string; confirmed: boolean } | null;
+};
+export function parseNativeCreatorRecovery(value: unknown): NativeCreatorRecovery | null {
+  if (!isRecord(value) || !("recovery" in value)) throw new Error("Ungültige Creator-Diagnose");
+  const recovery = value.recovery;
+  if (recovery === null) return null;
+  if (!isRecord(recovery) || !isUuid(recovery.operationId) ||
+      !Array.isArray(recovery.albumNames) || recovery.albumNames.length > 10000 ||
+      !recovery.albumNames.every((name: unknown) =>
+        typeof name === "string" && name.length > 0 && name.length <= 255 && !/[\u0000-\u001f\u007f]/.test(name)) ||
+      typeof recovery.stepCount !== "number" || !Number.isSafeInteger(recovery.stepCount) || recovery.stepCount < 0 ||
+      typeof recovery.unconfirmedStepCount !== "number" || !Number.isSafeInteger(recovery.unconfirmedStepCount) ||
+      recovery.unconfirmedStepCount < 0 || recovery.unconfirmedStepCount > recovery.stepCount ||
+      typeof recovery.canCloseWithoutChanges !== "boolean" || recovery.canCloseWithoutChanges && recovery.stepCount !== 0 ||
+      (recovery.stepCount === 0) !== (recovery.lastStep === null)) {
+    throw new Error("Ungültige Creator-Diagnose");
+  }
+  let lastStep: NativeCreatorRecovery["lastStep"] = null;
+  if (recovery.lastStep !== null) {
+    const step = recovery.lastStep;
+    if (!isRecord(step) || typeof step.method !== "string" || !["POST", "PUT", "PATCH"].includes(step.method) ||
+        typeof step.path !== "string" || !step.path.startsWith("/api/") || step.path.length > 1024 ||
+        /[\u0000-\u001f\u007f]/.test(step.path) || typeof step.confirmed !== "boolean") {
+      throw new Error("Ungültige Creator-Diagnose");
+    }
+    lastStep = { method: step.method, path: step.path, confirmed: step.confirmed };
+  }
+  return {
+    operationId: recovery.operationId, albumNames: recovery.albumNames, stepCount: recovery.stepCount,
+    unconfirmedStepCount: recovery.unconfirmedStepCount, canCloseWithoutChanges: recovery.canCloseWithoutChanges,
+    lastStep
+  };
+}
 export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview {
   if (!isRecord(value) || !isUuid(value.previewId) || !Array.isArray(value.albums) || value.albums.length > 10000 ||
       !value.albums.every((name: unknown) => typeof name === "string" && name.length > 0 && name.length <= 255 &&
@@ -1376,6 +1411,17 @@ export const api = {
   organizationCreatorProfiles: async () => parseOrganizationCreatorProfiles(
     await request<unknown>("/api/admin/album-organization/creator-profiles")
   ),
+  nativeCreatorRecovery: async () => parseNativeCreatorRecovery(
+    await request<unknown>("/api/admin/album-organization/creator-native-recovery")
+  ),
+  closeEmptyNativeCreator: async (operationId: string) => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-native-recovery/close-empty", {
+      method: "POST", body: JSON.stringify({ operationId, confirmNoChanges: true })
+    });
+    if (!isRecord(result) || result.operationId !== operationId || result.outcome !== "no_changes") {
+      throw new Error("Ungültige Bestätigung der Creator-Freigabe");
+    }
+  },
   organizationCreatorPreview: async (profileId: string, expectedRevision: string) => parseOrganizationCreatorPreview(
     await request<unknown>("/api/admin/album-organization/creator-preview", {
       method: "POST", body: JSON.stringify({ profileId, expectedRevision })

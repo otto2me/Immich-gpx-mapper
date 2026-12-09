@@ -30,7 +30,12 @@ export async function registerAdminRoutes(app: FastifyInstance, database: Databa
         /^\/api\/admin\/album-organization\/creator-native-preview(?:\?.*)?$/.test(request.url));
     if (organizationEvidenceRead) return;
     if (!albumReadCanWrite && (["GET", "HEAD", "OPTIONS"].includes(request.method) || request.url.startsWith("/api/auth/") || request.url.startsWith("/api/backups"))) return;
-    backups.beginWrite();
+    if (request.method === "POST" &&
+        request.routeOptions.url === "/api/admin/album-organization/creator-native-recovery/close-empty") {
+      backups.beginOrganizationRecovery();
+    } else {
+      backups.beginWrite();
+    }
     writes.add(request);
   });
   app.addHook("onResponse", async (request, reply) => {

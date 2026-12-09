@@ -694,7 +694,7 @@
       <button class="secondary-button" type="button" disabled={settingsBusy} onclick={backToAlbums}>← Zur Albumübersicht</button>
     </div>
     {#if authenticated && user?.role === "admin"}
-      <FolderAlbums bind:busy={settingsBusy} bind:dirty={creatorDirty} />
+      <FolderAlbums bind:busy={settingsBusy} bind:dirty={creatorDirty} onRecoveryCompleted={() => { error = ""; }} />
     {:else}
       <h1>Folder Album Creator</h1>
       <p role="alert">{authenticated ? "Dieser Bereich ist nur für Administratoren verfügbar." : "Bitte mit einem Administratorkonto anmelden."}</p>

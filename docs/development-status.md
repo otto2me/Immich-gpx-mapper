@@ -61,6 +61,20 @@ Zuordnungen. Er erzeugt keine öffentlichen Freigaben. Der Original-Creator
 bleibt als erweiterter Modus verfügbar. Die Unterordneroption gilt für die
 aktuelle Vorschau und Ausführung, nicht als gespeicherte Profileinstellung.
 
+Für fehlgeschlagene native Creator-Läufe gibt es jetzt eine lesende
+Journaldiagnose und eine ausdrücklich bestätigte Freigabe ausschließlich
+bei null begonnenen Schreibaufrufen und ohne andere Ausführungsjournale.
+Vorgangs-ID und Zustand werden transaktional erneut geprüft, der
+Administrator protokolliert und alle ursprünglichen Journalzeilen erhalten.
+Weder Immich noch Dateien werden verändert. Mögliche Teilergebnisse,
+bestätigte oder unbestätigte Schreibaufrufe, laufende Creator-Läufe und Moves
+werden dadurch nicht freigegeben.
+
+Die Node-/Alpine-Basis des Docker-Builds ist auf den zuletzt erfolgreich
+verwendeten Digest gepinnt (Alpine 3.24.4). Der gleitende Tag wechselte auf
+eine Distribution ohne das benötigte Paket `postgresql16-client`; ein
+unbeabsichtigter Distributionswechsel wird damit vermieden.
+
 Für die Integration ist das Originalverhalten des Creators
 mit seiner eigenen Vorschau und anschließender Bestätigung gewünscht; eine
 exakte Übereinstimmung mit den Asset-IDs der bisherigen Mapper-Vorschau ist
