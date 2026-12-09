@@ -48,6 +48,11 @@ function mockImmich(options = {}) {
     else if (path === "api-keys/me") response = { permissions: ["asset.read", "album.read", "library.read", "user.read"] };
     else if (path === "users/me") response = { id: owner };
     else if (path === "libraries") response = knownLibraries;
+    else if (path === "view/folder/unique-paths") {
+      if (options.denyFolderRead) return Response.json({ message: "Forbidden" }, { status: 403 });
+      response = options.folderPaths ?? [...new Set(timeline.filter((item) => item.ownerId === owner)
+        .map((item) => item.originalPath.slice(0, item.originalPath.lastIndexOf("/"))))];
+    }
     else if (path === "albums") response = knownAlbums;
     else if (path === "search/metadata") {
       let source = body.albumIds ? options.albumAssets ?? [] :
@@ -95,11 +100,13 @@ test("creator browses indexed own external library folders without mapper mounts
     assert.equal(roots.length, 1);
     assert.equal(roots[0].path, "/external");
     const list = (segments) => listCreatorLibraryFolders(emptyConfig, apiKey, roots[0], segments, AbortSignal.timeout(10000));
-    assert.deepEqual((await list([])).entries.map((entry) => entry.name), ["Archived", "Other", "Trip"]);
+    assert.deepEqual((await list([])).entries.map((entry) => entry.name), ["Other", "Trip"]);
     assert.deepEqual((await list(["Trip"])).entries.map((entry) => entry.name), ["Day"]);
+    assert.deepEqual((await list(["Trip", "Day"])).entries, []);
     await assert.rejects(list([".."]), { statusCode: 400 });
     await assert.rejects(list(["Missing"]), { statusCode: 404 });
-    assert.ok(mock.calls.every((call) => call.method === "GET" || call.path === "search/metadata"));
+    assert.ok(mock.calls.every((call) => call.method === "GET"));
+    assert.ok(!mock.calls.some((call) => call.path === "search/metadata"));
   } finally { mock.restore(); }
 });
 
@@ -117,56 +124,56 @@ test("creator preview uses an Immich library root without filesystem inspection 
   } finally { mock.restore(); }
 });
 
-test("creator folder browser reads later asset pages without exposing foreign or prefix-matching folders", async () => {
-  const timeline = Array.from({ length: 1000 }, (_, index) => asset(`/external/First/${index}.jpg`));
-  timeline.push(asset("/external/Later/a.jpg"), asset("/external-other/NotSelected/a.jpg"));
-  const mock = mockImmich({ timeline });
+test("creator folder browser derives immediate ancestors and deduplicates folder paths without reading assets", async () => {
+  const mock = mockImmich({ folderPaths: ["/external/First", "/external/First/Deep/Leaf",
+    "/external/Later/Nested", "/external/First", "/external-other/NotSelected", "/another/Private"] });
   try {
     const emptyConfig = testConfig("/synthetic");
     const [root] = await collectCreatorLibraryRoots(emptyConfig, apiKey, AbortSignal.timeout(10000));
     const listing = await listCreatorLibraryFolders(emptyConfig, apiKey, root, [], AbortSignal.timeout(10000));
     assert.deepEqual(listing.entries.map((entry) => entry.name), ["First", "Later"]);
-    assert.ok(mock.calls.some((call) => call.path === "search/metadata" && call.body.cursor === "1000"));
+    assert.deepEqual((await listCreatorLibraryFolders(emptyConfig, apiKey, root, ["Later"],
+      AbortSignal.timeout(10000))).entries.map((entry) => entry.name), ["Nested"]);
+    assert.ok(!mock.calls.some((call) => call.path === "search/metadata"));
   } finally { mock.restore(); }
 });
 
-test("creator folder browser scopes searches before the asset limit in a large library", async () => {
-  const outside = Array.from({ length: 100001 }, (_, index) => ({
+test("creator folder browser lists four folders in a 460000 asset library using one folder request", async () => {
+  const names = ["One", "Two", "Three", "Four"];
+  const timeline = Array.from({ length: 460000 }, (_, index) => ({
     id: `aaaaaaaa-aaaa-4aaa-8aaa-${String(index).padStart(12, "0")}`,
-    ownerId: owner, libraryId, originalPath: `/external/Other/${index}.jpg`
+    ownerId: owner, libraryId, originalPath: `/external/${names[index % names.length]}/${index}.jpg`
   }));
-  const timeline = [...outside, ...["One", "Two", "Three", "Four"].map((name) => asset(`/external/dockertest/${name}/a.jpg`)),
-    asset("/external/dockertest-other/Wrong/a.jpg"), asset("/external/dockertest/Foreign/a.jpg", { libraryId: randomUUID() })];
   const mock = mockImmich({ timeline });
   try {
     const [root] = await collectCreatorLibraryRoots(config(), apiKey, AbortSignal.timeout(10000));
-    const listing = await listCreatorLibraryFolders(config(), apiKey, root, ["dockertest"], AbortSignal.timeout(10000));
+    const listing = await listCreatorLibraryFolders(config(), apiKey, root, [], AbortSignal.timeout(10000));
     assert.deepEqual(listing.entries.map((entry) => entry.name), ["Four", "One", "Three", "Two"]);
-    const searches = mock.calls.filter((call) => call.path === "search/metadata");
-    assert.equal(searches.length, 2);
-    for (const { body } of searches) {
-      assert.equal(body.filter.libraryId.eq, libraryId);
-      assert.equal(body.filter.originalPath.startsWith, "/external/dockertest/");
-    }
+    assert.equal(mock.calls.filter((call) => call.path === "view/folder/unique-paths").length, 1);
+    assert.equal(mock.calls.filter((call) => call.path === "search/metadata").length, 0);
   } finally { mock.restore(); }
 });
 
-test("creator folder browser refuses missing or repeated cursors instead of returning partial folders", async () => {
-  const timeline = Array.from({ length: 1001 }, (_, index) => asset(`/external/Trip/${index}.jpg`));
-  for (const repeated of [false, true]) {
-    const mock = mockImmich({ timeline, transform(response, call) {
-      if (call.path === "search/metadata") {
-        if (repeated) response.assets.nextCursor = "1000";
-        else delete response.assets.nextCursor;
-      }
-      return response;
-    } });
+test("creator folder browser rejects malformed or oversized folder listings without partial results", async () => {
+  for (const folderPaths of [{ paths: [] }, ["/external/Trip", null], ["/external/Trip/../Other"],
+    ["/external/Trip/"], Array.from({ length: 1001 }, (_, index) => `/external/Folder${index}`)]) {
+    const mock = mockImmich({ folderPaths });
     try {
       const [root] = await collectCreatorLibraryRoots(config(), apiKey, AbortSignal.timeout(10000));
       await assert.rejects(listCreatorLibraryFolders(config(), apiKey, root, [], AbortSignal.timeout(10000)),
-        /Unvollständige Immich-Assetsuche/);
+        /Ungültig|ungültig|mehr als 1000/);
     } finally { mock.restore(); }
   }
+});
+
+test("creator folder browser reports missing folder.read without falling back to asset scans", async () => {
+  const mock = mockImmich({ denyFolderRead: true });
+  try {
+    const [root] = await collectCreatorLibraryRoots(config(), apiKey, AbortSignal.timeout(10000));
+    await assert.rejects(listCreatorLibraryFolders(config(), apiKey, root, [], AbortSignal.timeout(10000)),
+      (error) => error.statusCode === 403 && /folder.read/.test(error.message));
+    assert.equal(mock.calls.filter((call) => call.path === "search/metadata").length, 0);
+  } finally { mock.restore(); }
 });
 
 test("creator folder API supports library selections without mounting them in the mapper", async () => {

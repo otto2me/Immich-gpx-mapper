@@ -63,7 +63,11 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
       result = [{ id: library, ownerId: options.sourceOwnerId ?? owner, importPaths: ["/photos"] }];
     }
     else if (path === "/api/api-keys/me") result = { permissions: source
-      ? options.sourcePermissions ?? ["asset.read", "user.read"] : options.permissions ?? ["all"] };
+      ? options.sourcePermissions ?? ["asset.read", "user.read", "folder.read"] : options.permissions ?? ["all"] };
+    else if (path === "/api/view/folder/unique-paths") {
+      result = [...new Set(assets.filter((item) => item.ownerId === (source ? options.sourceOwnerId : options.ownerId ?? owner) &&
+        item.visibility === "timeline").map((item) => item.originalPath.slice(0, item.originalPath.lastIndexOf("/"))))];
+    }
     else if (path === "/api/search/metadata") {
       const byAlbum = data?.albumIds || data?.filter?.albumIds;
       let items = byAlbum ? assets.filter((item) => members.has(item.id)) : assets;
@@ -178,6 +182,8 @@ test("additional read-only sources create and update private albums using only t
     const query = new URLSearchParams({ sourceConnectionId, rootId: input.roots[0].rootId, segments: "[]" });
     const folders = await app.inject({ url: `/api/admin/album-organization/creator-folders?${query}`, headers });
     assert.deepEqual(folders.json().entries.map((item) => item.name), ["Trip"]);
+    assert.ok(calls.some((call) => call.source && call.path === "/api/view/folder/unique-paths"));
+    assert.ok(!calls.some((call) => call.path === "/api/search/metadata"));
     const selected = { ...input, folderAlbum: { includeSubfolders: true, sourceConnectionId } };
     const saved = await app.inject({ method: "PUT", url: "/api/admin/album-organization/creator-profiles", headers,
       payload: { expectedRevision: revision, profiles: [selected] } });
@@ -301,6 +307,17 @@ test("changed or deleted source credentials invalidate accepted previews before 
     assert.equal(operations.unresolved(), null);
     assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
   }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner });
+});
+
+test("additional source registration requires folder.read without persisting an unusable key", async () => {
+  await folderApiFixture(async ({ app, headers, database }) => {
+    const response = await app.inject({ method: "POST", url: connectionsUrl, headers,
+      payload: { label: "Family", apiKey: "synthetic-source" } });
+    assert.equal(response.statusCode, 403, response.body);
+    assert.match(response.json().message, /folder.read/);
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM organization_creator_connections").get().count, 0);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }],
+  { sourceOwnerId: sourceOwner, sourcePermissions: ["asset.read", "user.read"] });
 });
 
 test("source credentials are encrypted, never returned, mapper-user isolated and guarded with ordinary writes", async () => {

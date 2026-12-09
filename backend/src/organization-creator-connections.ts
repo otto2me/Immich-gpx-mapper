@@ -72,8 +72,8 @@ export function registerCreatorConnectionRoutes(
         fail("Quellkonto konnte nicht geprüft werden", 502);
       }
       const permissions: string[] = info.permissions;
-      if (!permissions.includes("all") && ["user.read", "asset.read"].some((permission) => !permissions.includes(permission))) {
-        fail("Quell-Key benötigt user.read und asset.read", 403);
+      if (!permissions.includes("all") && ["user.read", "asset.read", "folder.read"].some((permission) => !permissions.includes(permission))) {
+        fail("Quell-Key benötigt user.read, asset.read und folder.read", 403);
       }
       return owner.id;
     });

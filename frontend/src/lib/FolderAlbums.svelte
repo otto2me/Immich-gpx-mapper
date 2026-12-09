@@ -433,7 +433,7 @@
       <p>Zusätzliche Keys öffnen mit Immich 3.4.2 Bibliotheken anderer Konten auf demselben Immich-Server.
         Sie werden verschlüsselt und nur für deine Ordner-Alben gespeichert.
         Ziel bleibt dein persönliches Immich-Konto. Dieses benötigt selbst Zugriff auf die Bilder,
-        etwa über eine Partner- oder Albumfreigabe. Quell-Keys benötigen user.read und asset.read.
+        etwa über eine Partner- oder Albumfreigabe. Quell-Keys benötigen user.read, asset.read und folder.read.
         Der persönliche Key muss den Bibliothekskatalog als Immich-Administrator mit library.read lesen dürfen;
         das zusätzliche Quellkonto benötigt keine Administratorrolle.</p>
       <form onsubmit={(event) => { event.preventDefault(); void addConnection(); }}>
@@ -463,7 +463,7 @@
         {#if !singleAlbum}<label>Profilname<input required maxlength="80" bind:value={name} oninput={edited} /></label>{/if}
         {#if !singleAlbum || step === 1}
         <h2>1. Quellordner auswählen</h2>
-        <p>Wähle einen Importpfad deiner Immich-Bibliotheken und darin einen bereits indexierten Ordner. Dafür sind keine zusätzlichen Mounts im Mapper nötig. Leere oder noch nicht indexierte Ordner werden nicht angezeigt.</p>
+        <p>Wähle einen Importpfad deiner Immich-Bibliotheken und darin einen bereits indexierten Ordner. Dafür sind keine zusätzlichen Mounts im Mapper nötig. Immich liefert Ordner mit Timeline-Bildern; leere, noch nicht indexierte und reine Archivordner werden nicht angezeigt.</p>
         {#if singleAlbum}
           <label>Quellzugang
             <select value={sourceConnectionId} disabled={busy || rootsLoading} onchange={(event) => {

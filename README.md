@@ -442,12 +442,13 @@ Mapper-ZIP-Sicherung. **Speichern ist keine Vorschau oder Ausführung:**
 Immich-Alben und Dateien bleiben unverändert.
 
 Für die Ordnerauswahl können die Importpfade der eigenen externen
-Immich-Bibliotheken verwendet werden. Unterordner werden aus den in Immich
-indexierten Timeline- und Archiv-Assets ermittelt; dafür braucht der Mapper
+Immich-Bibliotheken verwendet werden. Unterordner werden über Immichs
+Ordnerpfad-API (`view/folder/unique-paths`, Recht `folder.read`) ermittelt; dafür braucht der Mapper
 keinen zusätzlichen Foto-Mount und keine Quellpfadzuordnung. Leere und noch
-nicht indexierte Ordner sind dort nicht sichtbar. Der Ordnerbrowser prüft
-höchstens 100.000 Assets innerhalb der ausgewählten Bibliothek und des
-gewählten Ordners sowie 1.000 Unterordner pro Verzeichnis;
+nicht indexierte sowie reine Archivordner sind dort nicht sichtbar.
+Die API liefert Pfade von Ordnern mit Timeline-Assets des gewählten Quellkontos.
+Der Browser lädt und zählt keine einzelnen Bilder, auch nicht bei Bibliotheken
+mit mehr als 100.000 Bildern. Er zeigt höchstens 1.000 Unterordner pro Verzeichnis;
 bei Überschreitung wird kein Teilergebnis angezeigt. Bereits konfigurierte
 Mapper-Roots bleiben für bestehende Profile verfügbar.
 
@@ -490,7 +491,7 @@ Für zusätzliche Ordnerzugänge auf **demselben Immich-Server** unter
 hinterlegen und im Explorer den gewünschten **Quellzugang** auswählen.
 Diese Erweiterung unterstützt ausschließlich Immich **3.4.2**, da sich die
 kontoübergreifenden Freigaberechte von 3.3.5 unterscheiden.
-Die zusätzlichen Keys benötigen `user.read` und `asset.read`, werden pro
+Die zusätzlichen Keys benötigen `user.read`, `asset.read` und `folder.read`, werden pro
 Mapper-Konto verschlüsselt gespeichert und niemals zurückgeliefert oder im
 Profil-JSON exportiert. Sie sind einschließlich Kontozuordnung Bestandteil
 der verschlüsselten Mapper-Sicherung. Der Quellzugang wird optional mit der

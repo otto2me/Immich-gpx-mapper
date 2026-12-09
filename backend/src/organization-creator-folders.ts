@@ -85,7 +85,7 @@ export async function* searchCreatorFolderAssets(
             !isOrganizationUuid(asset.ownerId) || typeof asset.originalPath !== "string" ||
             !(asset.libraryId === null || isOrganizationUuid(asset.libraryId))) fail("Ungültige Immich-Assetdaten");
         ids.add(asset.id);
-        if (ids.size > 100_000) fail("Creator-Ordnerbrowser überschreitet 100000 Assets im ausgewählten Ordner", 422);
+        if (ids.size > 100_000) fail("Albumauswahl überschreitet 100000 Assets im ausgewählten Ordner", 422);
         if (asset.ownerId !== root.ownerId || asset.libraryId !== root.libraryId) continue;
         if (!isCanonicalOrganizationAbsolutePath(asset.originalPath)) fail("Ungültiger externer Immich-Assetpfad");
         if (!asset.originalPath.startsWith(`${directory}/`)) continue;
@@ -107,12 +107,26 @@ export async function listCreatorLibraryFolders(
 ): Promise<{ rootId: string; segments: string[]; entries: Array<{ name: string; available: true; reason: null }> }> {
   if (!Array.isArray(input) || input.length > 64 || !input.every(segment)) fail("Ungültige Ordnerauswahl", 400);
   const segments: string[] = [...input], directory = [root.path, ...segments].join("/");
+  let paths: unknown;
+  try { paths = await read(config, key, "view/folder/unique-paths", signal); }
+  catch (error) {
+    if (record(error) && [401, 403].includes(Number(error.upstreamStatus))) {
+      fail("Der Immich-Ordnerbrowser benötigt folder.read für den gewählten Quell-Key", 403);
+    }
+    throw error;
+  }
+  if (!Array.isArray(paths) || !paths.every((path: unknown) => typeof path === "string")) {
+    fail("Ungültige Immich-Ordnerliste");
+  }
   const entries = new Set<string>();
   let directoryFound = segments.length === 0;
-  for await (const asset of searchCreatorFolderAssets(config, key, { ...root, path: directory }, signal)) {
-    const relative = asset.originalPath.slice(directory.length + 1).split("/");
+  for (const path of paths) {
+    if (path !== directory && !path.startsWith(`${directory}/`)) continue;
+    if (!isCanonicalOrganizationAbsolutePath(path)) fail("Ungültiger externer Immich-Ordnerpfad");
+    const relative = path === directory ? [] : path.slice(directory.length + 1).split("/");
+    if (!relative.every(segment)) fail("Immich-Ordnerpfad enthält ungültige Verzeichnisnamen", 422);
     directoryFound = true;
-    if (relative.length > 1) entries.add(relative[0]);
+    if (relative.length > 0) entries.add(relative[0]);
     if (entries.size > 1000) fail("Verzeichnis enthält mehr als 1000 indexierte Unterordner", 422);
   }
   if (!directoryFound) fail("Indexierter Immich-Ordner nicht gefunden", 404);

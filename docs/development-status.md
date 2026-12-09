@@ -126,8 +126,13 @@ oder Mapper-Quellpfadzuordnungen sollen nicht vorausgesetzt werden.
 
 Für die bisherige lesende Mapper-Vorschau können eigene externe
 Immich-Bibliothekspfade inzwischen ohne zusätzliche Mapper-Mounts ausgewählt
-werden. Der Ordnerbrowser verwendet indexierte Timeline- und Archiv-Assets;
-leere oder noch nicht indexierte Ordner werden nicht angezeigt. Der
+werden. Der Ordnerbrowser liest ausschließlich eindeutige Ordnerpfade über
+Immichs `view/folder/unique-paths` mit dem gewählten Quell-Key (`folder.read`),
+keine einzelnen Assetseiten. Bibliotheken mit 460.000 Bildern und nur vier
+Ordnern werden durch einen gezielten Regressionstest abgedeckt. Die Zahl der
+Bilder begrenzt die Navigation nicht; die Assetgrenze gilt erst für die
+Albumprüfung. Immich liefert dort nur Ordner mit Timeline-Assets; leere,
+noch nicht indexierte und reine Archivordner werden nicht angezeigt. Der
 Original-Creator wird für die neue native Vorschau und den bestätigten Lauf gestartet.
 
 Für eine spätere Ausführung kann die Vorschau nun intern erneut gelesen und

@@ -660,7 +660,7 @@ einem unzulässigen Write.
 benannte Verbindungen mit AES-verschlüsseltem, an User und Verbindungs-ID
 gebundenem Schema-1-Payload. Die Admin-Routen `GET/POST .../creator-connections`
 und `DELETE .../creator-connections/:id` liefern keine Keys zurück.
-Quell-Key-Rechte sind `user.read` und `asset.read`.
+Quell-Key-Rechte sind `user.read`, `asset.read` und `folder.read`.
 Ordnerbrowser und Profilspeicherung prüfen die Identität mit dem ausdrücklich
 gewählten Quell-Key. Immich 3.4.2 beschränkt `GET /libraries` auf Administratoren;
 der Katalog wird deshalb immer mit dem persönlichen Key samt `library.read`
@@ -752,13 +752,16 @@ Der Collector akzeptiert ausschließlich Immich 3.3.5 und prüft `asset.read`,
 fehlende spätere Rechte werden ausgewiesen; diese Mapper-Vorschau selbst
 schaltet keinen Lauf frei. Quellpräfixe können aus den
 eigenen externen Immich-Bibliotheken stammen, ohne lokale Foto-Mounts oder
-Quellpfadzuordnungen. Der Creator-Ordnerbrowser ermittelt Unterordner aus
-indexierten Timeline- und Archivassets; leere und nicht indexierte Ordner
-sind nicht sichtbar. Die strukturierte Immich-Suche begrenzt Bibliothek,
-segmentgenaues Ordnerpräfix und Sichtbarkeit bereits serverseitig; weitere
-Seiten werden per Cursor gelesen. Er liest höchstens 100.000 Assets in
-dieser Auswahl und zeigt
-höchstens 1.000 Unterordner ohne Teilergebnis an. Für bereits konfigurierte
+Quellpfadzuordnungen. Der Creator-Ordnerbrowser liest mit dem gewählten Quell-Key
+`GET /view/folder/unique-paths` (Recht `folder.read`). Immich begrenzt diese
+distinct Ordnerpfade auf eigene, nicht gelöschte Timeline-Assets. Leere, nicht
+indexierte und reine Archivordner sind nicht sichtbar. Der Mapper begrenzt die
+Pfade segmentgenau auf den gewählten Importpfad und zeigt höchstens 1.000
+direkte Unterordner ohne Teilergebnis an. Der Browser liest keine Assetseiten
+und hat keine bildanzahlabhängige Grenze. Erst die Albumprüfung liest die
+Assets per strukturierter Suche mit Bibliothek, segmentgenauem Ordnerpräfix,
+Sichtbarkeit und Cursor; deren 100.000-Asset-Grenze bleibt bestehen.
+Für bereits konfigurierte
 Mapper-Roots bleibt die bijektive Root-/Immich-Pfadzuordnung verfügbar;
 diese Verzeichnisse werden ohne Symlink-/Mountüberschreitung geöffnet und
 vor/nach der Prüfung anhand Gerät/Inode/Mount-ID verglichen. Beide Varianten
