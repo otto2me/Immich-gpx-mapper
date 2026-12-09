@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { AppConfig } from "./config.js";
 import type { OrganizationCreatorProfile } from "./organization-creator-profiles.js";
 import type { OrganizationOperations } from "./organization-operations.js";
-import { isOrganizationUuid } from "./organization-album-snapshot.js";
+import { isOrganizationUuid, organizationAlbumOwnedBy } from "./organization-album-snapshot.js";
 import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 
 export type NativeCreatorRoot = { path: string; libraryId: string; ownerId: string };
@@ -158,7 +158,7 @@ export async function runNativeCreator(
           const ids: string[] = data.ids;
           const album = await immich(config, key, `albums/${albumMatch[1]}`, "GET", undefined, requestSignal);
           if (album.status !== 200 || !record(album.data) || album.data.id !== albumMatch[1] ||
-              album.data.ownerId !== roots[0].ownerId || typeof album.data.albumName !== "string" ||
+              !organizationAlbumOwnedBy(album.data, roots[0].ownerId) || typeof album.data.albumName !== "string" ||
               !execution.preview.albums.includes(album.data.albumName)) throw failure("Creator-Zielalbum ist nicht bestätigt");
           for (let offset = 0; offset < ids.length; offset += 10) {
             const results = await Promise.all(ids.slice(offset, offset + 10).map((id) =>
@@ -199,7 +199,7 @@ export async function runNativeCreator(
         if (result.status < 200 || result.status >= 300) throw failure(`Immich-Schreibaufruf fehlgeschlagen (HTTP ${result.status})`);
         if (method === "POST") {
           if (!record(result.data) || !isOrganizationUuid(result.data.id) ||
-              result.data.ownerId !== roots[0].ownerId || !record(data) || result.data.albumName !== data.albumName) {
+              !organizationAlbumOwnedBy(result.data, roots[0].ownerId) || !record(data) || result.data.albumName !== data.albumName) {
             throw failure("Immich lieferte ein ungültiges neues Album");
           }
           created.add(result.data.id);

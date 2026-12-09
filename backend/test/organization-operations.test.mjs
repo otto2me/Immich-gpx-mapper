@@ -96,7 +96,7 @@ test("empty creator recovery preserves its journal and audits the no-change clos
     operations.requireRecovery(active.id);
     assert.deepEqual(operations.nativeCreatorRecovery(), {
       operationId: active.id, albumNames: ["Trip"], stepCount: 0, unconfirmedStepCount: 0,
-      canCloseWithoutChanges: true, lastStep: null
+      canCloseWithoutChanges: true, canCheckMissingAlbum: false, lastStep: null
     });
     assert.throws(() => operations.lockMapperRestore(), { statusCode: 409 });
     assert.equal(operations.closeEmptyNativeCreator(active.id, "admin-2").state, "rolled_back");
@@ -155,4 +155,66 @@ test("creator recovery refuses both confirmed and uncertain writes and mixed jou
       assert.throws(() => mixed.closeEmptyNativeCreator(current.id, "admin-1"), { statusCode: 409 });
     } finally { mixed.close(); }
   } finally { operations.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("missing-album closure preserves the unconfirmed step and records account, target and actor durably", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mapper-missing-album-"));
+  let operations = await OrganizationOperations.open(root);
+  try {
+    const active = operations.reserve("creator", "admin-1");
+    operations.beginNativeCreator(active.id, "profile", "a".repeat(64), ["/photos"], ["Trip"]);
+    const step = operations.beginNativeCreatorStep(active.id, "POST", "/api/albums", { albumName: "Trip" });
+    operations.requireRecovery(active.id);
+    const creation = operations.unconfirmedNativeAlbumCreation(active.id);
+    assert.deepEqual(creation, { stepId: step, albumName: "Trip" });
+    assert.throws(() => operations.closeMissingNativeAlbum(active.id, { ...creation, stepId: "other" }, "owner", "admin-2"), { statusCode: 409 });
+    assert.throws(() => operations.closeMissingNativeAlbum(active.id, { ...creation, albumName: "Other" }, "owner", "admin-2"), { statusCode: 409 });
+    operations.closeMissingNativeAlbum(active.id, creation, "owner", "admin-2");
+    operations.close();
+    operations = await OrganizationOperations.open(root);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(operations.get(active.id).state, "rolled_back");
+    const db = new DatabaseSync(join(root, "organization-operations.sqlite"), { readOnly: true });
+    try {
+      const audit = db.prepare("SELECT * FROM creator_native_missing_album_closures WHERE operation_id=?").get(active.id);
+      assert.equal(audit.step_id, step);
+      assert.equal(audit.album_name, "Trip");
+      assert.equal(audit.immich_owner_id, "owner");
+      assert.equal(audit.closed_by, "admin-2");
+      assert.equal(audit.same_account_confirmed, 1);
+      assert.ok(Number.isFinite(Date.parse(audit.checked_at)));
+      const original = db.prepare("SELECT * FROM creator_native_steps WHERE id=?").get(step);
+      assert.equal(original.confirmed_at, null);
+      assert.equal(original.result_json, null);
+      assert.equal(original.body_json, '{"albumName":"Trip"}');
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    } finally { db.close(); }
+    assert.throws(() => operations.closeMissingNativeAlbum(active.id, creation, "owner", "admin-2"), { statusCode: 409 });
+  } finally { operations.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("missing-album recovery rejects assigned assets, other targets, extra steps and mixed journals", async () => {
+  for (const shape of ["assets", "name", "extra", "confirmed", "mixed", "path"]) {
+    const root = await mkdtemp(join(tmpdir(), "mapper-missing-album-blocked-"));
+    const operations = await OrganizationOperations.open(root);
+    try {
+      const active = operations.reserve("creator", "admin-1");
+      operations.beginNativeCreator(active.id, "profile", "a".repeat(64), ["/photos"], ["Trip"]);
+      const step = operations.beginNativeCreatorStep(active.id, "POST", shape === "path" ? "/api/albums/other" : "/api/albums",
+        { albumName: shape === "name" ? "Other" : "Trip", ...(shape === "assets" ? { assetIds: ["asset"] } : {}) });
+      if (shape === "confirmed" || shape === "extra") operations.confirmNativeCreatorStep(active.id, step, { id: "album" });
+      if (shape === "extra") operations.beginNativeCreatorStep(active.id, "PUT", "/api/albums/album/assets", { ids: ["asset"] });
+      operations.requireRecovery(active.id);
+      if (shape === "mixed") {
+        const db = new DatabaseSync(join(root, "organization-operations.sqlite"));
+        try { db.prepare("INSERT INTO backup_attempts(operation_id,archive_id,state,created_at) VALUES(?,?,'intent',?)")
+          .run(active.id, "11111111-1111-4111-8111-111111111111", new Date().toISOString()); }
+        finally { db.close(); }
+      }
+      assert.equal(operations.nativeCreatorRecovery().canCheckMissingAlbum, false, shape);
+      assert.throws(() => operations.unconfirmedNativeAlbumCreation(active.id), { statusCode: 409 });
+      assert.throws(() => operations.closeMissingNativeAlbum(active.id, { stepId: step, albumName: "Trip" }, "owner", "admin-2"), { statusCode: 409 });
+      assert.equal(operations.unresolved().id, active.id);
+    } finally { operations.close(); await rm(root, { recursive: true, force: true }); }
+  }
 });

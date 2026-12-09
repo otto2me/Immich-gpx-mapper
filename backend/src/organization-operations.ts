@@ -30,6 +30,7 @@ export type NativeCreatorRecovery = {
   stepCount: number;
   unconfirmedStepCount: number;
   canCloseWithoutChanges: boolean;
+  canCheckMissingAlbum: boolean;
   lastStep: { method: string; path: string; confirmed: boolean } | null;
 };
 
@@ -397,6 +398,15 @@ export class OrganizationOperations {
           closed_by TEXT NOT NULL CHECK(length(trim(closed_by)) > 0),
           closed_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS creator_native_missing_album_closures (
+          operation_id TEXT PRIMARY KEY REFERENCES operations(id),
+          step_id TEXT NOT NULL REFERENCES creator_native_steps(id),
+          album_name TEXT NOT NULL,
+          immich_owner_id TEXT NOT NULL,
+          closed_by TEXT NOT NULL,
+          same_account_confirmed INTEGER NOT NULL CHECK(same_account_confirmed=1),
+          checked_at TEXT NOT NULL
+        );
       `);
       initializeOrganizationCopyJournal(database);
       initializeOrganizationCreatorJournal(database);
@@ -501,14 +511,56 @@ export class OrganizationOperations {
       typeof name === "string" && name.length > 0 && name.length <= 255 && !/[\u0000-\u001f\u007f]/.test(name))) {
       throw new Error("Ungültige Albumnamen im Creator-Journal");
     }
-    const last = this.database.prepare(`SELECT method, path, confirmed_at FROM creator_native_steps
+    const last = this.database.prepare(`SELECT method, path, body_json, confirmed_at FROM creator_native_steps
       WHERE operation_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(row.id) as
-      { method: string; path: string; confirmed_at: string | null } | undefined;
+      { method: string; path: string; body_json: string; confirmed_at: string | null } | undefined;
+    const body: unknown = last ? JSON.parse(last.body_json) : null;
+    const albumCreation = !!body && typeof body === "object" && Object.keys(body).length === 1 &&
+      "albumName" in body && typeof body.albumName === "string" && albumNames.includes(body.albumName);
     return {
       operationId: row.id, albumNames, stepCount: row.step_count, unconfirmedStepCount: row.pending_count,
       canCloseWithoutChanges: row.native_only === 1 && row.step_count === 0,
+      canCheckMissingAlbum: row.native_only === 1 && row.step_count === 1 && row.pending_count === 1 &&
+        last?.method === "POST" && last.path === "/api/albums" && albumCreation,
       lastStep: last ? { method: last.method, path: last.path, confirmed: last.confirmed_at !== null } : null
     };
+  }
+
+  unconfirmedNativeAlbumCreation(operationId: string): { stepId: string; albumName: string } {
+    const recovery = this.nativeCreatorRecovery();
+    if (!recovery || recovery.operationId !== operationId || !recovery.canCheckMissingAlbum) {
+      throw Object.assign(new Error("Keine isolierte ungeklärte Albumanlage; keine Freigabe"), { statusCode: 409 });
+    }
+    const step = this.database.prepare("SELECT id,body_json FROM creator_native_steps WHERE operation_id=?")
+      .get(operationId) as { id: string; body_json: string };
+    const body: unknown = JSON.parse(step.body_json);
+    if (!body || typeof body !== "object" || Object.keys(body).length !== 1 || !("albumName" in body) ||
+        typeof body.albumName !== "string" || !recovery.albumNames.includes(body.albumName)) {
+      throw Object.assign(new Error("Albumanlage enthält weitere oder widersprüchliche Änderungen; keine Freigabe"), { statusCode: 409 });
+    }
+    return { stepId: step.id, albumName: body.albumName };
+  }
+
+  closeMissingNativeAlbum(
+    operationId: string, expected: { stepId: string; albumName: string }, immichOwnerId: string, closedBy: string
+  ): void {
+    if (!validText(immichOwnerId) || !validText(closedBy)) throw new Error("Kontobestätigung für Creator-Freigabe erforderlich");
+    if (this.restoreLocked) throw Object.assign(new Error("Mapper-Wiederherstellung läuft"), { statusCode: 409 });
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.unconfirmedNativeAlbumCreation(operationId);
+      if (current.stepId !== expected.stepId || current.albumName !== expected.albumName) {
+        throw Object.assign(new Error("Creator-Schreibschritt wurde geändert; erneut prüfen"), { statusCode: 409 });
+      }
+      const now = new Date().toISOString();
+      this.database.prepare("INSERT INTO creator_native_missing_album_closures VALUES(?,?,?,?,?,1,?)")
+        .run(operationId, current.stepId, current.albumName, immichOwnerId, closedBy, now);
+      this.database.prepare("UPDATE operations SET state='rolled_back',updated_at=? WHERE id=?").run(now, operationId);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   closeEmptyNativeCreator(operationId: string, closedBy: string): OrganizationOperation {

@@ -14,6 +14,7 @@ import { registerNativeCreatorRoutes } from "../dist/organization-creator-native
 import { registerAdminRoutes } from "../dist/admin.js";
 import { saveOrganizationCreatorProfiles } from "../dist/organization-creator-profiles.js";
 import { encryptSecret } from "../dist/crypto.js";
+import { clearSessions } from "../dist/auth.js";
 import { api, parseNativeCreatorPreview, parseNativeCreatorRecovery } from "../../frontend/src/lib/api.ts";
 import { login, registerTestAuth, testConfig } from "./support.mjs";
 
@@ -35,7 +36,7 @@ const makeAsset = (path = "/photos/Trip/a.jpg") => ({
   visibility: "timeline", width: null, livePhotoVideoId: null
 });
 const makeAlbum = () => ({
-  id: albumId, ownerId: owner, albumName: "Trip", albumThumbnailAssetId: null,
+  id: albumId, albumName: "Trip", albumThumbnailAssetId: null,
   albumUsers: [{ role: "owner", user: { id: owner, email: "synthetic@example.test", name: "Synthetic",
     avatarColor: "primary", profileChangedAt: time, profileImagePath: "" } }], assetCount: 0,
   createdAt: time, description: "", hasSharedLink: false, isActivityEnabled: false, shared: false, updatedAt: time
@@ -43,7 +44,7 @@ const makeAlbum = () => ({
 async function fixture(fn, asset = makeAsset(), options = {}) {
   const calls = [], members = new Set();
   const assets = Array.isArray(asset) ? asset : [asset];
-  let album = options.existingAlbum ? makeAlbum() : null;
+  const state = { album: options.existingAlbum ? makeAlbum() : null };
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -51,8 +52,8 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
     calls.push({ method: req.method, path, data });
     assert.equal(req.headers["x-api-key"], "synthetic-secret");
     let result;
-    if (path === "/api/server/version") result = { major: 3, minor: 3, patch: 5, prerelease: null };
-    else if (path === "/api/users/me") result = { id: owner };
+    if (path === "/api/server/version") result = options.version ?? { major: 3, minor: 3, patch: 5, prerelease: null };
+    else if (path === "/api/users/me") result = { id: options.ownerId ?? owner };
     else if (path === "/api/libraries") result = [{ id: library, ownerId: owner, importPaths: ["/photos"] }];
     else if (path === "/api/api-keys/me") result = { permissions: options.permissions ?? ["all"] };
     else if (path === "/api/search/metadata") {
@@ -74,10 +75,10 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
           nextCursor: filter && more ? String(offset + data.size) : null,
           nextPage: !filter && more ? String((data.page ?? 1) + 1) : null, total: items.length } };
     } else if (path === "/api/users") result = [];
-    else if (path === "/api/albums" && req.method === "GET") result = album ? [album] : [];
-    else if (path === "/api/albums" && req.method === "POST") { album = makeAlbum(); result = album; }
-    else if (path === `/api/albums/${albumId}` && req.method === "GET") result = album;
-    else if (path === `/api/albums/${albumId}` && req.method === "PATCH") result = album;
+    else if (path === "/api/albums" && req.method === "GET") result = state.album ? [state.album] : [];
+    else if (path === "/api/albums" && req.method === "POST") { state.album = { ...makeAlbum(), ...options.album }; result = state.album; }
+    else if (path === `/api/albums/${albumId}` && req.method === "GET") result = state.album;
+    else if (path === `/api/albums/${albumId}` && req.method === "PATCH") result = state.album;
     else if (path.startsWith("/api/assets/")) result = assets.find((item) => item.id === path.slice("/api/assets/".length));
     else if (path === `/api/albums/${albumId}/assets` && req.method === "PUT") {
       result = data.ids.map((id) => {
@@ -92,7 +93,7 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
   const dir = await mkdtemp(join(tmpdir(), "creator-native-test-"));
   const operations = await OrganizationOperations.open(dir);
   const config = testConfig(dir, { immichApiUrl: `http://127.0.0.1:${server.address().port}` });
-  try { await fn({ config, operations, calls, members, assets }); }
+  try { await fn({ config, operations, calls, members, assets, state }); }
   catch (error) { console.error("Synthetic Immich requests:", calls); throw error; }
   finally {
     operations.close();
@@ -140,14 +141,14 @@ async function folderApiFixture(run, assets, options) {
         method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
         payload: { profileId, expectedRevision: saved.revision, previewId }
       });
-      await run({ ...context, preview, execute, app, headers, backups, database, admin });
+      await run({ ...context, preview, execute, app, headers, backups, database, admin, encryptionKey, revision: saved.revision });
     } finally { await app.close(); database.close(); }
   }, assets, options);
 }
 
-test("single-folder mode creates a private album from direct files, optionally including descendants", async () => {
+test("single-folder mode supports 3.3.5 and 3.4.2 albumUsers responses without ownerId", async () => {
   const nested = "88888888-8888-4888-8888-888888888888";
-  for (const includeSubfolders of [false, true]) {
+  for (const minor of [3, 4]) for (const includeSubfolders of [false, true]) {
     await folderApiFixture(async ({ preview, execute, members, calls, operations }) => {
       const response = await preview(includeSubfolders);
       assert.equal(response.statusCode, 200, response.body);
@@ -163,8 +164,55 @@ test("single-folder mode creates a private album from direct files, optionally i
       assert.deepEqual(calls.find((call) => call.path === "/api/albums" && call.method === "POST").data, { albumName: "Trip" });
       assert.equal((await execute(plan.previewId)).statusCode, 409);
     }, [makeAsset(), { ...makeAsset("/photos/Trip/Day/b.jpg"), id: nested },
-      { ...makeAsset("/photos/Trip-other/c.jpg"), id: profileId }]);
+      { ...makeAsset("/photos/Trip-other/c.jpg"), id: profileId }],
+      { version: { major: 3, minor, patch: minor === 3 ? 5 : 2, prerelease: null } });
   }
+});
+
+test("single-folder compatibility does not enable original creator or unknown and prerelease versions", async () => {
+  for (const version of [
+    { major: 3, minor: 4, patch: 2, prerelease: null },
+    { major: 3, minor: 4, patch: 3, prerelease: null },
+    { major: 3, minor: 4, patch: 2, prerelease: "rc.1" }
+  ]) await folderApiFixture(async ({ app, headers, preview, revision, calls, operations }) => {
+    const original = await app.inject({ method: "POST",
+      url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profileId, expectedRevision: revision } });
+    assert.equal(original.statusCode, 409, original.body);
+    if (version.patch !== 2 || version.prerelease) assert.equal((await preview()).statusCode, 409);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [makeAsset()], { version });
+});
+
+test("single-folder mode requires asset.share before reserving or writing", async () => {
+  const permissions = ["asset.read", "album.read", "library.read", "user.read", "album.create", "albumAsset.create"];
+  await folderApiFixture(async ({ preview, execute, calls, operations }) => {
+    const response = await preview();
+    assert.equal(response.statusCode, 200, response.body);
+    const plan = parseNativeCreatorPreview(response.json());
+    assert.deepEqual(plan.missingWritePermissions, ["asset.share"]);
+    assert.equal((await execute(plan.previewId)).statusCode, 403);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [makeAsset()], { permissions });
+});
+
+test("single-folder mode rejects missing, foreign, ambiguous and contradictory album ownership", async () => {
+  for (const album of [
+    { albumUsers: [] },
+    { albumUsers: [{ role: "owner", user: { id: albumId } }] },
+    { albumUsers: [{ role: "owner", user: { id: owner } }, { role: "owner", user: { id: albumId } }] },
+    { ownerId: albumId }
+  ]) await folderApiFixture(async ({ preview, execute, calls, operations }) => {
+    const response = await preview();
+    assert.equal(response.statusCode, 200, response.body);
+    const result = await execute(response.json().previewId);
+    assert.equal(result.statusCode, 502, result.body);
+    assert.equal(operations.unresolved().state, "recovery_required");
+    assert.equal(operations.nativeCreatorRecovery().unconfirmedStepCount, 1);
+    assert.equal(calls.some((call) => call.method === "PUT"), false);
+  }, [makeAsset()], { album });
 });
 
 test("single-folder mode refuses changed selections and existing names without mutation", async () => {
@@ -292,11 +340,114 @@ test("creator recovery remains admin-only, coordinated and limited to explicitly
       { ...diagnosis, canCloseWithoutChanges: true },
       { ...diagnosis, lastStep: null },
       { ...diagnosis, unconfirmedStepCount: 2 },
+      { ...diagnosis, lastStep: { ...diagnosis.lastStep, confirmed: true } },
+      { ...diagnosis, lastStep: { ...diagnosis.lastStep, method: "PUT" } },
       { ...diagnosis, lastStep: { ...diagnosis.lastStep, path: "https://invalid.test/" } }
     ]) assert.throws(() => parseNativeCreatorRecovery({ recovery: invalid }), /Ungültige/);
     assert.equal((await close({ operationId: changed.id, confirmNoChanges: true })).statusCode, 409);
     assert.equal(calls.length, 0);
   }, [makeAsset()]);
+});
+
+test("recovery frontend binds the checked operation and explicitly confirms the expected account", async (t) => {
+  let response = { operationId: albumId, albumName: "Trip", ownerId: owner, albumExists: false };
+  let sent;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent = JSON.parse(init.body);
+    return Response.json(response);
+  });
+  assert.equal((await api.checkMissingCreatorAlbum(albumId)).albumExists, false);
+  response = { ...response, operationId: assetId };
+  await assert.rejects(api.checkMissingCreatorAlbum(albumId), /Ungültige/);
+  response = { operationId: albumId, outcome: "album_absent" };
+  await api.closeMissingCreatorAlbum(albumId, owner);
+  assert.deepEqual(sent, { operationId: albumId, expectedOwnerId: owner, confirmSameAccount: true });
+  response = { ...response, operationId: assetId };
+  await assert.rejects(api.closeMissingCreatorAlbum(albumId, owner), /Ungültige/);
+});
+
+test("missing-album recovery checks the mapper account and fresh absence without Immich writes", async () => {
+  const options = {};
+  await folderApiFixture(async ({ app, headers, operations, calls, state, backups, database, admin }) => {
+    const base = "/api/admin/album-organization/creator-native-recovery";
+    const active = operations.reserve("creator", admin.id);
+    operations.beginNativeCreator(active.id, profileId, "a".repeat(64), ["/photos"], ["Trip"]);
+    operations.beginNativeCreatorStep(active.id, "POST", "/api/albums", { albumName: "Trip" });
+    operations.requireRecovery(active.id);
+    const check = (auth = headers) => app.inject({ method: "POST", url: `${base}/check-missing-album`,
+      headers: auth, payload: { operationId: active.id } });
+    const close = (payload = { operationId: active.id, expectedOwnerId: owner, confirmSameAccount: true }, auth = headers) =>
+      app.inject({ method: "POST", url: `${base}/close-missing-album`, headers: auth, payload });
+    assert.equal((await check({})).statusCode, 401);
+    assert.equal((await close(undefined, {})).statusCode, 401);
+    database.prepare("UPDATE users SET role='user' WHERE id=?").run(admin.id);
+    try { assert.equal((await check()).statusCode, 403); assert.equal((await close()).statusCode, 403); }
+    finally { database.prepare("UPDATE users SET role='admin' WHERE id=?").run(admin.id); }
+    const diagnosis = parseNativeCreatorRecovery((await app.inject({ url: base, headers })).json());
+    assert.equal(diagnosis.canCheckMissingAlbum, true);
+    const response = await check();
+    assert.equal(response.statusCode, 200, response.body);
+    assert.match(response.headers["cache-control"], /no-store/);
+    assert.deepEqual(response.json(), { operationId: active.id, albumName: "Trip", ownerId: owner, albumExists: false });
+    assert.equal((await close({ operationId: active.id, expectedOwnerId: owner, confirmSameAccount: false })).statusCode, 400);
+    assert.equal((await close({ operationId: albumId, expectedOwnerId: owner, confirmSameAccount: true })).statusCode, 409);
+    options.ownerId = albumId;
+    assert.equal((await close()).statusCode, 409);
+    options.ownerId = owner;
+    state.album = makeAlbum();
+    assert.equal((await close()).statusCode, 409);
+    assert.equal((await check()).json().albumExists, true);
+    state.album = null;
+    backups.beginOrganizationRecovery();
+    try { assert.equal((await close()).statusCode, 409); }
+    finally { backups.endWrite(false); }
+    const original = backups.isRestoring;
+    backups.isRestoring = () => true;
+    try { assert.equal((await close()).statusCode, 503); }
+    finally { backups.isRestoring = original; }
+    const result = await close();
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(result.json(), { operationId: active.id, outcome: "album_absent" });
+    assert.equal(operations.unresolved(), null);
+    assert.equal(operations.get(active.id).state, "rolled_back");
+    assert.equal((await close()).statusCode, 409);
+    assert.ok(calls.some((call) => call.path === "/api/users/me"));
+    assert.ok(calls.some((call) => call.path === "/api/albums"));
+    assert.ok(calls.every((call) => call.method === "GET"));
+    backups.beginWrite(); backups.endWrite(false);
+  }, [makeAsset()], options);
+});
+
+test("missing-album recovery stops when session, role, key or journal changes during the read", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let mutate = () => {};
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const response = await originalFetch(url, init);
+    if (new URL(url).pathname === "/api/albums") mutate();
+    return response;
+  });
+  for (const change of ["session", "role", "key", "step"]) {
+    await folderApiFixture(async ({ app, headers, operations, database, admin, encryptionKey, calls }) => {
+      const active = operations.reserve("creator", admin.id);
+      operations.beginNativeCreator(active.id, profileId, "a".repeat(64), ["/photos"], ["Trip"]);
+      const step = operations.beginNativeCreatorStep(active.id, "POST", "/api/albums", { albumName: "Trip" });
+      operations.requireRecovery(active.id);
+      mutate = () => {
+        if (change === "session") clearSessions();
+        if (change === "role") database.prepare("UPDATE users SET role='user' WHERE id=?").run(admin.id);
+        if (change === "key") database.prepare("UPDATE users SET immich_api_key=? WHERE id=?")
+          .run(encryptSecret("changed-synthetic-key", encryptionKey), admin.id);
+        if (change === "step") operations.confirmNativeCreatorStep(active.id, step, { id: albumId });
+      };
+      const result = await app.inject({ method: "POST",
+        url: "/api/admin/album-organization/creator-native-recovery/close-missing-album", headers,
+        payload: { operationId: active.id, expectedOwnerId: owner, confirmSameAccount: true } });
+      assert.equal(result.statusCode, change === "step" ? 409 : 403, result.body);
+      assert.equal(operations.unresolved().id, active.id);
+      assert.ok(calls.every((call) => call.method === "GET"));
+      mutate = () => {};
+    }, [makeAsset()]);
+  }
 });
 
 test("pinned creator excludes substring path matches", { skip: !enabled }, async () => {

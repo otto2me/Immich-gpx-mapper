@@ -464,6 +464,10 @@ werden nicht automatisch ergänzt. Dieser einfache Modus verwendet direkt
 die Immich-API, erzeugt keinen öffentlichen Freigabelink und verschiebt keine Dateien.
 Die Vorschau bindet die genauen Asset-IDs; vor dem Start wird die Auswahl erneut
 geprüft, Zuordnungen erfolgen journalisiert und werden abschließend nachgelesen.
+Dieser einfache Modus unterstützt exakt Immich 3.3.5 und 3.4.2 (keine
+Vorabversionen). Der persönliche Key benötigt zusätzlich zu den angezeigten
+Leserechten `album.create`, `albumAsset.create` und `asset.share`.
+Der Original-Creator bleibt auf Immich 3.3.5 begrenzt.
 
 Über **Erweitert: Original-Creator für Unterordner** bleibt der bisherige
 Original-Creator-Modus verfügbar:
@@ -499,9 +503,20 @@ Schreibaufrufe und den letzten journalisierten Aufruf. Nur wenn **kein**
 Schreibaufruf begonnen wurde und keine anderen Ausführungsjournale vorliegen,
 kann ein Administrator **Fehlversuch ohne Änderungen beenden** bestätigen.
 Dabei werden weder Immich noch Dateien geändert; Journal und Administrator-
-Bestätigung bleiben erhalten. Sobald ein Schreibaufruf begonnen wurde,
-bleibt die Sperre bestehen, auch bei bestätigter Antwort. Eine automatische
-Recovery, Rücknahme oder Freigabe möglicher Teilergebnisse gibt es nicht.
+Bestätigung bleiben erhalten.
+
+Für exakt **eine unbestätigte Albumanlage ohne mitgesendete Assets oder andere
+Schritte/Journale** gibt es zusätzlich **Ungeklärte Albumanlage prüfen**.
+Der Mapper liest mit seinem persönlichen Key das Immich-Konto und die Alben.
+Nur wenn das geplante Album nicht existiert, kann ein Administrator bestätigen,
+dass weiterhin dasselbe Immich-Konto wie beim Fehlversuch verwendet wird.
+Vor dem Abschluss werden Konto, Albumabwesenheit, Session, Key und Journal
+erneut geprüft. Das ursprüngliche unbestätigte Journal bleibt erhalten;
+Konto, Albumziel, Schreibschritt, Administrator und Prüfzeit werden protokolliert.
+Es erfolgt kein Immich-Schreibaufruf, kein Retry und keine Albumlöschung.
+Ein vorhandenes Album, weitere Schritte oder ein unklarer Kontowechsel bleiben
+gesperrt. Eine allgemeine automatische Recovery oder Freigabe möglicher
+Teilergebnisse gibt es nicht.
 
 Für spätere Dateiverschiebungen ist vorgesehen, die Rechte des jeweiligen
 Zielverzeichnisses zu übernehmen. Individuelle Datei-ACLs werden weder am Ziel

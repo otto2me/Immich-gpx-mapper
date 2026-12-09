@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import type { AppConfig } from "./config.js";
 import { immichFetch } from "./immich-client.js";
-import { isOrganizationUuid } from "./organization-album-snapshot.js";
+import { isOrganizationUuid, organizationAlbumOwnedBy } from "./organization-album-snapshot.js";
 import { searchCreatorFolderAssets } from "./organization-creator-folders.js";
 import type { NativeCreatorRoot } from "./organization-creator-native.js";
 import type { OrganizationOperations } from "./organization-operations.js";
@@ -66,7 +66,7 @@ export async function runFolderAlbum(
   };
   const privateAlbum = (album: unknown, id?: string): album is Record<string, unknown> & { id: string } =>
     record(album) && isOrganizationUuid(album.id) && (id === undefined || album.id === id) &&
-    album.ownerId === root.ownerId && album.albumName === plan.name && album.shared === false && album.hasSharedLink === false;
+    organizationAlbumOwnedBy(album, root.ownerId) && album.albumName === plan.name && album.shared === false && album.hasSharedLink === false;
   gate();
   await verifyFolderAlbumName(config, key, plan.name, signal);
   const created = await mutate("POST", "albums", { albumName: plan.name });

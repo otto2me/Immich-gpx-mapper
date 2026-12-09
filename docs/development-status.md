@@ -60,6 +60,11 @@ Immich-API, eine Asset-ID-gebundene Vorschau und journalisierte, nachgeprüfte
 Zuordnungen. Er erzeugt keine öffentlichen Freigaben. Der Original-Creator
 bleibt als erweiterter Modus verfügbar. Die Unterordneroption gilt für die
 aktuelle Vorschau und Ausführung, nicht als gespeicherte Profileinstellung.
+Der einfache Modus unterstützt exakt Immich 3.3.5 und 3.4.2 ohne Vorabversionen;
+der Originalmodus bleibt auf 3.3.5 beschränkt. Album-Eigentümer werden gemäß
+beiden offiziellen API-Verträgen über `albumUsers`/`owner` geprüft, nicht
+über das in Albumantworten fehlende `ownerId`. Für den einfachen Modus
+wird zudem `asset.share` vor der Ausführung verlangt.
 
 Für fehlgeschlagene native Creator-Läufe gibt es jetzt eine lesende
 Journaldiagnose und eine ausdrücklich bestätigte Freigabe ausschließlich
@@ -69,6 +74,16 @@ Administrator protokolliert und alle ursprünglichen Journalzeilen erhalten.
 Weder Immich noch Dateien werden verändert. Mögliche Teilergebnisse,
 bestätigte oder unbestätigte Schreibaufrufe, laufende Creator-Läufe und Moves
 werden dadurch nicht freigegeben.
+
+Als separate enge Ausnahme kann eine einzelne unbestätigte Albumanlage
+ohne Assets und ohne weitere Schritte/Journale geprüft werden. Der Mapper
+liest sein Immich-Konto und die Albumliste mit dem eigenen Key. Ein Abschluss
+setzt ein weiterhin fehlendes Zielalbum sowie die ausdrückliche Bestätigung
+desselben historischen Immich-Kontos voraus. Unmittelbar davor werden
+Abwesenheit, Konto, Session, Adminrolle, Key und Journal erneut geprüft.
+Das unbestätigte Originaljournal bleibt erhalten; Konto, Ziel, Schritt,
+Administrator und Zeitpunkt werden separat auditierbar protokolliert.
+Keine Immich-Mutation, Wiederholung, Löschung oder allgemeine Entsperrung.
 
 Die Node-/Alpine-Basis des Docker-Builds ist auf den zuletzt erfolgreich
 verwendeten Digest gepinnt (Alpine 3.24.4). Der gleitende Tag wechselte auf

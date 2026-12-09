@@ -949,8 +949,10 @@ export type NativeCreatorPreview = { previewId: string; albums: string[]; missin
   assetCount?: number; includeSubfolders?: boolean };
 export type NativeCreatorRecovery = {
   operationId: string; albumNames: string[]; stepCount: number; unconfirmedStepCount: number;
-  canCloseWithoutChanges: boolean; lastStep: { method: string; path: string; confirmed: boolean } | null;
+  canCloseWithoutChanges: boolean; canCheckMissingAlbum: boolean;
+  lastStep: { method: string; path: string; confirmed: boolean } | null;
 };
+export type MissingCreatorAlbumCheck = { operationId: string; albumName: string; ownerId: string; albumExists: boolean };
 export function parseNativeCreatorRecovery(value: unknown): NativeCreatorRecovery | null {
   if (!isRecord(value) || !("recovery" in value)) throw new Error("Ungültige Creator-Diagnose");
   const recovery = value.recovery;
@@ -963,6 +965,8 @@ export function parseNativeCreatorRecovery(value: unknown): NativeCreatorRecover
       typeof recovery.unconfirmedStepCount !== "number" || !Number.isSafeInteger(recovery.unconfirmedStepCount) ||
       recovery.unconfirmedStepCount < 0 || recovery.unconfirmedStepCount > recovery.stepCount ||
       typeof recovery.canCloseWithoutChanges !== "boolean" || recovery.canCloseWithoutChanges && recovery.stepCount !== 0 ||
+      typeof recovery.canCheckMissingAlbum !== "boolean" ||
+      recovery.canCheckMissingAlbum && (recovery.stepCount !== 1 || recovery.unconfirmedStepCount !== 1) ||
       (recovery.stepCount === 0) !== (recovery.lastStep === null)) {
     throw new Error("Ungültige Creator-Diagnose");
   }
@@ -976,9 +980,14 @@ export function parseNativeCreatorRecovery(value: unknown): NativeCreatorRecover
     }
     lastStep = { method: step.method, path: step.path, confirmed: step.confirmed };
   }
+  if (recovery.canCheckMissingAlbum &&
+      (!lastStep || lastStep.method !== "POST" || lastStep.path !== "/api/albums" || lastStep.confirmed)) {
+    throw new Error("Ungültige Creator-Diagnose");
+  }
   return {
     operationId: recovery.operationId, albumNames: recovery.albumNames, stepCount: recovery.stepCount,
     unconfirmedStepCount: recovery.unconfirmedStepCount, canCloseWithoutChanges: recovery.canCloseWithoutChanges,
+    canCheckMissingAlbum: recovery.canCheckMissingAlbum,
     lastStep
   };
 }
@@ -988,7 +997,7 @@ export function parseNativeCreatorPreview(value: unknown): NativeCreatorPreview 
         !/[\u0000-\u001f\u007f]/.test(name)) || new Set(value.albums).size !== value.albums.length ||
       !Array.isArray(value.missingWritePermissions) || value.missingWritePermissions.length > 3 ||
       !value.missingWritePermissions.every((permission: unknown) => permission === "album.create" ||
-        permission === "album.update" || permission === "albumAsset.create") ||
+        permission === "album.update" || permission === "albumAsset.create" || permission === "asset.share") ||
       new Set(value.missingWritePermissions).size !== value.missingWritePermissions.length ||
       ("assetCount" in value || "includeSubfolders" in value) &&
         (typeof value.assetCount !== "number" || !Number.isSafeInteger(value.assetCount) || value.assetCount < 0 ||
@@ -1419,6 +1428,25 @@ export const api = {
       method: "POST", body: JSON.stringify({ operationId, confirmNoChanges: true })
     });
     if (!isRecord(result) || result.operationId !== operationId || result.outcome !== "no_changes") {
+      throw new Error("Ungültige Bestätigung der Creator-Freigabe");
+    }
+  },
+  checkMissingCreatorAlbum: async (operationId: string): Promise<MissingCreatorAlbumCheck> => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-native-recovery/check-missing-album", {
+      method: "POST", body: JSON.stringify({ operationId })
+    });
+    if (!isRecord(result) || result.operationId !== operationId || !isUuid(result.ownerId) ||
+        typeof result.albumName !== "string" || !result.albumName || result.albumName.length > 255 ||
+        /[\u0000-\u001f\u007f]/.test(result.albumName) || typeof result.albumExists !== "boolean") {
+      throw new Error("Ungültige Prüfung der ungeklärten Albumanlage");
+    }
+    return { operationId, albumName: result.albumName, ownerId: result.ownerId, albumExists: result.albumExists };
+  },
+  closeMissingCreatorAlbum: async (operationId: string, expectedOwnerId: string) => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-native-recovery/close-missing-album", {
+      method: "POST", body: JSON.stringify({ operationId, expectedOwnerId, confirmSameAccount: true })
+    });
+    if (!isRecord(result) || result.operationId !== operationId || result.outcome !== "album_absent") {
       throw new Error("Ungültige Bestätigung der Creator-Freigabe");
     }
   },

@@ -37,7 +37,9 @@ async function checkCreatorImmich(
   ]);
   const version: unknown = await versionResponse.json();
   const info: unknown = await keyResponse.json();
-  if (!record(version) || `${version.major}.${version.minor}.${version.patch}` !== supportedOrganizationImmichVersion) {
+  const versionName = record(version) ? `${version.major}.${version.minor}.${version.patch}` : "";
+  if (!record(version) || version.prerelease != null ||
+      versionName !== supportedOrganizationImmichVersion && !(singleAlbum && versionName === "3.4.2")) {
     fail("Immich-Version für Creator nicht unterstützt");
   }
   if (!record(info) || !Array.isArray(info.permissions) || !info.permissions.every((item: unknown) => typeof item === "string")) {
@@ -48,7 +50,7 @@ async function checkCreatorImmich(
   if (missing(["asset.read", "album.read", "library.read", "user.read"]).length) {
     fail("Immich-API-Key benötigt asset.read, album.read, library.read und user.read", 403);
   }
-  return missing(singleAlbum ? ["album.create", "albumAsset.create"] : ["album.create", "album.update", "albumAsset.create"]);
+  return missing(singleAlbum ? ["album.create", "albumAsset.create", "asset.share"] : ["album.create", "album.update", "albumAsset.create"]);
 }
 async function resolveCreatorRoots(
   config: AppConfig, key: string, selections: OrganizationCreatorProfile["roots"], signal: AbortSignal
@@ -91,12 +93,68 @@ export function registerNativeCreatorRoutes(
     request.log.info({ operationId: operation.id, userId: user.id }, "Creator-Fehlversuch ohne Schreibschritte beendet");
     return { operationId: operation.id, outcome: "no_changes" };
   });
-  function current(request: FastifyRequest, userId: string, profileId: string, revision: string, key: string): OrganizationCreatorProfile {
+  function verifyIdentity(request: FastifyRequest, userId: string, key: string): void {
     const session = getSession(request);
     const row = database.prepare("SELECT role FROM users WHERE id=?").get(userId);
     if (!session || session.id !== userId || row?.role !== "admin" || getImmichApiKey(database, userId, encryptionKey) !== key) {
       fail("Administratorrechte oder persönlicher Immich-Key wurden geändert", 403);
     }
+  }
+  async function checkMissingAlbum(request: FastifyRequest, operationId: string) {
+    const user = getSession(request);
+    if (!user) fail("Anmeldung erforderlich", 401);
+    const key = getImmichApiKey(database, user.id, encryptionKey);
+    if (!key) fail("Persönlicher Immich-API-Key ist nicht konfiguriert", 503);
+    const creation = operations.unconfirmedNativeAlbumCreation(operationId);
+    const result = await withOrganizationReadDeadline(async (signal) => {
+      const owner: unknown = await (await immichFetch(config, "users/me", key, { signal })).json();
+      const albums: unknown = await (await immichFetch(config, "albums", key, { signal })).json();
+      if (!record(owner) || !isOrganizationUuid(owner.id) || !Array.isArray(albums) ||
+          !albums.every((album: unknown) => record(album) && isOrganizationUuid(album.id) && typeof album.albumName === "string")) {
+        fail("Immich-Konto und Alben konnten nicht vollständig geprüft werden", 502);
+      }
+      return {
+        ownerId: owner.id, albumExists: albums.some((album: { albumName: string }) =>
+          album.albumName.normalize("NFC") === creation.albumName.normalize("NFC"))
+      };
+    });
+    verifyIdentity(request, user.id, key);
+    const current = operations.unconfirmedNativeAlbumCreation(operationId);
+    if (JSON.stringify(current) !== JSON.stringify(creation)) fail("Creator-Schreibschritt wurde geändert; erneut prüfen");
+    return { operationId, ...creation, ...result, userId: user.id };
+  }
+  app.post("/api/admin/album-organization/creator-native-recovery/check-missing-album", {
+    bodyLimit: 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!record(body) || Object.keys(body).length !== 1 || !isOrganizationUuid(body.operationId)) {
+      return reply.code(400).send({ message: "Vorgangs-ID erforderlich" });
+    }
+    const result = await checkMissingAlbum(request, body.operationId);
+    return { operationId: result.operationId, albumName: result.albumName, ownerId: result.ownerId, albumExists: result.albumExists };
+  });
+  app.post("/api/admin/album-organization/creator-native-recovery/close-missing-album", {
+    bodyLimit: 1024,
+    onRequest: async (_request, reply) => { reply.header("cache-control", "no-store"); },
+    preHandler: async (request, reply) => requireAdmin(database, request, reply)
+  }, async (request, reply) => {
+    const body = request.body;
+    if (!record(body) || Object.keys(body).length !== 3 || !isOrganizationUuid(body.operationId) ||
+        !isOrganizationUuid(body.expectedOwnerId) || body.confirmSameAccount !== true) {
+      return reply.code(400).send({ message: "Vorgangs-ID und ausdrückliche Bestätigung desselben Immich-Kontos erforderlich" });
+    }
+    const result = await checkMissingAlbum(request, body.operationId);
+    if (result.ownerId !== body.expectedOwnerId || result.albumExists) {
+      fail("Immich-Konto wurde geändert oder Album existiert; keine Freigabe");
+    }
+    operations.closeMissingNativeAlbum(result.operationId, result, result.ownerId, result.userId);
+    request.log.info({ operationId: result.operationId, userId: result.userId }, "Ungeklärte einzelne Albumanlage nach bestätigter Kontozuordnung ohne vorhandenes Zielalbum beendet");
+    return { operationId: result.operationId, outcome: "album_absent" };
+  });
+  function current(request: FastifyRequest, userId: string, profileId: string, revision: string, key: string): OrganizationCreatorProfile {
+    verifyIdentity(request, userId, key);
     const profiles = readOrganizationCreatorProfiles(database, encryptionKey, userId);
     if (profiles.revision !== revision) fail("Creator-Profil wurde geändert; erneut prüfen");
     const profile = profiles.profiles.find((item) => item.id === profileId);

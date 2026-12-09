@@ -589,6 +589,24 @@ oder Restore-Sperre. Er ruft keine Immich-API auf. Bereits ein einziger
 begonnener Schreibschritt verhindert diese Freigabe unabhängig von dessen
 Bestätigungsstatus; Move- und laufende Creator-Vorgänge sind ausgeschlossen.
 
+Die separate, ebenfalls admin-only Prüfung
+`POST .../creator-native-recovery/check-missing-album` lässt genau einen
+unbestätigten `POST /api/albums` mit ausschließlich `{albumName}` und ohne
+andere Schritte/Ausführungs-/Sicherungsjournale zu. Sie liest mit dem aktuellen
+Mapper-Key `users/me` und das sichtbare Albuminventar; NFC-gleiche Namen blockieren.
+`POST .../creator-native-recovery/close-missing-album` verlangt zusätzlich die
+geprüfte `expectedOwnerId` und `confirmSameAccount=true`: Das historische
+Creator-Journal enthält noch keine Immich-Kontokennung, daher ist die
+ausdrückliche Bestätigung der Kontinuität unverzichtbar. Vor dem Abschluss
+werden die lesenden Immich-Prüfungen wiederholt und Session, Adminrolle,
+Key und exakter Schreibschritt erneut geprüft. Bei Abwesenheit des Zielalbums
+werden Schritt-ID, Albumname, Immich-Konto, Administrator und Prüfzeit
+in `creator_native_missing_album_closures` protokolliert und der Vorgang
+transaktional als `rolled_back` beendet. Der ursprüngliche Schritt bleibt
+unbestätigt; es wird kein erfolgreicher Write erfunden. Auch dieser
+Abschluss unterliegt Backup-/Schreibkoordination und Restore-Sperre.
+Weder Prüfung noch Abschluss schreiben in Immich.
+
 Daneben bietet die UI standardmäßig einen einfachen Einzelordner-Modus über
 dieselben Vorschau-/Run-Routen: Das zusätzliche boolesche `includeSubfolders`
 in der Vorschauanfrage wählt diesen Modus aus. Die UI setzt es standardmäßig
@@ -605,6 +623,13 @@ verwenden das bestehende `creator_native_*`-Journal; abschließend werden sämtl
 Mitgliedschaftsseiten und der private Albumstatus erneut gelesen.
 Ein öffentlicher Freigabelink wird nicht angelegt. Der erweiterte Originalmodus
 bleibt bei Anfragen ohne `includeSubfolders` unverändert.
+Der einfache Modus erlaubt exakt Immich 3.3.5 und 3.4.2 ohne Prerelease;
+Original-Creator und Move-Prüfungen behalten ihre bisherige Versionsgrenze.
+Er benötigt `album.create`, `albumAsset.create` und das von Immich für
+Assetzuordnungen verlangte `asset.share`. Die Eigentümerprüfung beider
+Creator-Pfade verwendet die eindeutige `albumUsers`-Rolle `owner`
+mit `user.id`: Die offiziellen Albumantworten beider Versionen enthalten
+kein `ownerId`. Fehlende, mehrdeutige oder widersprüchliche Eigentümer blockieren.
 
 Für den späteren CREATE-Schreibpfad besteht zusätzlich ein interner,
 injizierbarer Runner mit eigenem Journal in derselben separaten

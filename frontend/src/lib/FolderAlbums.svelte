@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
-  import type { NativeCreatorRecovery, OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
+  import type { MissingCreatorAlbumCheck, NativeCreatorRecovery, OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
   import { api, parseOrganizationCreatorProfiles, type OrganizationCreatorProfile, type OrganizationCreatorProfiles,
     type FolderRoot, type FolderListing, type NativeCreatorPreview } from "./api.js";
   let { busy = $bindable(false), dirty = $bindable(false), onRecoveryCompleted }:
@@ -13,6 +13,7 @@
   let operation = $state<UnresolvedOrganizationOperation | null>(null);
   let creatorProgress = $state<OrganizationCreatorProgress | null>(null);
   let recovery = $state<NativeCreatorRecovery | null>(null);
+  let missingAlbumCheck = $state<MissingCreatorAlbumCheck | null>(null);
   let operationError = $state("");
   let operationLoading = $state(true);
   let operationRevision = 0;
@@ -68,7 +69,7 @@
   async function checkOperation() {
     const revision = ++operationRevision;
     preview = null; ++previewRevision;
-    operationLoading = true; operationError = ""; operation = null; creatorProgress = null; recovery = null;
+    operationLoading = true; operationError = ""; operation = null; creatorProgress = null; recovery = null; missingAlbumCheck = null;
     try {
       const result = await api.albumOrganizationOperation();
       if (revision !== operationRevision) return;
@@ -91,6 +92,25 @@
       await checkOperation();
       if (!operation && !operationError) onRecoveryCompleted?.();
       notice = "Fehlversuch ohne Schreibschritte beendet. Immich und Dateien wurden nicht geändert; das Journal bleibt erhalten.";
+    } catch (reason) { error = message(reason); await checkOperation(); }
+    finally { busy = false; }
+  }
+  async function checkMissingAlbum() {
+    if (busy || !recovery?.canCheckMissingAlbum || recovery.operationId !== operation?.id) return;
+    busy = true; error = ""; missingAlbumCheck = null;
+    try { missingAlbumCheck = await api.checkMissingCreatorAlbum(recovery.operationId); }
+    catch (reason) { error = message(reason); }
+    finally { busy = false; }
+  }
+  async function closeMissingAlbum() {
+    if (busy || !missingAlbumCheck || missingAlbumCheck.albumExists || missingAlbumCheck.operationId !== operation?.id) return;
+    if (!confirm(`Bestätigst du, dass der Mapper weiterhin dasselbe Immich-Konto wie beim Fehlversuch verwendet? Konto-ID: ${missingAlbumCheck.ownerId}. Das fehlende Album „${missingAlbumCheck.albumName}“ wird nochmals geprüft. Es werden keine Immich-Daten geändert; der alte Versuch wird ohne Wiederholung beendet und bleibt journalisiert.`)) return;
+    busy = true; error = ""; notice = "";
+    try {
+      await api.closeMissingCreatorAlbum(missingAlbumCheck.operationId, missingAlbumCheck.ownerId);
+      await checkOperation();
+      if (!operation && !operationError) onRecoveryCompleted?.();
+      notice = "Einzelne fehlgeschlagene Albumanlage nach erneuter Prüfung beendet. Keine Immich-Daten geändert; Journal und Kontobestätigung bleiben erhalten.";
     } catch (reason) { error = message(reason); await checkOperation(); }
     finally { busy = false; }
   }
@@ -265,6 +285,20 @@
           {#if recovery.canCloseWithoutChanges}
             <p>Es wurde kein Schreibaufruf begonnen. Der Fehlversuch kann ohne Änderungen an Immich beendet werden.</p>
             <button type="button" disabled={busy || operationLoading} onclick={closeEmptyCreator}>Fehlversuch ohne Änderungen beenden</button>
+          {:else if recovery.canCheckMissingAlbum}
+            <p>Es wurde ausschließlich eine einzelne Albumanlage ohne Bildzuordnungen begonnen.
+              Falls dieses Album nicht existiert und weiterhin dasselbe Immich-Konto verwendet wird,
+              kann der alte Versuch nach erneuter Prüfung beendet werden.</p>
+            <button type="button" disabled={busy || operationLoading} onclick={checkMissingAlbum}>Ungeklärte Albumanlage prüfen</button>
+            {#if missingAlbumCheck}
+              {#if missingAlbumCheck.albumExists}
+                <p>Das Album „{missingAlbumCheck.albumName}“ existiert. Keine Freigabe und keine automatische Löschung.</p>
+              {:else}
+                <p>Album „{missingAlbumCheck.albumName}“ nicht gefunden. Immich-Konto: <code>{missingAlbumCheck.ownerId}</code>.
+                  Nur fortfahren, wenn dies dasselbe Konto wie beim Fehlversuch ist.</p>
+                <button type="button" disabled={busy || operationLoading} onclick={closeMissingAlbum}>Kontozuordnung bestätigen und alten Versuch beenden</button>
+              {/if}
+            {/if}
           {:else}
             <p>Eine Freigabe ist hier nicht möglich: Änderungen können nicht ausgeschlossen werden.
               Erst das Teilergebnis prüfen; keine automatische Wiederholung oder Rücknahme.</p>

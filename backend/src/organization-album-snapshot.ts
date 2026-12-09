@@ -10,6 +10,19 @@ export function isOrganizationUuid(value: unknown): value is string {
   return typeof value === "string" && uuid.test(value);
 }
 
+export function organizationAlbumOwnedBy(value: Record<string, unknown>, ownerId: string): boolean {
+  if (!Array.isArray(value.albumUsers) || !value.albumUsers.length) return false;
+  const owners: string[] = [], users = new Set<string>();
+  for (const entry of value.albumUsers) {
+    if (!entry || typeof entry !== "object" || !entry.user || typeof entry.user !== "object" ||
+        !isOrganizationUuid(entry.user.id) || users.has(entry.user.id) ||
+        !["owner", "editor", "viewer"].includes(entry.role)) return false;
+    users.add(entry.user.id);
+    if (entry.role === "owner") owners.push(entry.user.id);
+  }
+  return owners.length === 1 && owners[0] === ownerId && (!("ownerId" in value) || value.ownerId === ownerId);
+}
+
 type AlbumMarker = { id: string; updatedAt: string; assetCount: number };
 export type OrganizationAlbumSnapshot = { albumId: string; updatedAt: string; assetIds: string[] };
 
