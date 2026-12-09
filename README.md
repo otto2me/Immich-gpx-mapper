@@ -453,7 +453,10 @@ Mapper-Roots bleiben für bestehende Profile verfügbar.
 
 Standardmäßig ist **Gewählten Ordner als ein privates Album erstellen** aktiv:
 Der geführte Ablauf zeigt **Ordner wählen → Album und Umfang → Änderungen prüfen
-→ Ausführen → Ergebnis**. Ordner durchblättern, **Diesen Ordner als Album auswählen**,
+→ Ausführen → Ergebnis**. Im Explorer links eine Bibliothek auswählen.
+Einfachklick markiert eine Ordnerzeile, Doppelklick, Enter oder **Öffnen** navigiert
+hinein. Der anklickbare Pfad und **Eine Ebene höher** führen zurück.
+**Ordner übernehmen** übernimmt den markierten oder aktuell geöffneten Ordner.
 Umfang festlegen und die Vorschau bestätigen. Ein gespeichertes Profil ist dafür
 nicht erforderlich. **Auswahl für später merken** speichert nach erfolgreichem
 Lauf Ordner, Unterordneroption und die feste Immich-Album-ID.
@@ -481,6 +484,27 @@ Dieser einfache Modus unterstützt exakt Immich 3.3.5 und 3.4.2 (keine
 Vorabversionen). Der persönliche Key benötigt zusätzlich zu den angezeigten
 Leserechten `albumAsset.create` und `asset.share`, beim Neuanlegen zusätzlich `album.create`.
 Der Original-Creator bleibt auf Immich 3.3.5 begrenzt.
+
+Für zusätzliche Ordnerzugänge auf **demselben Immich-Server** unter
+**Weitere Immich-Quellzugänge verwalten** bis zu acht benannte API-Keys
+hinterlegen und im Explorer den gewünschten **Quellzugang** auswählen.
+Diese Erweiterung unterstützt ausschließlich Immich **3.4.2**, da sich die
+kontoübergreifenden Freigaberechte von 3.3.5 unterscheiden.
+Die Keys benötigen `user.read`, `library.read` und `asset.read`, werden pro
+Mapper-Konto verschlüsselt gespeichert und niemals zurückgeliefert oder im
+Profil-JSON exportiert. Sie sind einschließlich Kontozuordnung Bestandteil
+der verschlüsselten Mapper-Sicherung. Der Quellzugang wird optional mit der
+Auswahl gemerkt; nach Entfernen eines Zugangs müssen betroffene Auswahlen
+neu verbunden oder gelöscht werden.
+**Ziel bleibt das Konto des bisherigen persönlichen API-Keys.**
+Zusätzliche Keys lesen nur Ordner und Bilder; sie schreiben keine Alben.
+Das Zielkonto muss selbst auf jedes gewählte Bild zugreifen dürfen, etwa
+über eine Partner- oder Albumfreigabe. Ein zusätzlicher Key allein erteilt
+dem Zielkonto keine Rechte. Vor Albumanlage und vor einem späteren Start
+wird dieser Zugriff geprüft; fehlende Rechte blockieren ohne Albumanlage.
+Es gibt keine automatische Freigabe, Datei-/Eigentumsübertragung oder
+Zusammenführung von Konten. GPX-Mapping und Original-Creator verwenden
+weiterhin ausschließlich den bisherigen persönlichen Key.
 
 Über **Erweitert: Original-Creator für Unterordner** bleibt der bisherige
 Original-Creator-Modus verfügbar:

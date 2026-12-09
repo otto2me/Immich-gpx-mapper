@@ -83,6 +83,7 @@ test("creator validation refuses secrets, modes, malformed levels, overlapping r
       p => { p.roots[0].segments = Array(65).fill("a"); },
       p => { p.folderAlbum = { includeSubfolders: "true" }; },
       p => { p.folderAlbum = { includeSubfolders: true, albumId: "by-name" }; },
+      p => { p.folderAlbum = { includeSubfolders: true, sourceConnectionId: "by-label" }; },
       p => { p.folderAlbum = { includeSubfolders: true, deleteMissing: true }; }
     ]) {
       const input = profile(); mutate(input);
@@ -111,7 +112,8 @@ test("optional folder album settings preserve target ID and recursion while lega
     const legacy = profile();
     assert.deepEqual(parseOrganizationCreatorProfiles([legacy]), [legacy]);
     const remembered = { ...profile(), name: "Remembered",
-      folderAlbum: { includeSubfolders: true, albumId: "44444444-4444-4444-8444-444444444444" } };
+      folderAlbum: { includeSubfolders: true, albumId: "44444444-4444-4444-8444-444444444444",
+        sourceConnectionId: "66666666-6666-4666-8666-666666666666" } };
     const saved = saveOrganizationCreatorProfiles(database, key, admin.id,
       { expectedRevision: null, profiles: [legacy, remembered] }, config.organizationRoots);
     assert.deepEqual(parseResponse(saved), saved);

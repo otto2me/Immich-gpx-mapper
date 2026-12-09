@@ -943,8 +943,9 @@ export type OrganizationBackupAttemptStatus = {
 export type OrganizationCreatorProfile = {
   id: string; name: string; roots: Array<{ rootId: string; segments: string[] }>;
   albumLevels: number[]; albumSeparator: string; includeAssignedAssets: boolean;
-  folderAlbum?: { includeSubfolders: boolean; albumId?: string };
+  folderAlbum?: { includeSubfolders: boolean; albumId?: string; sourceConnectionId?: string };
 };
+export type CreatorConnection = { id: string; label: string; ownerId: string };
 export type OrganizationCreatorProfiles = { revision: string | null; profiles: OrganizationCreatorProfile[] };
 export type NativeCreatorPreview = { previewId: string; albums: string[]; missingWritePermissions: string[];
   assetCount?: number; includeSubfolders?: boolean; albumId?: string; addCount?: number; existingCount?: number };
@@ -1099,11 +1100,13 @@ export function parseOrganizationCreatorProfiles(value: unknown): OrganizationCr
     let folderAlbum: OrganizationCreatorProfile["folderAlbum"];
     if ("folderAlbum" in profile) {
       const options = profile.folderAlbum;
-      if (!isRecord(options) || Object.keys(options).length !== ("albumId" in options ? 2 : 1) ||
+      if (!isRecord(options) || Object.keys(options).length !== 1 + Number("albumId" in options) + Number("sourceConnectionId" in options) ||
           typeof options.includeSubfolders !== "boolean" || "albumId" in options && !isUuid(options.albumId) ||
+          "sourceConnectionId" in options && !isUuid(options.sourceConnectionId) ||
           profile.roots.length !== 1) return invalid();
       folderAlbum = { includeSubfolders: options.includeSubfolders,
-        ...(typeof options.albumId === "string" ? { albumId: options.albumId } : {}) };
+        ...(typeof options.albumId === "string" ? { albumId: options.albumId } : {}),
+        ...(typeof options.sourceConnectionId === "string" ? { sourceConnectionId: options.sourceConnectionId } : {}) };
     }
     ids.add(profile.id); names.add(profile.name.toLocaleLowerCase("de-DE"));
     const roots = profile.roots.map((root: unknown) => {
@@ -1522,11 +1525,35 @@ export const api = {
     }
     return { operationId: result.operationId, albumId: result.albumId };
   },
-  organizationCreatorRoots: async () => parseFolderRoots(
-    await request<unknown>("/api/admin/album-organization/creator-roots")
+  creatorConnections: async (): Promise<CreatorConnection[]> => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-connections");
+    if (!isRecord(result) || !Array.isArray(result.connections) || result.connections.length > 8 ||
+        !result.connections.every((item: unknown) => isRecord(item) && isUuid(item.id) && isUuid(item.ownerId) &&
+          typeof item.label === "string" && item.label.length > 0 && item.label.length <= 80) ||
+        new Set(result.connections.map((item: CreatorConnection) => item.id)).size !== result.connections.length) {
+      throw new Error("Ungültige Quellverbindungen-Antwort");
+    }
+    return result.connections;
+  },
+  addCreatorConnection: async (label: string, apiKey: string): Promise<CreatorConnection> => {
+    const result = await request<unknown>("/api/admin/album-organization/creator-connections", {
+      method: "POST", body: JSON.stringify({ label, apiKey })
+    });
+    if (!isRecord(result) || !isUuid(result.id) || !isUuid(result.ownerId) || result.label !== label) {
+      throw new Error("Ungültige Quellverbindungs-Bestätigung");
+    }
+    return { id: result.id, label, ownerId: result.ownerId };
+  },
+  deleteCreatorConnection: async (id: string) => {
+    const result = await request<unknown>(`/api/admin/album-organization/creator-connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!isRecord(result) || result.deleted !== true) throw new Error("Quellverbindung wurde nicht als entfernt bestätigt");
+  },
+  organizationCreatorRoots: async (sourceConnectionId?: string) => parseFolderRoots(
+    await request<unknown>(`/api/admin/album-organization/creator-roots${sourceConnectionId ? `?${new URLSearchParams({ sourceConnectionId })}` : ""}`)
   ),
-  organizationCreatorFolders: async (rootId: string, segments: string[]) => {
+  organizationCreatorFolders: async (rootId: string, segments: string[], sourceConnectionId?: string) => {
     const query = new URLSearchParams({ rootId, segments: JSON.stringify(segments) });
+    if (sourceConnectionId) query.set("sourceConnectionId", sourceConnectionId);
     return parseFolderListing(await request<unknown>(`/api/admin/album-organization/creator-folders?${query}`), rootId, segments);
   },
   saveOrganizationCreatorProfiles: async (value: OrganizationCreatorProfiles) => parseOrganizationCreatorProfiles(

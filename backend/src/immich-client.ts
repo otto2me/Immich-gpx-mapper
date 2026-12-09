@@ -15,7 +15,7 @@ export async function immichFetch(config: AppConfig, path: string, apiKey: strin
   );
   if (!response.ok) {
     const error = new Error(`Immich API antwortet mit HTTP ${response.status}`);
-    Object.assign(error, { statusCode: 502 });
+    Object.assign(error, { statusCode: 502, upstreamStatus: response.status });
     throw error;
   }
   return response;

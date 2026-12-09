@@ -8,7 +8,7 @@ import type { OrganizationOperations } from "./organization-operations.js";
 import { isCanonicalOrganizationAbsolutePath } from "./organization-source-paths.js";
 
 export type FolderAlbumPlan = {
-  name: string; includeSubfolders: boolean; assetIds: string[];
+  name: string; ownerId: string; includeSubfolders: boolean; assetIds: string[];
   albumId?: string; existingAssetIds: string[];
 };
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -35,14 +35,18 @@ export async function verifyFolderAlbumName(config: AppConfig, key: string, name
   }
 }
 export async function collectFolderAlbumPlan(
-  config: AppConfig, key: string, root: NativeCreatorRoot, includeSubfolders: boolean, signal: AbortSignal, albumId?: string
+  config: AppConfig, key: string, root: NativeCreatorRoot, includeSubfolders: boolean, signal: AbortSignal,
+  albumId?: string, sourceKey = key
 ): Promise<FolderAlbumPlan> {
   const name = posix.basename(root.path);
   if (!name.trim() || name !== name.trim() || name.length > 255 || /[\u0000-\u001f\u007f]/.test(name)) {
     fail("Der Ordnername kann nicht als Albumname verwendet werden", 422);
   }
   const ids = new Set<string>(), companions = new Set<string>();
-  for await (const asset of searchCreatorFolderAssets(config, key, root, signal, includeSubfolders)) {
+  const owner = await read(config, key, "users/me", signal);
+  if (!record(owner) || !isOrganizationUuid(owner.id)) fail("Immich-Zielkonto konnte nicht geprüft werden", 502);
+  const ownerId = owner.id;
+  for await (const asset of searchCreatorFolderAssets(config, sourceKey, root, signal, includeSubfolders)) {
     if (!(asset.type === "IMAGE" || asset.type === "VIDEO") || typeof asset.isTrashed !== "boolean" ||
         typeof asset.isOffline !== "boolean" || !(asset.livePhotoVideoId === null || isOrganizationUuid(asset.livePhotoVideoId))) {
       fail("Ungültige Immich-Assetdaten", 502);
@@ -52,18 +56,43 @@ export async function collectFolderAlbumPlan(
     if (asset.livePhotoVideoId) companions.add(asset.livePhotoVideoId);
   }
   const assetIds = [...ids].filter((id) => !companions.has(id)).sort();
+  if (sourceKey !== key) await verifyFolderAlbumAssets(config, key, root, assetIds, includeSubfolders, signal);
   if (albumId !== undefined) {
     if (!isOrganizationUuid(albumId)) fail("Ungültiges Zielalbum", 400);
     const album = await read(config, key, `albums/${albumId}`, signal);
-    if (!privateOwnedAlbum(album, root.ownerId, albumId) || typeof album.albumName !== "string" || !album.albumName.trim()) {
+    if (!privateOwnedAlbum(album, ownerId, albumId) || typeof album.albumName !== "string" || !album.albumName.trim()) {
       fail("Zielalbum ist nicht dein eigenes privates Album");
     }
     const existingAssetIds = await readAlbumMembers(config, key, albumId, signal);
     if (new Set([...existingAssetIds, ...assetIds]).size > 100_000) fail("Zielalbum würde die Prüfgrenze von 100000 Assets überschreiten", 422);
-    return { name: album.albumName, includeSubfolders, assetIds, albumId, existingAssetIds };
+    return { name: album.albumName, ownerId, includeSubfolders, assetIds, albumId, existingAssetIds };
   }
   await verifyFolderAlbumName(config, key, name, signal);
-  return { name, includeSubfolders, assetIds, existingAssetIds: [] };
+  return { name, ownerId, includeSubfolders, assetIds, existingAssetIds: [] };
+}
+async function verifyFolderAlbumAssets(
+  config: AppConfig, key: string, root: NativeCreatorRoot, ids: string[], includeSubfolders: boolean, signal: AbortSignal
+): Promise<void> {
+  for (let index = 0; index < ids.length; index += 10) {
+    const batch = ids.slice(index, index + 10);
+    let assets: unknown[];
+    try { assets = await Promise.all(batch.map((id) => read(config, key, `assets/${id}`, signal))); }
+    catch (error) {
+      if (record(error) && [400, 403, 404].includes(Number(error.upstreamStatus))) {
+        fail("Dein Zielkonto darf nicht auf alle Quellbilder zugreifen. In Immich zuerst eine passende Partner- oder Albumfreigabe einrichten; der zusätzliche Quell-Key allein genügt nicht.", 403);
+      }
+      throw error;
+    }
+    assets.forEach((asset, offset) => {
+      if (!record(asset) || asset.id !== batch[offset] || asset.ownerId !== root.ownerId || asset.libraryId !== root.libraryId ||
+          !isCanonicalOrganizationAbsolutePath(asset.originalPath) || !asset.originalPath.startsWith(`${root.path}/`) ||
+          /[\u0000-\u001f\u007f]/.test(asset.originalPath) ||
+          !includeSubfolders && posix.dirname(asset.originalPath) !== root.path ||
+          asset.isTrashed !== false || asset.isOffline !== false || !(asset.visibility === "timeline" || asset.visibility === "archive")) {
+        fail("Quellbild wurde geändert oder ist im Zielkonto nicht verwendbar; erneut prüfen");
+      }
+    });
+  }
 }
 function privateOwnedAlbum(album: unknown, ownerId: string, id?: string): album is Record<string, unknown> & { id: string } {
   return record(album) && isOrganizationUuid(album.id) && (id === undefined || album.id === id) &&
@@ -96,7 +125,7 @@ export async function runFolderAlbum(
     return { step, data: await response.json() };
   };
   const privateAlbum = (album: unknown, id?: string): album is Record<string, unknown> & { id: string } =>
-    privateOwnedAlbum(album, root.ownerId, id) && album.albumName === plan.name;
+    privateOwnedAlbum(album, plan.ownerId, id) && album.albumName === plan.name;
   gate();
   let albumId = plan.albumId;
   if (albumId) {
@@ -115,19 +144,7 @@ export async function runFolderAlbum(
   const additions = plan.assetIds.filter((id) => !existing.has(id));
   for (let offset = 0; offset < additions.length; offset += 100) {
     const ids = additions.slice(offset, offset + 100);
-    for (let index = 0; index < ids.length; index += 10) {
-      const batch = ids.slice(index, index + 10);
-      const assets = await Promise.all(batch.map((id) => read(config, key, `assets/${id}`, signal)));
-      assets.forEach((asset, index) => {
-        if (!record(asset) || asset.id !== batch[index] || asset.ownerId !== root.ownerId || asset.libraryId !== root.libraryId ||
-            !isCanonicalOrganizationAbsolutePath(asset.originalPath) || !asset.originalPath.startsWith(`${root.path}/`) ||
-            /[\u0000-\u001f\u007f]/.test(asset.originalPath) ||
-            !plan.includeSubfolders && posix.dirname(asset.originalPath) !== root.path ||
-            asset.isTrashed !== false || asset.isOffline !== false) {
-          fail("Asset wurde nach der Vorschau geändert; Ergebnis prüfen");
-        }
-      });
-    }
+    await verifyFolderAlbumAssets(config, key, root, ids, plan.includeSubfolders, signal);
     if (!privateAlbum(await read(config, key, `albums/${albumId}`, signal), albumId)) {
       fail("Zielalbum wurde geändert oder freigegeben; Ergebnis prüfen");
     }

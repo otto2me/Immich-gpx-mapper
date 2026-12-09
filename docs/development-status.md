@@ -73,6 +73,18 @@ beiden offiziellen API-Verträgen über `albumUsers`/`owner` geprüft, nicht
 über das in Albumantworten fehlende `ownerId`. Für den einfachen Modus
 wird zudem `asset.share` vor der Ausführung verlangt.
 
+Der Ordnerbrowser ist jetzt als Explorer mit Bibliotheksleiste, anklickbarem
+Pfad, auswählbaren Ordnerzeilen und Tastatur-/Doppelklicknavigation aufgebaut.
+Zusätzliche benannte Quell-Keys lassen sich im Ordneralbum-Bereich verschlüsselt
+speichern, auswählen und entfernen. Sie gelten nur für das jeweilige Mapper-Konto
+und den einfachen Modus mit Immich 3.4.2. Das Ziel bleibt das Konto des
+bisherigen persönlichen Keys; vor jedem Start wird dessen Zugriff auf sämtliche
+Quellbilder geprüft. Ohne passende Freigaben kein Lauf. Es werden weder
+zusätzliche Freigaben angelegt noch Bilder kopiert oder Eigentümer gewechselt.
+Gemerkte Auswahlen speichern die Verbindungs-ID, niemals den Key.
+Schlüsseltrennung, Entzug vor Start, Legacy-Profile und Backup/Restore der
+zusätzlichen Verbindungen werden gezielt getestet; GPX-Mapping bleibt unverändert.
+
 Für fehlgeschlagene native Creator-Läufe gibt es jetzt eine lesende
 Journaldiagnose und eine ausdrücklich bestätigte Freigabe ausschließlich
 bei null begonnenen Schreibaufrufen und ohne andere Ausführungsjournale.

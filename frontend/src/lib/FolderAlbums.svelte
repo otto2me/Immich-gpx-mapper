@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import OrganizationCreatorStatus from "./OrganizationCreatorStatus.svelte";
+  import FolderExplorer from "./FolderExplorer.svelte";
   import type { MissingCreatorAlbumCheck, NativeCreatorRecovery, OrganizationCreatorProgress, UnresolvedOrganizationOperation } from "./api.js";
   import { api, parseOrganizationCreatorProfiles, type OrganizationCreatorProfile, type OrganizationCreatorProfiles,
-    type FolderRoot, type FolderListing, type NativeCreatorPreview } from "./api.js";
+    type FolderRoot, type CreatorConnection, type NativeCreatorPreview } from "./api.js";
   let { busy = $bindable(false), dirty = $bindable(false), onRecoveryCompleted }:
     { busy?: boolean; dirty?: boolean; onRecoveryCompleted?: () => void } = $props();
   let saved = $state<OrganizationCreatorProfiles>({ revision: null, profiles: [] });
   let roots = $state<FolderRoot[]>([]);
-  let listing = $state<FolderListing | null>(null);
   let loading = $state(true);
   let operation = $state<UnresolvedOrganizationOperation | null>(null);
   let creatorProgress = $state<OrganizationCreatorProgress | null>(null);
@@ -17,9 +17,14 @@
   let operationError = $state("");
   let operationLoading = $state(true);
   let operationRevision = 0;
-  let browsing = $state(false);
+  let rootsLoading = $state(false);
+  let sourceConnectionId = $state("");
+  let connections = $state<CreatorConnection[]>([]);
+  let connectionLabel = $state("");
+  let connectionKey = $state("");
+  let connectionBusy = $state(false);
+  let rootsRevision = 0;
   let error = $state("");
-  let folderError = $state("");
   let notice = $state("");
   let ready = $state(false);
   let editingId = $state("");
@@ -38,14 +43,13 @@
   let transfer = $state("");
   let preview = $state<NativeCreatorPreview | null>(null);
   let previewRevision = 0;
-  let browseRevision = 0;
   let loadRevision = 0;
   const unavailable = $derived(selected.some((selection) => !roots.some((root) => root.id === selection.rootId)));
   const edited = () => { dirty = true; notice = ""; preview = null; ++previewRevision; };
   const message = (reason: unknown) => reason instanceof Error ? reason.message : "Creator-Konfiguration konnte nicht verarbeitet werden";
   function invalidatePreview() { preview = null; ++previewRevision; error = ""; notice = ""; }
   function discard(): boolean { return !dirty || confirm("Ungespeicherte Creator-Konfiguration verwerfen?"); }
-  function edit(profile?: OrganizationCreatorProfile) {
+  function edit(profile?: OrganizationCreatorProfile, sourceId = profile?.folderAlbum?.sourceConnectionId ?? "") {
     if (!discard()) return false;
     preview = null; ++previewRevision;
     editingId = profile?.id ?? "";
@@ -56,6 +60,10 @@
     includeAssigned = profile?.includeAssignedAssets ?? false;
     includeSubfolders = profile?.folderAlbum?.includeSubfolders ?? false;
     targetAlbumId = profile?.folderAlbum?.albumId ?? "";
+    if (sourceConnectionId !== sourceId) {
+      sourceConnectionId = sourceId;
+      void loadRoots(sourceId);
+    }
     remember = !!profile;
     step = 1;
     dirty = false; error = ""; notice = ""; transfer = "";
@@ -65,17 +73,49 @@
     if (!discard()) return;
     const revision = ++loadRevision;
     preview = null; ++previewRevision;
-    ++browseRevision;
-    listing = null; browsing = false; folderError = "";
+    ++rootsRevision; rootsLoading = false;
     ready = false; loading = true; error = ""; notice = "";
     try {
-      const [profiles, allowed, albums] = await Promise.all([
-        api.organizationCreatorProfiles(), api.organizationCreatorRoots(), api.folderAlbumTargets()
+      const [profiles, albums, sources] = await Promise.all([
+        api.organizationCreatorProfiles(), api.folderAlbumTargets(), api.creatorConnections()
       ]);
       if (revision !== loadRevision) return;
-      saved = profiles; roots = allowed; targets = albums; dirty = false; edit(); ready = true;
+      saved = profiles; roots = []; targets = albums; connections = sources;
+      sourceConnectionId = ""; dirty = false; edit(); ready = true;
+      await loadRoots("");
     } catch (reason) { if (revision === loadRevision) error = message(reason); }
     finally { if (revision === loadRevision) loading = false; }
+  }
+  async function loadRoots(sourceId: string) {
+    const revision = ++rootsRevision;
+    rootsLoading = true; roots = []; error = "";
+    try {
+      const result = await api.organizationCreatorRoots(sourceId || undefined);
+      if (revision === rootsRevision) roots = result;
+    } catch (reason) { if (revision === rootsRevision) error = message(reason); }
+    finally { if (revision === rootsRevision) rootsLoading = false; }
+  }
+  async function addConnection() {
+    connectionBusy = true; busy = true; error = ""; notice = "";
+    try {
+      const connection = await api.addCreatorConnection(connectionLabel.trim(), connectionKey.trim());
+      connections = [...connections, connection];
+      connectionLabel = ""; connectionKey = "";
+      notice = "Quellverbindung verschlüsselt gespeichert. Du kannst sie jetzt im Ordnerbrowser auswählen; das Zielkonto bleibt unverändert.";
+    } catch (reason) { error = message(reason); }
+    finally { connectionBusy = false; busy = false; }
+  }
+  async function deleteConnection(connection: CreatorConnection) {
+    if (!confirm(`Quellverbindung „${connection.label}“ entfernen? Gemerkte Auswahlen mit dieser Verbindung müssen anschließend neu verbunden oder gelöscht werden. Immich bleibt unverändert.`)) return;
+    if (sourceConnectionId === connection.id && !discard()) return;
+    connectionBusy = true; busy = true; error = ""; notice = "";
+    try {
+      await api.deleteCreatorConnection(connection.id);
+      connections = connections.filter((item) => item.id !== connection.id);
+      if (sourceConnectionId === connection.id) { dirty = false; edit(); }
+      notice = "Quellverbindung entfernt. Keine Immich-Alben oder Dateien geändert.";
+    } catch (reason) { error = message(reason); }
+    finally { connectionBusy = false; busy = false; }
   }
   async function checkOperation() {
     const revision = ++operationRevision;
@@ -125,32 +165,22 @@
     } catch (reason) { error = message(reason); await checkOperation(); }
     finally { busy = false; }
   }
-  async function browse(rootId: string, segments: string[]) {
-    const revision = ++browseRevision;
-    browsing = true; folderError = ""; listing = null;
-    try {
-      const result = await api.organizationCreatorFolders(rootId, segments);
-      if (revision === browseRevision) listing = result;
-    } catch (reason) { if (revision === browseRevision) folderError = message(reason); }
-    finally { if (revision === browseRevision) browsing = false; }
-  }
-  function addFolder() {
-    if (!listing) return;
-    const candidate = { rootId: listing.rootId, segments: [...listing.segments] };
+  function addFolder(rootId: string, segments: string[]) {
+    const candidate = { rootId, segments: [...segments] };
     if (singleAlbum) {
       selected = [candidate];
       targetAlbumId = "";
       if (!name.trim()) name = (candidate.segments.at(-1) ?? roots.find((root) => root.id === candidate.rootId)?.label.split("/").filter(Boolean).at(-1) ?? "").slice(0, 80);
-      edited(); folderError = ""; step = 2;
+      edited(); step = 2;
       return;
     }
     if (selected.length >= 10 || selected.some((root) => root.rootId === candidate.rootId &&
       (root.segments.every((part, i) => candidate.segments[i] === part) ||
        candidate.segments.every((part, i) => root.segments[i] === part)))) {
-      folderError = "Höchstens zehn Quellordner; gleiche oder überlappende Auswahl innerhalb einer Root ist nicht erlaubt.";
+      error = "Höchstens zehn Quellordner; gleiche oder überlappende Auswahl innerhalb einer Root ist nicht erlaubt.";
       return;
     }
-    selected = [...selected, candidate]; edited(); folderError = "";
+    selected = [...selected, candidate]; edited(); error = "";
   }
   function profile(): OrganizationCreatorProfile {
     if (!/^(?:-1|[1-9]\d*(?:\s*,\s*[1-9]\d*)?)$/.test(levels.trim())) {
@@ -171,7 +201,8 @@
     }
     const candidate = { id: editingId || crypto.randomUUID(), name: profileName, roots: $state.snapshot(selected),
       albumLevels, albumSeparator: separator, includeAssignedAssets: includeAssigned,
-      ...(singleAlbum ? { folderAlbum: { includeSubfolders, ...(targetAlbumId ? { albumId: targetAlbumId } : {}) } } : {}) };
+      ...(singleAlbum ? { folderAlbum: { includeSubfolders, ...(targetAlbumId ? { albumId: targetAlbumId } : {}),
+        ...(sourceConnectionId ? { sourceConnectionId } : {}) } } : {}) };
     return parseOrganizationCreatorProfiles({ revision: "a".repeat(64), profiles: [candidate] }).profiles[0];
   }
   async function persist(profiles: OrganizationCreatorProfile[]) {
@@ -296,7 +327,10 @@
   <details class="technical">
     <summary>Erweiterter Modus</summary>
   <label>Modus
-    <select bind:value={singleAlbum} disabled={busy} onchange={invalidatePreview}>
+    <select bind:value={singleAlbum} disabled={busy} onchange={() => {
+      if (!singleAlbum && sourceConnectionId && !edit()) singleAlbum = true;
+      invalidatePreview();
+    }}>
       <option value={true}>Gewählten Ordner als ein privates Album erstellen</option>
       <option value={false}>Erweitert: Original-Creator für Unterordner</option>
     </select>
@@ -392,6 +426,32 @@
     </nav>
   {/if}
   </details>
+  {#if singleAlbum && ready}
+    <details class="technical">
+      <summary>Weitere Immich-Quellzugänge verwalten</summary>
+      <p>Zusätzliche Keys öffnen mit Immich 3.4.2 Bibliotheken anderer Konten auf demselben Immich-Server.
+        Sie werden verschlüsselt und nur für deine Ordner-Alben gespeichert.
+        Ziel bleibt dein persönliches Immich-Konto. Dieses benötigt selbst Zugriff auf die Bilder,
+        etwa über eine Partner- oder Albumfreigabe. Quell-Keys benötigen user.read, library.read und asset.read.</p>
+      <form onsubmit={(event) => { event.preventDefault(); void addConnection(); }}>
+        <fieldset disabled={busy}>
+          <legend>Quellzugang hinzufügen</legend>
+          <label>Name<input required maxlength="80" bind:value={connectionLabel} placeholder="Zum Beispiel: Familienordner" /></label>
+          <label>Immich-API-Key<input required type="password" maxlength="4096" autocomplete="off" bind:value={connectionKey} /></label>
+          <button type="submit" disabled={busy || connections.length >= 8 || !connectionLabel.trim() || !connectionKey.trim()}>
+            {connectionBusy ? "Wird geprüft ..." : "Key prüfen und speichern"}
+          </button>
+        </fieldset>
+      </form>
+      <ul aria-label="Zusätzliche Quellzugänge">
+        {#each connections as connection (connection.id)}
+          <li>{connection.label}
+            <button type="button" disabled={busy} onclick={() => deleteConnection(connection)}>Entfernen</button>
+          </li>
+        {/each}
+      </ul>
+    </details>
+  {/if}
   {#if ready}
     {#if !singleAlbum || step <= 2}
     <form onsubmit={(event) => { if (singleAlbum) { event.preventDefault(); void previewProfile(); } else void save(event); }}>
@@ -401,23 +461,23 @@
         {#if !singleAlbum || step === 1}
         <h2>1. Quellordner auswählen</h2>
         <p>Wähle einen Importpfad deiner Immich-Bibliotheken und darin einen bereits indexierten Ordner. Dafür sind keine zusätzlichen Mounts im Mapper nötig. Leere oder noch nicht indexierte Ordner werden nicht angezeigt.</p>
-        <div class="actions" aria-label="Freigegebene Quellroots">
-          {#each roots as root (root.id)}<button type="button" disabled={browsing} onclick={() => browse(root.id, [])}>{root.label}</button>{/each}
-        </div>
-        {#if !roots.length}<p>Keine eigenen externen Immich-Bibliothekspfade gefunden.</p>{/if}
-        {#if browsing}<p role="status">Ordner werden gelesen ...</p>{/if}
-        {#if folderError}<p class="error" role="alert">{folderError}</p>{/if}
-        {#if listing}
-          <p>Geöffnet: {roots.find((root) => root.id === listing?.rootId)?.label ?? listing.rootId} / {listing.segments.join(" / ")}</p>
-          <div class="actions">
-            {#if listing.segments.length}<button type="button" onclick={() => { if (listing) void browse(listing.rootId, listing.segments.slice(0, -1)); }}>Eine Ebene höher</button>{/if}
-            <button type="button" onclick={addFolder}>{singleAlbum ? "Diesen Ordner als Album auswählen" : "Diesen Quellordner hinzufügen"}</button>
-          </div>
-          <ul>{#each listing.entries as entry (entry.name)}
-            <li><button type="button" disabled={!entry.available} onclick={() => { if (listing) void browse(listing.rootId, [...listing.segments, entry.name]); }}>{entry.name}</button>
-              {#if !entry.available} – {entry.reason === "mount" ? "Mount-Grenze" : "nicht lesbar"}{/if}</li>
-          {/each}</ul>
+        {#if singleAlbum}
+          <label>Quellzugang
+            <select value={sourceConnectionId} disabled={busy || rootsLoading} onchange={(event) => {
+              if (!edit(undefined, event.currentTarget.value)) event.currentTarget.value = sourceConnectionId;
+            }}>
+              <option value="">Mein persönliches Immich-Konto</option>
+              {#each connections as connection (connection.id)}<option value={connection.id}>{connection.label}</option>{/each}
+              {#if sourceConnectionId && !connections.some((item) => item.id === sourceConnectionId)}
+                <option value={sourceConnectionId} disabled>Gespeicherter Quellzugang nicht verfügbar</option>
+              {/if}
+            </select>
+          </label>
+          <p>Das Zielalbum wird weiterhin in deinem persönlichen Immich-Konto angelegt oder ergänzt.</p>
         {/if}
+        <button type="button" disabled={busy || rootsLoading} onclick={() => loadRoots(sourceConnectionId)}>Bibliotheken neu laden</button>
+        {#if rootsLoading}<p role="status">Bibliotheken werden geladen ...</p>{/if}
+        <FolderExplorer {roots} sourceConnectionId={sourceConnectionId || undefined} disabled={busy || rootsLoading} onselect={addFolder} />
         <ul aria-label="Ausgewählte Quellordner">
           {#each selected as selection, index}
             <li>{roots.find((root) => root.id === selection.rootId)?.label ?? `Nicht mehr freigegeben: ${selection.rootId}`} / {selection.segments.join(" / ")}
@@ -431,6 +491,8 @@
         {/if}
         {#if singleAlbum && step === 2}
           <h2>2. Album und Umfang</h2>
+          <p>Quelle: {connections.find((item) => item.id === sourceConnectionId)?.label ?? (sourceConnectionId ? "Nicht mehr verfügbar" : "Mein persönliches Immich-Konto")}.
+            Ziel: mein persönliches Immich-Konto.</p>
           <p>Ordner: {selected[0]?.segments.join(" / ") || roots.find((root) => root.id === selected[0]?.rootId)?.label}</p>
           <label>Zielalbum
             <select bind:value={targetAlbumId} onchange={edited}>
@@ -491,6 +553,8 @@
           onclick={previewProfile}>{busy ? "Creator läuft ..." : singleAlbum ? "Albumvorschau anzeigen" : "Original-Creator-Vorschau anzeigen"}</button>
       {#if dirty && !singleAlbum}<p>Änderungen zuerst speichern; eine frühere Vorschau ist nicht mehr gültig.</p>{/if}
       {#if preview}
+        {#if singleAlbum}<p>Quellzugang: {connections.find((item) => item.id === sourceConnectionId)?.label ?? "Mein persönliches Immich-Konto"}.
+          Das Zielalbum gehört deinem persönlichen Immich-Konto; der Quellzugang wird nicht zum Schreiben verwendet.</p>{/if}
         <div role="status">{singleAlbum ? `Albumvorschau: ${preview.assetCount} Fotos/Videos, ${preview.includeSubfolders ? "einschließlich Unterordner" : "nur im gewählten Ordner"}.` :
           `Original-Creator-Vorschau: ${preview.albums.length} Albumziele.`} Es wurden noch keine Alben geändert.</div>
         {#if preview.albumId}

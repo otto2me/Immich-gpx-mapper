@@ -21,6 +21,35 @@ import { sourceExclusionPreviews } from "./organization-exclusion-fixture.mjs";
 import { encryptSecret } from "../dist/crypto.js";
 import { readOrganizationCreatorProfiles, saveOrganizationCreatorProfiles } from "../dist/organization-creator-profiles.js";
 import { randomUUID } from "node:crypto";
+import { readCreatorConnections } from "../dist/organization-creator-connections.js";
+
+test("encrypted source connections survive restore and older backups without the table remain compatible", async () => {
+  await fixture(async ({ dataDir, database, config, manager }) => {
+    const key = await loadEncryptionKey(dataDir);
+    database.prepare("INSERT INTO users VALUES('admin','admin','unused','admin',NULL,'now')").run();
+    const connection = { schemaVersion: 1, userId: "admin", id: randomUUID(), label: "Family",
+      ownerId: randomUUID(), apiKey: "synthetic-source-secret" };
+    const payload = encryptSecret(JSON.stringify(connection), key);
+    database.prepare("INSERT INTO organization_creator_connections VALUES(?,?,?)").run("admin", connection.id, payload);
+    const saved = await manager.create();
+    database.exec("DELETE FROM organization_creator_connections");
+    await manager.restore(await manager.archivePath(saved.name), config.backupPassphrase);
+    assert.equal(readCreatorConnections(database, key, "admin")[0].apiKey, connection.apiKey);
+    database.prepare("UPDATE organization_creator_connections SET payload=?")
+      .run(encryptSecret(JSON.stringify({ ...connection, userId: "wrong-user" }), key));
+    const corrupt = await manager.create();
+    database.prepare("UPDATE organization_creator_connections SET payload=?").run(payload);
+    await assert.rejects(manager.restore(await manager.archivePath(corrupt.name), config.backupPassphrase), /Quellverbindung/);
+    assert.equal(readCreatorConnections(database, key, "admin")[0].apiKey, connection.apiKey);
+    database.exec("DROP TABLE organization_creator_connections");
+    const legacy = await manager.create();
+    database.exec(`CREATE TABLE organization_creator_connections (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(user_id,id))`);
+    await manager.restore(await manager.archivePath(legacy.name), config.backupPassphrase);
+    assert.deepEqual(readCreatorConnections(database, key, "admin"), []);
+  });
+});
 
 test("creator profiles restore with their account/key, reject corruption and accept older archives without the table", async () => {
   await fixture(async ({ dataDir, database, config, manager }) => {

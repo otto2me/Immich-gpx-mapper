@@ -12,6 +12,7 @@ import { openDatabase } from "../dist/database.js";
 import { registerAlbumOrganizationRoutes } from "../dist/album-organization.js";
 import { registerNativeCreatorRoutes } from "../dist/organization-creator-native-routes.js";
 import { registerAdminRoutes } from "../dist/admin.js";
+import { registerAccessRoutes } from "../dist/access.js";
 import { saveOrganizationCreatorProfiles } from "../dist/organization-creator-profiles.js";
 import { encryptSecret } from "../dist/crypto.js";
 import { clearSessions } from "../dist/auth.js";
@@ -24,6 +25,7 @@ const library = "22222222-2222-4222-8222-222222222222";
 const assetId = "33333333-3333-4333-8333-333333333333";
 const albumId = "44444444-4444-4444-8444-444444444444";
 const profileId = "55555555-5555-4555-8555-555555555555";
+const sourceOwner = "66666666-6666-4666-8666-666666666666";
 const time = "2026-12-03T00:00:00.000Z";
 const profile = { id: profileId, name: "Synthetic", roots: [{ rootId: "test", segments: [] }],
   albumLevels: [-1], albumSeparator: " ", includeAssignedAssets: false };
@@ -49,13 +51,16 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const data = raw ? JSON.parse(raw) : null, path = new URL(req.url, "http://localhost").pathname;
-    calls.push({ method: req.method, path, data });
-    assert.equal(req.headers["x-api-key"], "synthetic-secret");
+    const source = req.headers["x-api-key"] === "synthetic-source";
+    calls.push({ method: req.method, path, data, source });
+    assert.ok(req.headers["x-api-key"] === "synthetic-secret" || options.sourceOwnerId && source);
     let result;
-    if (path === "/api/server/version") result = options.version ?? { major: 3, minor: 3, patch: 5, prerelease: null };
-    else if (path === "/api/users/me") result = { id: options.ownerId ?? owner };
-    else if (path === "/api/libraries") result = [{ id: library, ownerId: owner, importPaths: ["/photos"] }];
-    else if (path === "/api/api-keys/me") result = { permissions: options.permissions ?? ["all"] };
+    if (path === "/api/server/version") result = options.version ?? (options.sourceOwnerId
+      ? { major: 3, minor: 4, patch: 2, prerelease: null } : { major: 3, minor: 3, patch: 5, prerelease: null });
+    else if (path === "/api/users/me") result = { id: source ? options.sourceOwnerId : options.ownerId ?? owner };
+    else if (path === "/api/libraries") result = [{ id: library, ownerId: options.sourceOwnerId ?? owner, importPaths: ["/photos"] }];
+    else if (path === "/api/api-keys/me") result = { permissions: source
+      ? options.sourcePermissions ?? ["asset.read", "library.read", "user.read"] : options.permissions ?? ["all"] };
     else if (path === "/api/search/metadata") {
       const byAlbum = data?.albumIds || data?.filter?.albumIds;
       let items = byAlbum ? assets.filter((item) => members.has(item.id)) : assets;
@@ -79,7 +84,10 @@ async function fixture(fn, asset = makeAsset(), options = {}) {
     else if (path === "/api/albums" && req.method === "POST") { state.album = { ...makeAlbum(), ...options.album }; result = state.album; }
     else if (path === `/api/albums/${albumId}` && req.method === "GET") result = state.album;
     else if (path === `/api/albums/${albumId}` && req.method === "PATCH") result = state.album;
-    else if (path.startsWith("/api/assets/")) result = assets.find((item) => item.id === path.slice("/api/assets/".length));
+    else if (path.startsWith("/api/assets/")) {
+      if (!source && options.denyTarget) { res.writeHead(403); res.end(JSON.stringify({ message: "No access" })); return; }
+      result = assets.find((item) => item.id === path.slice("/api/assets/".length));
+    }
     else if (path === `/api/albums/${albumId}/assets` && req.method === "PUT") {
       result = data.ids.map((id) => {
         if (options.failAdd) return { id, success: false, error: "unknown" };
@@ -125,8 +133,10 @@ async function folderApiFixture(run, assets, options) {
     const app = Fastify(), database = await openDatabase(config);
     try {
       const { admin, encryptionKey } = await registerTestAuth(app, database, config);
+      registerAccessRoutes(app, database, encryptionKey);
       database.prepare("UPDATE users SET immich_api_key=? WHERE id=?").run(encryptSecret("synthetic-secret", encryptionKey), admin.id);
       const backups = await registerAdminRoutes(app, database, config, operations);
+      registerAlbumOrganizationRoutes(app, config, database, encryptionKey, operations);
       registerNativeCreatorRoutes(app, config, database, encryptionKey, operations, backups);
       const headers = await login(app);
       const rootId = `immich_${createHash("sha256").update(JSON.stringify([library, "/photos"])).digest("hex").slice(0, 32)}`;
@@ -145,6 +155,155 @@ async function folderApiFixture(run, assets, options) {
     } finally { await app.close(); database.close(); }
   }, assets, options);
 }
+
+const connectionsUrl = "/api/admin/album-organization/creator-connections";
+async function addSource(app, headers) {
+  const response = await app.inject({ method: "POST", url: connectionsUrl, headers,
+    payload: { label: "Family", apiKey: "synthetic-source" } });
+  assert.equal(response.statusCode, 201, response.body);
+  assert.equal(response.json().ownerId, sourceOwner);
+  assert.ok(!response.body.includes("synthetic-source"));
+  return response.json().id;
+}
+
+test("additional read-only sources create and update private albums using only the primary target key", async () => {
+  await folderApiFixture(async ({ app, headers, input, calls, members, assets, state, revision }) => {
+    const sourceConnectionId = await addSource(app, headers);
+    const rootsResponse = await app.inject({ url: `/api/admin/album-organization/creator-roots?sourceConnectionId=${sourceConnectionId}`, headers });
+    assert.equal(rootsResponse.statusCode, 200, rootsResponse.body);
+    assert.equal(rootsResponse.json().roots[0].id, input.roots[0].rootId);
+    const query = new URLSearchParams({ sourceConnectionId, rootId: input.roots[0].rootId, segments: "[]" });
+    const folders = await app.inject({ url: `/api/admin/album-organization/creator-folders?${query}`, headers });
+    assert.deepEqual(folders.json().entries.map((item) => item.name), ["Trip"]);
+    const selected = { ...input, folderAlbum: { includeSubfolders: true, sourceConnectionId } };
+    const saved = await app.inject({ method: "PUT", url: "/api/admin/album-organization/creator-profiles", headers,
+      payload: { expectedRevision: revision, profiles: [selected] } });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().profiles[0].folderAlbum.sourceConnectionId, sourceConnectionId);
+    const preview = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview",
+      headers, payload: { profile: selected, includeSubfolders: true } });
+    assert.equal(preview.statusCode, 200, preview.body);
+    assert.equal(preview.json().assetCount, 1);
+    const run = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run",
+      headers, payload: { previewId: preview.json().previewId } });
+    assert.equal(run.statusCode, 200, run.body);
+    assert.equal(state.album.albumUsers[0].user.id, owner);
+    assert.ok(members.has(assetId));
+    const nextId = "88888888-8888-4888-8888-888888888888", manualId = "99999999-9999-4999-8999-999999999999";
+    assets.push({ ...makeAsset("/photos/Trip/b.jpg"), ownerId: sourceOwner, id: nextId },
+      { ...makeAsset("/elsewhere/manual.jpg"), id: manualId });
+    members.add(manualId);
+    selected.folderAlbum.albumId = albumId;
+    const update = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview",
+      headers, payload: { profile: selected, includeSubfolders: true } });
+    assert.equal(update.statusCode, 200, update.body);
+    assert.equal(update.json().addCount, 1);
+    const updated = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run",
+      headers, payload: { previewId: update.json().previewId } });
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.deepEqual([...members].sort(), [assetId, nextId, manualId].sort());
+    const writes = calls.filter((call) => call.method === "PUT" || call.method === "POST" && call.path === "/api/albums");
+    assert.ok(writes.length > 0);
+    assert.ok(writes.every((call) => !call.source));
+    assert.ok(calls.some((call) => call.source && call.path === "/api/search/metadata"));
+    assert.equal(calls.filter((call) => call.path === "/api/albums" && call.method === "POST").length, 1);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner, version: { major: 3, minor: 4, patch: 2 } });
+});
+
+test("additional sources require verified 3.4.2 cross-account semantics and cannot use source write permissions", async () => {
+  await folderApiFixture(async ({ app, headers, input, operations, calls }) => {
+    const sourceConnectionId = await addSource(app, headers);
+    const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false, sourceConnectionId } }, includeSubfolders: false } });
+    assert.equal(response.statusCode, 409, response.body);
+    assert.match(response.json().message, /3\.4\.2/);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner, version: { major: 3, minor: 3, patch: 5 } });
+  await folderApiFixture(async ({ app, headers, input, calls, operations }) => {
+    const sourceConnectionId = await addSource(app, headers);
+    const response = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview", headers,
+      payload: { profile: { ...input, folderAlbum: { includeSubfolders: false, sourceConnectionId } }, includeSubfolders: false } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json().missingWritePermissions, ["album.create", "albumAsset.create", "asset.share"]);
+    const run = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run", headers,
+      payload: { previewId: response.json().previewId } });
+    assert.equal(run.statusCode, 403, run.body);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }],
+  { sourceOwnerId: sourceOwner, sourcePermissions: ["all"], permissions: ["asset.read", "album.read", "user.read"] });
+});
+
+test("missing target access and access revoked after preview stop before reservation or album creation", async () => {
+  for (const revokeAfterPreview of [false, true]) {
+    const options = { sourceOwnerId: sourceOwner, denyTarget: !revokeAfterPreview };
+    await folderApiFixture(async ({ app, headers, input, calls, operations }) => {
+      const sourceConnectionId = await addSource(app, headers);
+      const selected = { ...input, folderAlbum: { includeSubfolders: false, sourceConnectionId } };
+      const preview = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview",
+        headers, payload: { profile: selected, includeSubfolders: false } });
+      if (revokeAfterPreview) {
+        assert.equal(preview.statusCode, 200, preview.body);
+        options.denyTarget = true;
+        const run = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run",
+          headers, payload: { previewId: preview.json().previewId } });
+        assert.equal(run.statusCode, 403, run.body);
+      } else {
+        assert.equal(preview.statusCode, 403, preview.body);
+        assert.match(preview.json().message, /Quell-Key allein genügt nicht/);
+      }
+      assert.equal(operations.unresolved(), null);
+      assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+    }, [{ ...makeAsset(), ownerId: sourceOwner }], options);
+  }
+});
+
+test("changed or deleted source credentials invalidate accepted previews before any target write", async () => {
+  for (const change of ["delete", "replace"]) await folderApiFixture(async ({ app, headers, input, database, admin, encryptionKey, calls, operations }) => {
+    const sourceConnectionId = await addSource(app, headers);
+    const selected = { ...input, folderAlbum: { includeSubfolders: false, sourceConnectionId } };
+    const preview = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-preview",
+      headers, payload: { profile: selected, includeSubfolders: false } });
+    assert.equal(preview.statusCode, 200, preview.body);
+    if (change === "delete") {
+      assert.equal((await app.inject({ method: "DELETE", url: `${connectionsUrl}/${sourceConnectionId}`, headers })).statusCode, 200);
+    } else {
+      const value = { schemaVersion: 1, userId: admin.id, id: sourceConnectionId, label: "Family", ownerId: sourceOwner, apiKey: "replaced-source" };
+      database.prepare("UPDATE organization_creator_connections SET payload=? WHERE user_id=? AND id=?")
+        .run(encryptSecret(JSON.stringify(value), encryptionKey), admin.id, sourceConnectionId);
+    }
+    const run = await app.inject({ method: "POST", url: "/api/admin/album-organization/creator-native-run",
+      headers, payload: { previewId: preview.json().previewId } });
+    assert.equal(run.statusCode, 409, run.body);
+    assert.equal(operations.unresolved(), null);
+    assert.equal(calls.some((call) => call.method === "PUT" || call.path === "/api/albums" && call.method === "POST"), false);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner });
+});
+
+test("source credentials are encrypted, never returned, mapper-user isolated and guarded with ordinary writes", async () => {
+  await folderApiFixture(async ({ app, headers, database, admin, backups, operations }) => {
+    assert.equal((await app.inject({ url: connectionsUrl })).statusCode, 401);
+    const id = await addSource(app, headers);
+    assert.equal(backups.status().dirty, true);
+    const raw = database.prepare("SELECT payload FROM organization_creator_connections WHERE user_id=? AND id=?").get(admin.id, id).payload;
+    assert.ok(raw.startsWith("v1:")); assert.ok(!raw.includes("synthetic-source"));
+    const list = await app.inject({ url: connectionsUrl, headers });
+    assert.equal(list.headers["cache-control"], "no-store");
+    assert.deepEqual(list.json().connections, [{ id, label: "Family", ownerId: sourceOwner }]);
+    const created = await app.inject({ method: "POST", url: "/api/users", headers,
+      payload: { username: "other-source-admin", password: "OtherAdminPassword123!", role: "admin" } });
+    assert.equal(created.statusCode, 201, created.body);
+    const other = await login(app, "other-source-admin", "OtherAdminPassword123!");
+    assert.deepEqual((await app.inject({ url: connectionsUrl, headers: other })).json(), { connections: [] });
+    assert.equal((await app.inject({ method: "DELETE", url: `${connectionsUrl}/${id}`, headers: other })).statusCode, 404);
+    assert.equal((await app.inject({ url: `/api/admin/album-organization/creator-roots?sourceConnectionId=${id}`, headers: other })).statusCode, 409);
+    const active = operations.reserve("creator", admin.id);
+    assert.equal((await app.inject({ method: "DELETE", url: `${connectionsUrl}/${id}`, headers })).statusCode, 503);
+    operations.finish(active.id, "rolled_back");
+    assert.equal((await app.inject({ method: "DELETE", url: `${connectionsUrl}/${id}`, headers })).statusCode, 200);
+  }, [{ ...makeAsset(), ownerId: sourceOwner }], { sourceOwnerId: sourceOwner });
+});
 
 test("single-folder mode supports 3.3.5 and 3.4.2 albumUsers responses without ownerId", async () => {
   const nested = "88888888-8888-4888-8888-888888888888";

@@ -16,9 +16,10 @@ import type { OrganizationOperations } from "./organization-operations.js";
 import type { BackupManager } from "./backups.js";
 import { withOrganizationReadDeadline } from "./organization-read-deadline.js";
 import { collectFolderAlbumPlan, collectFolderAlbumTargets, runFolderAlbum, type FolderAlbumPlan } from "./organization-folder-album.js";
+import { creatorSourceKey } from "./organization-creator-connections.js";
 
 type CachedPreview = {
-  id: string; userId: string; profileId: string; revision: string; keyHash: string;
+  id: string; userId: string; profileId: string; revision: string; keyHash: string; sourceKeyHash: string;
   roots: NativeCreatorRoot[]; preview: NativeCreatorPreview; expires: number;
   folderAlbum?: FolderAlbumPlan;
   draft?: OrganizationCreatorProfile;
@@ -30,7 +31,7 @@ function fail(message: string, statusCode = 409): never {
   throw Object.assign(new Error(message), { statusCode });
 }
 async function checkCreatorImmich(
-  config: AppConfig, key: string, signal: AbortSignal, singleAlbum = false, updating = false
+  config: AppConfig, key: string, signal: AbortSignal, singleAlbum = false, updating = false, externalSource = false
 ): Promise<string[]> {
   const [versionResponse, keyResponse] = await Promise.all([
     immichFetch(config, "server/version", key, { signal }),
@@ -43,15 +44,28 @@ async function checkCreatorImmich(
       versionName !== supportedOrganizationImmichVersion && !(singleAlbum && versionName === "3.4.2")) {
     fail("Immich-Version für Creator nicht unterstützt");
   }
+  if (externalSource && versionName !== "3.4.2") {
+    fail("Zusätzliche Quellverbindungen benötigen Immich 3.4.2 mit geprüften kontoübergreifenden Freigaberechten");
+  }
   if (!record(info) || !Array.isArray(info.permissions) || !info.permissions.every((item: unknown) => typeof item === "string")) {
     fail("Immich-API-Key konnte nicht geprüft werden", 502);
   }
   const permissions: string[] = info.permissions;
   const missing = (required: string[]) => permissions.includes("all") ? [] : required.filter((permission) => !permissions.includes(permission));
-  if (missing(["asset.read", "album.read", "library.read", "user.read"]).length) {
-    fail("Immich-API-Key benötigt asset.read, album.read, library.read und user.read", 403);
+  if (missing(["asset.read", "album.read", ...(!externalSource ? ["library.read"] : []), "user.read"]).length) {
+    fail("Immich-Ziel-Key benötigt asset.read, album.read, user.read und bei eigenen Quellordnern library.read", 403);
   }
   return missing(singleAlbum ? [...(updating ? [] : ["album.create"]), "albumAsset.create", "asset.share"] : ["album.create", "album.update", "albumAsset.create"]);
+}
+async function checkSourcePermissions(config: AppConfig, key: string, signal: AbortSignal): Promise<void> {
+  const info: unknown = await (await immichFetch(config, "api-keys/me", key, { signal })).json();
+  if (!record(info) || !Array.isArray(info.permissions) || !info.permissions.every((item: unknown) => typeof item === "string")) {
+    fail("Quell-Key konnte nicht geprüft werden", 502);
+  }
+  const permissions: string[] = info.permissions;
+  if (!permissions.includes("all") && ["asset.read", "library.read", "user.read"].some((item) => !permissions.includes(item))) {
+    fail("Quell-Key benötigt asset.read, library.read und user.read", 403);
+  }
 }
 async function resolveCreatorRoots(
   config: AppConfig, key: string, selections: OrganizationCreatorProfile["roots"], signal: AbortSignal
@@ -201,25 +215,35 @@ export function registerNativeCreatorRoutes(
       fail("Ordnerumfang stimmt nicht mit der Auswahl überein", 400);
     }
     if (includeSubfolders !== undefined && profile.roots.length !== 1) fail("Für ein einzelnes Album genau einen Ordner auswählen", 400);
+    if (includeSubfolders === undefined && profile.folderAlbum?.sourceConnectionId) fail("Zusätzliche Quellverbindungen sind nur im Einzelordner-Modus verfügbar", 400);
     if (includeSubfolders === undefined) organizationCreatorAlbumName([], profile.albumLevels, profile.albumSeparator);
+    const sourceId = profile.folderAlbum?.sourceConnectionId;
+    const sourceKey = creatorSourceKey(database, encryptionKey, user.id, sourceId);
+    if (!sourceKey) fail("Quell-Key fehlt", 503);
+    if (sourceId && profile.roots.some((root) => config.organizationRoots.some((item) => item.id === root.rootId))) {
+      fail("Zusätzliche Quellverbindungen benötigen einen Ordner aus ihrer Immich-Bibliothek", 400);
+    }
     previews.delete(user.id);
     previewActive = true;
     try {
       const { roots, preview, missing, folderAlbum } = await withOrganizationReadDeadline(async (signal) => {
         const [roots, missing] = await Promise.all([
-          resolveCreatorRoots(config, key, profile.roots, signal), checkCreatorImmich(config, key, signal, includeSubfolders !== undefined, !!profile.folderAlbum?.albumId)
+          resolveCreatorRoots(config, sourceKey, profile.roots, signal),
+          checkCreatorImmich(config, key, signal, includeSubfolders !== undefined, !!profile.folderAlbum?.albumId, !!sourceId),
+          sourceId ? checkSourcePermissions(config, sourceKey, signal) : Promise.resolve()
         ]);
         const folderAlbum = includeSubfolders === undefined ? undefined :
-          await collectFolderAlbumPlan(config, key, roots[0], includeSubfolders, signal, profile.folderAlbum?.albumId);
+          await collectFolderAlbumPlan(config, key, roots[0], includeSubfolders, signal, profile.folderAlbum?.albumId, sourceKey);
         const preview = folderAlbum
           ? { albums: folderAlbum.assetIds.length || folderAlbum.albumId ? [folderAlbum.name] : [], literal: "" }
           : await runNativeCreator(config, key, profile, roots, signal);
         return { roots, preview, missing, folderAlbum };
       });
       current(request, user.id, profileId, revision, key, draft);
+      if (creatorSourceKey(database, encryptionKey, user.id, sourceId) !== sourceKey) fail("Quell-Key wurde geändert; erneut prüfen");
       if (operations.unresolved()) fail("Ein Organisationsvorgang wurde gestartet");
       const id = randomUUID();
-      previews.set(user.id, { id, userId: user.id, profileId, revision, keyHash: digest(key),
+      previews.set(user.id, { id, userId: user.id, profileId, revision, keyHash: digest(key), sourceKeyHash: digest(sourceKey),
         roots, preview, folderAlbum, draft, expires: Date.now() + 10 * 60 * 1000 });
       const existing = new Set(folderAlbum?.existingAssetIds);
       return { previewId: id, albums: preview.albums, missingWritePermissions: missing,
@@ -251,20 +275,31 @@ export function registerNativeCreatorRoutes(
     if (operations.unresolved()) return reply.code(423).send({ message: "Ein Organisationsvorgang ist noch ungelöst" });
     const profileId = cached.profileId, revision = cached.revision;
     const profile = current(request, user.id, profileId, revision, key, cached.draft);
+    const sourceId = profile.folderAlbum?.sourceConnectionId;
+    const sourceKey = creatorSourceKey(database, encryptionKey, user.id, sourceId);
+    const verifySource = () => {
+      if (digest(creatorSourceKey(database, encryptionKey, user.id, sourceId)) !== cached.sourceKeyHash) {
+        fail("Quell-Key wurde geändert; erneut prüfen");
+      }
+    };
+    verifySource();
     const existing = new Set(cached.folderAlbum?.existingAssetIds);
     if (cached.folderAlbum?.albumId && cached.folderAlbum.assetIds.every((id) => existing.has(id))) fail("Keine neuen Bilder zum Ergänzen");
     await withOrganizationReadDeadline(async (signal) => {
       const [roots, missing] = await Promise.all([
-        resolveCreatorRoots(config, key, profile.roots, signal), checkCreatorImmich(config, key, signal, !!cached.folderAlbum, !!cached.folderAlbum?.albumId)
+        resolveCreatorRoots(config, sourceKey, profile.roots, signal),
+        checkCreatorImmich(config, key, signal, !!cached.folderAlbum, !!cached.folderAlbum?.albumId, !!sourceId),
+        sourceId ? checkSourcePermissions(config, sourceKey, signal) : Promise.resolve()
       ]);
       if (missing.length) fail(`Immich-Schreibberechtigungen fehlen: ${missing.join(", ")}`, 403);
       if (JSON.stringify(roots) !== JSON.stringify(cached.roots)) fail("Immich-Quellordner wurden geändert; erneut prüfen");
       if (cached.folderAlbum) {
-        const fresh = await collectFolderAlbumPlan(config, key, roots[0], cached.folderAlbum.includeSubfolders, signal, cached.folderAlbum.albumId);
+        const fresh = await collectFolderAlbumPlan(config, key, roots[0], cached.folderAlbum.includeSubfolders, signal, cached.folderAlbum.albumId, sourceKey);
         if (JSON.stringify(fresh) !== JSON.stringify(cached.folderAlbum)) fail("Ordnerinhalt wurde geändert; erneut prüfen");
       }
     });
     current(request, user.id, profileId, revision, key, cached.draft);
+    verifySource();
     if (operations.unresolved() || previews.get(user.id) !== cached) fail("Voraussetzungen wurden geändert; erneut prüfen");
     const operation = backups.reserveOrganizationForCurrentWrite("creator", user.id);
     previews.delete(user.id);
@@ -272,6 +307,7 @@ export function registerNativeCreatorRoutes(
       operations.beginNativeCreator(operation.id, profileId, revision, cached.roots.map((root) => root.path), cached.preview.albums);
       const verify = () => {
         current(request, user.id, profileId, revision, key, cached.draft);
+        verifySource();
         if (operations.get(operation.id)?.state !== "running") fail("Creator-Operation ist nicht mehr aktiv");
       };
       let albumId: string | undefined;

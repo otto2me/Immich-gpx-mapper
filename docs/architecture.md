@@ -632,7 +632,8 @@ revisionsgebundene Anfrage. Session, Adminrolle und Key werden weiterhin vor
 Schreibaufrufen geprüft. Die Vorschau bindet alle Asset-IDs.
 
 Das optionale Profilfeld `folderAlbum` enthält `includeSubfolders` und bei
-bestehendem Ziel dessen `albumId`. Alte verschlüsselte Schema-1-Profile ohne
+bestehendem Ziel dessen `albumId`, bei zusätzlicher Quelle deren
+`sourceConnectionId`. Alte verschlüsselte Schema-1-Profile ohne
 dieses Feld bleiben unverändert lesbar. `GET .../folder-album-targets` bietet
 nur eigene private Zielalben an; eine Namensgleichheit bindet kein Ziel.
 Bei gewählter ID werden Eigentümer und Privatheit sowie sämtliche sichtbaren
@@ -649,7 +650,37 @@ Ein Fehler beim Merken wird ausdrücklich als Konfigurationsfehler nach
 erfolgreicher Albumänderung angezeigt und löst keine Wiederholung aus.
 Der einfache Modus erlaubt exakt Immich 3.3.5 und 3.4.2 ohne Prerelease;
 Original-Creator und Move-Prüfungen behalten ihre bisherige Versionsgrenze.
-Er benötigt `albumAsset.create` und das von Immich für Assetzuordnungen
+Zusätzliche Quellverbindungen sind nur für den Einzelordner-Modus mit
+Immich 3.4.2 freigegeben. Dessen `AssetRead`- und `AssetShare`-Prüfung
+erlaubt eigene, per Album oder per Partnerschaft freigegebene Bilder;
+3.3.5 erlaubt bei `AssetShare` keine reine Albumfreigabe. Die engere
+Versionsfreigabe verhindert einen scheinbar erfolgreichen Lesecheck vor
+einem unzulässigen Write.
+`organization_creator_connections` enthält pro Mapper-User höchstens acht
+benannte Verbindungen mit AES-verschlüsseltem, an User und Verbindungs-ID
+gebundenem Schema-1-Payload. Die Admin-Routen `GET/POST .../creator-connections`
+und `DELETE .../creator-connections/:id` liefern keine Keys zurück.
+Quell-Key-Rechte sind `user.read`, `library.read`, `asset.read`.
+Ordnerbrowser und Profilspeicherung prüfen Roots mit dem ausdrücklich
+gewählten Quell-Key; keine automatische Verbindungssuche oder Zusammenführung.
+Die Vorschau bindet beide Keyhashes und die aufgelösten Quellroots.
+Zielkonto und Zielalbum werden ausschließlich mit dem persönlichen Key geprüft;
+die Quell- und Zieleigentümer sind getrennt. Bei zusätzlicher Quelle prüft der
+Ziel-Key vor der Vorschau und erneut vor Reservierung sämtliche ausgewählten
+Assets per ID. Die geprüfte Sichtbarkeit schließt gesperrte Assets aus.
+Jeder Mutationsschritt prüft weiterhin beide gespeicherten Credentials.
+Entfernte oder geänderte Keys machen die Vorschau ungültig.
+Quell-Keys werden niemals für Album-Mutationen benutzt; weder Rechte noch
+Besitz oder Dateien werden übertragen. Die neue Tabelle nimmt an
+Backup/Restore, Payload-Prüfung, User-Cascade und Schreibsperren teil;
+ältere Sicherungen ohne die Tabelle bleiben wiederherstellbar.
+Normales GPX-Mapping und Original-Creator bleiben beim persönlichen Key.
+Der Explorer zeigt Bibliotheken in einer Seitenleiste und Unterordner als
+selektierbare Zeilen; Navigation über Doppelklick, Enter, Öffnen und Breadcrumbs
+bleibt von der ausdrücklichen Ordnerübernahme getrennt. Quellwechsel verwerfen
+laufende Browserantworten und frühere Vorschauen; mobile Darstellung stapelt
+Seitenleiste und Ordnerliste.
+Der einfache Modus benötigt `albumAsset.create` und das von Immich für Assetzuordnungen
 verlangte `asset.share`, beim Anlegen zusätzlich `album.create`. Die Eigentümerprüfung beider
 Creator-Pfade verwendet die eindeutige `albumUsers`-Rolle `owner`
 mit `user.id`: Die offiziellen Albumantworten beider Versionen enthalten
